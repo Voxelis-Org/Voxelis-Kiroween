@@ -15,6 +15,7 @@ import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
+import { createPumpkinSmash } from './smash.js';
 import { buildTourPath, createTour } from './tour.js';
 
 // Drawing at the screen's full pixel ratio costs a phone a lot for little gain on a splat, so a
@@ -187,6 +188,8 @@ export function mountViewer(container, sources) {
     // before the engine's controls, for a game's movement to build on. Once none is active, the
     // camera goes back to the controls where it was left.
     const borrowers = [];
+    // Pumpkin smash, once the splat has loaded with a tour. It's one of the borrowers.
+    let smash = null;
 
     let toastTimer = 0;
     const announce = (text) => {
@@ -222,7 +225,12 @@ export function mountViewer(container, sources) {
 
     // Haunted mode works from the start, even on the loading screen.
     const taps = tapCounter();
-    const toggleHaunt = () => haunt.toggle(view);
+    // Pumpkin smash turns haunted mode off while a round runs, so H waits until it ends.
+    const toggleHaunt = () => {
+        if (!smash?.active) {
+            haunt.toggle(view);
+        }
+    };
     listen(logo, 'click', () => {
         if (taps(performance.now())) {
             toggleHaunt();
@@ -260,6 +268,7 @@ export function mountViewer(container, sources) {
         }
     };
     const togglePlay = () => {
+        // While something borrows the camera the tour waits. Pumpkin smash has Space for jumping.
         if (tour === null || view === null || settle() === 'borrowed') {
             return;
         }
@@ -398,6 +407,16 @@ export function mountViewer(container, sources) {
             hint.textContent += touch ? HINT_TOUR_TOUCH : HINT_TOUR_MOUSE;
         }
         bindInput(camera, place);
+        if (path !== null) {
+            smash = createPumpkinSmash({
+                app, container, canvas, view, place, path, splat, resource: asset.resource, touch, announce,
+                stopTour: takeOver, haunt, before: play,
+            });
+            // A round drives the camera with its own look and movement, and the controls take
+            // it back when the round ends.
+            borrowers.push(smash);
+            cleanups.push(() => smash.destroy());
+        }
         walkButton.hidden = false;
         loading.hidden = true;
         hint.hidden = false;

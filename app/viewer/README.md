@@ -28,7 +28,7 @@ When the job has a usable `out/cameras.json` with at least two cameras, the **To
 - **Moving** with the keys or a joystick goes at 0.4 scene lengths a second, the speed the tour's walk is based on. In orbit mode the keys fly too, and the next left drag orbits again around the point ahead.
 - **Focusing:** a double-click or double tap finds the point of the splat under it with the engine's picker, which draws the splat once more at half the canvas's size and reads its depth, counting splats down to 10% opacity. The engine's own 30% missed about 1 spot in 20 inside a filmed room. Orbit mode glides to turn around that point at the same distance, and walk mode turns to face it. Over the background it does nothing.
 - **Keys:** the engine's keyboard source listens on the whole window, so the viewer moves its key listeners to pass on only keys pressed while the viewer has the focus, and lets go of every key when the focus leaves it. Keys pressed with Cmd or Alt never move it, because macOS sends no key-up for a key let go while Cmd is held.
-- **Handing the camera over:** the controls write the camera every frame. While the tour plays, or while something else borrows the camera (a game round, say, in `borrowers` in `viewer.js`), the controls still read their input, so their counts of held keys, buttons and fingers stay right, but the viewer puts the camera where the tour or the borrower wants it. A borrower's round gets the viewer's old drag, pinch, wheel and WASD handling from `controls.js`, which moves the viewer's view for its own movement to build on. When the camera comes back, the controls pick up in the visitor's mode from wherever it was left, turning around the point ahead.
+- **Handing the camera over:** the controls write the camera every frame. While the tour plays, or while something else borrows the camera (anything in `borrowers` in `viewer.js`, which holds pumpkin smash), the controls still read their input, so their counts of held keys, buttons and fingers stay right, but the viewer puts the camera where the tour or the borrower wants it. A borrower's round gets the viewer's old drag, pinch, wheel and WASD handling from `controls.js`, which moves the viewer's view for its own movement to build on. When the camera comes back, the controls pick up in the visitor's mode from wherever it was left, turning around the point ahead.
 
 ## Haunted mode
 
@@ -36,6 +36,23 @@ A Halloween easter egg, off by default and never saved. Press H while the viewer
 
 It's plain HTML, CSS and JavaScript with no build step and no iframe. It runs on the PlayCanvas engine 2.24.3 (MIT), drawn with WebGL 2. Engine 2.11.0 was the first to read the SOG version 2 that splat-transform 3.8.0 writes, 2.11.1 to 2.11.7 fixed it, and 2.24.0 added reading each file's anti-aliasing flag. The engine also reads SOG version 3, but not the old version 3 layout of splat-transform 3.11.0 and 3.11.1, so if splat-transform ever moves past 3.8.0, skip those two.
 
+## Pumpkin smash
+
+A Halloween game for any filmed place, played like a PC game on a laptop. Glowing pumpkins float in the room, and the ones that see you come after you. Smash them with candy corn, and don't hit the lanterns. It needs the tour's path, so a job with no tour has no game.
+
+- **Starting and ending:** the **Pumpkin smash** button above the Tour button, or P. It stops the tour, turns haunted mode off and starts a 60-second round. The score, a bar for how fired up you are and the time left are at the top right, and the controls show along the bottom for the first few seconds. When the time is up, a panel shows the score and **Play again**. The button (now **End smash**), P or Esc ends the game and puts the room back as it was, haunted mode included. H, the Tour button and the Walk button do nothing while a round runs. A round borrows the camera from the engine's controls (see "Handing the camera over" above), and when it ends they take it back where you were, in the mode you were in.
+- **Laptop controls:** the mouse is locked to the view, so moving it looks around, and a click throws at the aim dot in the middle. WASD walk, Space jumps, G switches between walking and flying (Q and E go down and up), V switches between your own eyes and a camera over your shoulder, and M mutes the sounds. Esc frees the mouse and pauses the clock: a click carries on, and Esc again or End smash ends the game. Where the browser won't lock the mouse, a click that doesn't drag throws where it lands.
+- **Phone controls:** drag to look, tap to throw where you tap, and pinch to move.
+- **Scoring:** a smashed pumpkin scores 1, a broken lantern costs 2 and a pumpkin that catches you costs 1, so the score can go below 0. The end panel lists all three.
+- **The chase:** a pumpkin starts chasing once it's on screen with nothing in the way, or once you're within 0.25 scene lengths. It glows hotter, waits 0.8 s and comes after you around the walls, slow at first and quicker as the round goes on, from 0.06 to 0.14 scene lengths a second against your walk of 0.4. One that reaches you bursts, and the edges of the view glow orange.
+- **The lanterns:** 3 at a time, iron lanterns with glowing amber glass, made in code. One hit shatters it into shards, and a new one appears somewhere else 2.5 s later.
+- **Walls and physics:** the splat's centres are counted into a grid of cubes, and a cube with enough splats in it is solid. You bump into walls and things in the room, and the pumpkins go around them. Floaters and fog don't count: a cube needs at least 3 splats and 10% of the mean count of the cubes with any, a clump of fewer than 12 solid cubes is dropped, and everything within 0.05 scene lengths of where the phone went is open. Walking, gravity holds you to the floor, you step up onto anything lower than 30% of your height, and the phone's height above the floor under the filmed path sets your eye height. With no floor found, you fly. Splats only show surfaces, so the inside of something filmed all round counts as open. A candy corn stops at the first wall, so a pumpkin behind one can't be hit.
+- **The light:** the splat itself is lit through the engine's `gsplatModifyVS` shader chunk on the gsplat template material. Calm, the room is a cool dim blue, keeping about 45% of its colour. The more you throw and smash, the brighter and warmer it gets, up to about 70%, and it calms down over about 5 s. A lantern or being caught knocks it back. A warm light follows you and grows with it, each pumpkin throws flickering orange light on the walls and the lanterns throw a steady amber one. Haunted mode's canvas filter isn't used, because it would dim the pumpkins too.
+- **You:** a person made in code, in an orange hoodie, jeans and white trainers, built from rounded parts joined at the shoulders, elbows, wrists, hips, knees and ankles. They walk, jump, fly and throw overarm. You see them over your shoulder with V. The camera stays level with your head, so it doesn't rise out of a room whose ceiling wasn't filmed, and it stops short of any splats behind you.
+- **The pumpkins:** 6 at a time, made in code with no model or image files: 8 ribbed wedges, a stem and a glowing carved face. They bob and sway, and they're real meshes in the scene, so a wall in front of one hides it. Each one appears near the filmed path, short of the first wall and clear of everything solid, spread out from the others, at least 0.35 scene lengths from you and far enough from the camera to be at most a quarter of the view's height. One that isn't chasing is never drawn filling the view. Sizes and distances are shares of the scene length the tour uses: a pumpkin's radius is 0.035 of it.
+- **A smash:** the wedges and the stem fly apart with spin and gravity, wrapped sweets and sparkles spray out, the pumpkin's light flashes and goes out, and everything is gone within 1.5 s. A new pumpkin appears somewhere else a second later.
+- **Sound:** a whoosh for a throw, a splat for a smash, a tinkle of glass for a lantern and a bonk when you're caught, all made with Web Audio in code, and a mute button at the top right.
+- **Phones:** each shape is one instanced draw. The pieces, sweets, sparkles and shards come from pools made once, with at most 300 sweets, sparkles and shards at a time. With `prefers-reduced-motion`, the pumpkins don't bob or sway and their light doesn't flicker.
 ## Files
 
 | File | What it is |
@@ -47,10 +64,18 @@ It's plain HTML, CSS and JavaScript with no build step and no iframe. It runs on
 | `controls.js` | Turning, zooming and walking by hand, for the tour's looking around and for anything that borrows the camera |
 | `tour.js` | The tour's path from the cameras, and the player that walks it |
 | `haunt.js` | Haunted mode: the dimming, the ghost and the logo's three taps |
+| `smash.js` | Pumpkin smash: its button, the light, the meshes, the mouse lock, input, and the round on screen |
+| `smash-play.js` | Pumpkin smash's rules and motion: the round's clock, score and penalties, the throw and what it smashes, the pieces' gravity, spin and fading, the pools, and the light that follows how fired up you are |
+| `smash-place.js` | The grid of open and solid space from the splat's centres, without floaters and fog, and where pumpkins and lanterns go |
+| `smash-physics.js` | Your body bumping into walls, standing, stepping, jumping and flying, the pumpkins' chase, line of sight, mouse look and the camera over your shoulder |
+| `smash-human.js` | The person you play, made in code, and their walk, jump, flight and throw |
+| `smash-meshes.js` | The pumpkin's wedges, stem and face, the candy corn, the sweet, the sparkle, the lantern and its shards, made in code |
+| `smash-sound.js` | The throw, smash, lantern and caught sounds, made with Web Audio |
+| `smash.css` | Pumpkin smash's score, fury bar, clock, mute button, aim dot, pause and end panels. `smash.js` links it from beside itself |
 | `loading.js` | The loading screen's percentage and megabytes |
 | `embed.js` | Starts a viewer in every element with a `data-splat-url`, for the website |
 | `page.js`, `index.html` | The standalone page, for testing on a laptop |
-| `viewer.css` | Styles only `.splat-viewer`, what's inside it and the standalone page |
+| `viewer.css` | Styles only `.splat-viewer`, what's inside it and the standalone page, and pumpkin smash's button |
 | `package.json` | Only tells Node that these `.js` files are ES modules, for the tests. No dependencies |
 | `vendor/playcanvas.min.mjs`, `vendor/camera-controls.mjs`, `vendor/PLAYCANVAS-LICENSE.txt` | The engine, its camera controls script and their licence. Git ignores `vendor/`: `scripts/fetch_viewer_engine.py` downloads them, and points the camera controls' import of `'playcanvas'` at `./playcanvas.min.mjs` as it writes them |
 
@@ -75,16 +100,16 @@ The website serves these from the bundle, read into `Deps.static` like `app.js`:
 
 | Route | File | Content-Type |
 |---|---|---|
-| `GET /viewer/viewer.css` | `app/viewer/viewer.css` | `text/css; charset=utf-8` |
+| `GET /viewer/viewer.css`, `/viewer/smash.css` | the same names in `app/viewer/` | `text/css; charset=utf-8` |
 | `GET /viewer/embed.js` | `app/viewer/embed.js` | `text/javascript; charset=utf-8` |
-| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
+| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/playcanvas.min.mjs` | the engine, 2,895,086 bytes | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/camera-controls.mjs` | the engine's camera controls, 32,599 bytes as written | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/PLAYCANVAS-LICENSE.txt` | the MIT licence of the engine and its scripts, which its terms ask us to keep with them | `text/plain; charset=utf-8` |
 
 - The scripts are ES modules, and browsers refuse a module with any other Content-Type under `nosniff`. They import each other by relative path, so they must sit side by side under `/viewer/`, with the engine and its camera controls under `/viewer/vendor/`.
 - `index.html` and `page.js` are only for the laptop. The website doesn't need to serve them.
-- Every other file here is in `VIEWER_FILES` in `app/handler.py`, which serves them under `/viewer/` and `/shared/<token>/viewer/`. `tests/test_viewer.py` checks that every file a viewer module imports is in it.
+- Every other file here is in `VIEWER_FILES` in `app/handler.py`, which serves them under `/viewer/` and `/shared/<token>/viewer/`. `tests/test_viewer.py` checks that every file a viewer module imports or links is in it.
 - **The engine isn't in git**, so the Deploy_Command's `git archive` doesn't have it. After extracting `app/` into the build folder, the deploy runs `python3.11 scripts/fetch_viewer_engine.py --into <build>/app/viewer/vendor` from the same commit. It uses only the standard library, and it checks all three files against their pinned sha256, and the camera controls again as written, so a commit still always builds the same bundle bytes.
 - A Lambda function URL answers at most 6 MB. The engine is 2.9 MB, about 3.9 MB once base64-encoded, so it fits. Sending it gzipped, 0.75 MB, is faster on a phone when the request's `Accept-Encoding` allows it.
 - `Cache-Control: no-store` would send the 2.9 MB engine again with every Result_Page. The viewer's files hold no Account data, so something like `Cache-Control: private, max-age=3600` suits them.
@@ -100,7 +125,7 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; w
 - `worker-src blob:`: the engine sorts the splats in a Web Worker that it starts from a `blob:` URL. Without `worker-src`, browsers fall back to `script-src 'self'`, which blocks it. Tested in Chrome: the worker is refused and nothing is drawn.
 - `img-src blob:`: Safari on WebGL decodes the `.sog`'s WebP images through a `blob:` URL in an `<img>`. Chrome and Firefox use `createImageBitmap` and don't need it. This comes from the engine's source and hasn't been tested in Safari yet.
 - `connect-src 'self' <s3_origin>` is already the website's. The viewer fetches the splat and `cameras.json` from the job bucket with `fetch()`, and nothing else.
-- There's no inline script or style, no `eval` and no WebAssembly, so nothing else is needed. The engine sets the canvas's size through `element.style`, and the viewer moves the loading bar, the ghost and walk mode's joysticks the same way, which the policy doesn't block. The ghost's SVG is built with `createElementNS`, with no `style` attributes.
+- There's no inline script or style, no `eval` and no WebAssembly, so nothing else is needed. The engine sets the canvas's size through `element.style`, and the viewer moves the loading bar, the ghost and walk mode's joysticks the same way, which the policy doesn't block. The ghost's SVG is built with `createElementNS`, with no `style` attributes. Pumpkin smash adds a `<link>` to `smash.css` on our own origin, which `style-src 'self'` allows, and Web Audio needs nothing from the policy.
 - No import map: the engine's camera controls import it as `'playcanvas'`, which a browser resolves only through an import map, and an import map is an inline `<script>`, which `script-src 'self'` blocks. So the fetch step points that import at `./playcanvas.min.mjs`. The viewer imports the engine as `./vendor/playcanvas.min.mjs`, the same URL, so the browser loads it once and the controls share its classes.
 
 ### The job bucket's CORS
