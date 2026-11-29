@@ -1,15 +1,21 @@
-"""Fetch the PlayCanvas engine that the 3D viewer in app/viewer/ runs on.
+"""Fetch the PlayCanvas engine that the 3D viewer in app/viewer/ runs on, and its camera controls.
 
 The engine's build is 2.9 MB, over our 1 MB limit for git, so it never goes in the repo. This
-downloads the pinned release from the npm registry, takes its ES module build and its licence out
-of the package, checks both against their pinned sha256 and writes them to app/viewer/vendor/,
-which git ignores. A file already there with the right sha256 is kept, so running it again
-downloads nothing. A wrong sha256 writes nothing and exits with 1.
+downloads the pinned release from the npm registry, takes its ES module build, its camera controls
+script and its licence out of the package, checks each against its pinned sha256 and writes them
+to app/viewer/vendor/, which git ignores. A file already there with the right sha256 is kept, so
+running it again downloads nothing. A wrong sha256 writes nothing and exits with 1.
+
+The camera controls, the package's scripts/esm/camera-controls.mjs, import the engine by its npm
+name, 'playcanvas'. A browser resolves a bare name like that only through an import map, and the
+viewer's Content-Security-Policy blocks the inline script an import map needs. So the fetch points
+that one import at the engine file beside it, ./playcanvas.min.mjs, as it writes the script, and
+checks what it writes against a second pinned sha256. Nothing else in the script changes.
 
 Engine 2.24.3 reads the bundled .sog that splat-transform 3.8.0 writes (SOG version 2, read
 since 2.11.0), with the fixes 2.11.1 to 2.11.7 made for it and the anti-aliasing flag that
-2.24.0 reads from each file. The engine is MIT, (c) PlayCanvas Ltd, so its LICENSE is served
-beside it.
+2.24.0 reads from each file. The engine and its scripts are MIT, (c) PlayCanvas Ltd, so its
+LICENSE is served beside them.
 
 Standard library only, so it also runs where only python3.11 is installed:
 
@@ -33,13 +39,24 @@ ENGINE_VERSION = "2.24.3"
 PACKAGE_URL = f"https://registry.npmjs.org/playcanvas/-/playcanvas-{ENGINE_VERSION}.tgz"
 
 # Each file the viewer needs: its path inside the npm package, the name it's written under and
-# its pinned sha256.
+# the pinned sha256 of the package's copy.
 FILES = (
     ("package/build/playcanvas.min.mjs", "playcanvas.min.mjs",
      "00138d62a7c7be1b02e1788bfe97000c56374c27a258d6a546f2d1ba195b1015"),
+    ("package/scripts/esm/camera-controls.mjs", "camera-controls.mjs",
+     "dd343278effa8613fe572fbb3170cb8ec7883f18afe42eaf571c4bb9e2dbe2b5"),
     ("package/LICENSE", "PLAYCANVAS-LICENSE.txt",
      "42fa51ddd556be151a29f381fb97ee975825dcc454e805ea3ea9c079cca04d34"),
 )
+
+# The camera controls' import of the engine, as the package has it and as it's written.
+ENGINE_IMPORT = b"} from 'playcanvas';"
+VENDOR_IMPORT = b"} from './playcanvas.min.mjs';"
+# The files whose import is pointed at the engine file, by the name each is written under, with
+# the pinned sha256 of what's written.
+REPOINTED = {
+    "camera-controls.mjs": "5a04111d005c2f8bfe682b1bb02c3194cfa13fa8ed19480ac57f1f99f5dce951",
+}
 
 DEFAULT_FOLDER = REPO_ROOT / "app" / "viewer" / "vendor"
 # How long the download may stall before it fails, in seconds.
@@ -57,9 +74,15 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def written_digest(name: str, digest: str) -> str:
+    """The pinned sha256 of the file written under name, whose package copy has digest."""
+    return REPOINTED.get(name, digest)
+
+
 def is_current(folder: Path) -> bool:
-    """Whether every file is already in folder with its pinned sha256."""
-    return all((folder / name).is_file() and sha256((folder / name).read_bytes()) == digest
+    """Whether every file is already in folder as it's written, with its pinned sha256."""
+    return all((folder / name).is_file()
+               and sha256((folder / name).read_bytes()) == written_digest(name, digest)
                for _, name, digest in FILES)
 
 
@@ -84,9 +107,23 @@ def download(url: str) -> bytes:
         raise FetchError(f"Couldn't download {url}: {error}") from error
 
 
+def repoint(name: str, data: bytes) -> bytes:
+    """The script with its one import of 'playcanvas' pointed at the engine file beside it,
+    checked against the pinned sha256 of what's written."""
+    count = data.count(ENGINE_IMPORT)
+    if count != 1:
+        raise FetchError(f"{name} has {count} imports of 'playcanvas', not 1. Nothing was written.")
+    written = data.replace(ENGINE_IMPORT, VENDOR_IMPORT)
+    actual, digest = sha256(written), REPOINTED[name]
+    if actual != digest:
+        raise FetchError(f"{name} as written has sha256 {actual}, not the pinned {digest}. "
+                         "Nothing was written.")
+    return written
+
+
 def unpack(package: bytes) -> dict[str, bytes]:
-    """The pinned files from the package, by the name each is written under, each checked
-    against its sha256."""
+    """The pinned files from the package, as they're written, by the name each is written under,
+    each checked against its sha256."""
     wanted = {member: (name, digest) for member, name, digest in FILES}
     found: dict[str, bytes] = {}
     try:
@@ -105,7 +142,7 @@ def unpack(package: bytes) -> dict[str, bytes]:
         actual = sha256(found[member])
         if actual != digest:
             raise FetchError(f"{member} has sha256 {actual}, not the pinned {digest}. Nothing was written.")
-        files[name] = found[member]
+        files[name] = repoint(name, found[member]) if name in REPOINTED else found[member]
     return files
 
 
@@ -138,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"fetch_viewer_engine: {error}", file=sys.stderr)
         return 1
     state = "fetched" if fetched else "already there"
-    print(f"PlayCanvas engine {ENGINE_VERSION}: {state}, in {args.into}")
+    print(f"PlayCanvas engine {ENGINE_VERSION} and its camera controls: {state}, in {args.into}")
     return 0
 
 
