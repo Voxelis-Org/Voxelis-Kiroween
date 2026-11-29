@@ -2,13 +2,18 @@
 // camera. mountViewer(container, sources) fills an element with the canvas and its controls.
 //
 // The engine is the pinned build that scripts/fetch_viewer_engine.py downloads into vendor/,
-// which git ignores. Everything here is plain JavaScript with no build step.
+// which git ignores, with the engine's own camera controls beside it. navigate.js sets the
+// controls up. Everything here is plain JavaScript with no build step.
 
 import * as pc from './vendor/playcanvas.min.mjs';
+import { CameraControls } from './vendor/camera-controls.mjs';
 import { CamerasError, fallbackView, parseCameras, startView, viewerPoses } from './cameras.js';
 import { WALK_KEYS, dolly, pinchLengths, turn, walk, wheelLengths } from './controls.js';
 import { createHaunt, tapCounter } from './haunt.js';
 import { loadingProgress } from './loading.js';
+import {
+    MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
+} from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
 import { buildTourPath, createTour } from './tour.js';
 
@@ -20,13 +25,35 @@ const MAX_PIXEL_RATIO_MOUSE = 2;
 const NEAR_CLIP = 0.002;
 const FAR_CLIP = 1000;
 const BACKGROUND = new pc.Color(0.06, 0.06, 0.07);
+// The point under a double-click or double tap comes from the engine's picker, which draws the
+// splat again at this share of the canvas's CSS size. It counts splats down to PICK_ALPHA opacity,
+// not the engine's 0.3, which missed about 1 spot in 20 inside a filmed room. 0.1 missed none of
+// 576 there and found the same depths.
+const PICK_SCALE = 0.5;
+const PICK_ALPHA = 0.1;
 
-const HINT_TOUCH = 'Drag to turn, pinch to zoom.';
-const HINT_MOUSE = 'Drag to turn, scroll to zoom, WASD or the arrow keys to walk.';
+const HINT_TOUCH = 'Drag to turn around the room, two fingers to pan, pinch to zoom, double-tap to focus.';
+const HINT_MOUSE = 'Drag to turn around the room, right-drag to pan, scroll to zoom, WASD to move, double-click to focus.';
 const HINT_TOUR_TOUCH = ' Tap Tour to walk the filmed path.';
 const HINT_TOUR_MOUSE = ' Space or Tour walks the filmed path.';
+// What the Walk button says each mode does, on a touch screen and with a mouse.
+const MODE_TOUCH = {
+    orbit: 'Orbit: drag to turn around the room, pinch to zoom.',
+    walk: 'Walk: the left stick moves and the right stick turns.',
+};
+const MODE_MOUSE = {
+    orbit: 'Orbit: drag to turn around the room.',
+    walk: 'Walk: drag to look, WASD to move, Q and E to go down and up.',
+};
 // How long a short message, like haunted mode's, stays up, in milliseconds.
 const TOAST_MS = 2200;
+
+// The controls read the Gamepad API every frame, and some browsers give it only to https pages
+// and localhost. Over plain http, like a phone trying a laptop's copy over Wi-Fi, the controls
+// would stop with a TypeError, so there they get no gamepads.
+if (typeof navigator.getGamepads !== 'function') {
+    navigator.getGamepads = () => [];
+}
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -117,9 +144,26 @@ export function mountViewer(container, sources) {
     const play = element('button', 'splat-viewer-play');
     play.type = 'button';
     play.hidden = true;
+    const walkButton = element('button', 'splat-viewer-walk', 'Walk');
+    walkButton.type = 'button';
+    walkButton.hidden = true;
+    walkButton.setAttribute('aria-pressed', 'false');
     const toast = element('p', 'splat-viewer-toast');
     toast.setAttribute('aria-live', 'polite');
     toast.hidden = true;
+
+    // Walk mode's two joysticks on a touch screen, drawn where the engine says they are.
+    const sticks = element('div', 'splat-viewer-sticks');
+    sticks.setAttribute('aria-hidden', 'true');
+    const joysticks = {};
+    for (const side of ['left', 'right']) {
+        const base = element('div', 'splat-viewer-stick-base');
+        const knob = element('div', 'splat-viewer-stick-knob');
+        base.hidden = true;
+        knob.hidden = true;
+        sticks.append(base, knob);
+        joysticks[side] = { base, knob };
+    }
 
     container.classList.add('splat-viewer');
     container.tabIndex = 0;
@@ -135,6 +179,14 @@ export function mountViewer(container, sources) {
     let destroyed = false;
     let view = null;
     let tour = null;
+    let nav = null;
+    let driver = null;
+    // Anything else that drives the camera for a while, like a pumpkin smash round: objects whose
+    // active is true while they have the camera. One that's active moves the camera through view
+    // and place(), and the viewer's own drag, pinch, wheel and WASD handling moves view as it did
+    // before the engine's controls, for a game's movement to build on. Once none is active, the
+    // camera goes back to the controls where it was left.
+    const borrowers = [];
 
     let toastTimer = 0;
     const announce = (text) => {
@@ -147,7 +199,7 @@ export function mountViewer(container, sources) {
     };
     cleanups.push(() => clearTimeout(toastTimer));
     const haunt = createHaunt(container, announce);
-    container.append(loading, status, hint, logo, play, toast);
+    container.append(sticks, loading, status, hint, logo, play, walkButton, toast);
 
     const show = (text) => {
         status.textContent = text;
@@ -182,33 +234,57 @@ export function mountViewer(container, sources) {
         }
     });
 
+    // Who has the camera now, handing it back to the controls if the tour or a borrower just let go.
+    const settle = () => (driver === null ? 'controls'
+        : driver.update(tour !== null && tour.playing, borrowers.some((borrower) => borrower.active)));
+
+    const hideSticks = () => {
+        for (const { base, knob } of Object.values(joysticks)) {
+            base.hidden = true;
+            knob.hidden = true;
+        }
+    };
     const updatePlay = () => {
         const on = tour !== null && tour.playing;
         play.textContent = on ? '❚❚ Pause' : '▶ Tour';
         play.setAttribute('aria-label', on ? 'Pause the tour' : 'Play the tour of the filmed path');
         play.setAttribute('aria-pressed', String(on));
     };
-    const togglePlay = () => {
-        if (tour === null || view === null) {
-            return;
-        }
-        if (tour.playing) {
-            tour.pause();
-        } else {
-            tour.play(view);
-            hint.hidden = true;
-        }
-        updatePlay();
-    };
-    // Moving with the controls takes the camera back from the tour. Turning doesn't: that looks
-    // around while the tour walks on.
+    // Moving with the controls takes the camera back from the tour, where the tour left it.
+    // Turning doesn't: that looks around while the tour walks on.
     const takeOver = () => {
         if (tour !== null && tour.playing) {
             tour.pause();
             updatePlay();
+            settle();
         }
     };
+    const togglePlay = () => {
+        if (tour === null || view === null || settle() === 'borrowed') {
+            return;
+        }
+        if (tour.playing) {
+            takeOver();
+            return;
+        }
+        tour.play(view);
+        hint.hidden = true;
+        hideSticks();
+        updatePlay();
+        settle();
+    };
     listen(play, 'click', togglePlay);
+    listen(walkButton, 'click', () => {
+        if (nav === null || settle() === 'borrowed') {
+            return;
+        }
+        takeOver();
+        nav.setMode(nav.mode === 'walk' ? 'orbit' : 'walk');
+        walkButton.setAttribute('aria-pressed', String(nav.mode === 'walk'));
+        hideSticks();
+        hint.hidden = true;
+        announce((touch ? MODE_TOUCH : MODE_MOUSE)[nav.mode]);
+    });
 
     async function start() {
         const camerasPromise = loadCameras(sources.camerasUrl);
@@ -231,7 +307,7 @@ export function mountViewer(container, sources) {
 
         const options = new pc.AppOptions();
         options.graphicsDevice = device;
-        options.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem];
+        options.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem, pc.ScriptComponentSystem];
         options.resourceHandlers = [pc.TextureHandler, pc.GSplatHandler];
         app = new pc.AppBase(canvas);
         app.init(options);
@@ -283,6 +359,9 @@ export function mountViewer(container, sources) {
             const half = box ? [box.halfExtents.x, box.halfExtents.y, box.halfExtents.z] : [1, 1, 1];
             view = fallbackView(centre, half);
         }
+        // The alpha clip applies only to the shadow, pick and depth passes, and the viewer draws
+        // no shadows or depth, so it changes only what a double-click can land on.
+        app.scene.gsplat.alphaClip = PICK_ALPHA;
         const splat = new pc.Entity('splat');
         splat.addComponent('gsplat', { asset });
         splat.setLocalRotation(new pc.Quat(...view.sceneRotation));
@@ -300,7 +379,17 @@ export function mountViewer(container, sources) {
             camera.setRotation(yawQ.mul(pitchQ));
             app.renderNextFrame = true;
         };
-        place();
+
+        // The engine's camera controls, starting in orbit mode at the starting camera.
+        camera.addComponent('script');
+        const controls = camera.script.create(CameraControls);
+        configure(controls, view.sceneLength, pc.Vec2);
+        nav = createNavigation({ controls, camera, Vec3: pc.Vec3, view, centre: view.centre, touch, place });
+        nav.setMode('orbit');
+        // _desktopInput is the controls' keyboard and mouse source, pinned with the engine.
+        cleanups.push(keepKeysInside(controls._desktopInput, container, window));
+        driver = cameraDriver(() => nav.attach());
+
         if (path !== null) {
             tour = createTour(path);
             haunt.setPath(path, view);
@@ -308,14 +397,30 @@ export function mountViewer(container, sources) {
             play.hidden = false;
             hint.textContent += touch ? HINT_TOUR_TOUCH : HINT_TOUR_MOUSE;
         }
-        bindInput(place);
+        bindInput(camera, place);
+        walkButton.hidden = false;
         loading.hidden = true;
         hint.hidden = false;
     }
 
-    function bindInput(place) {
+    // The point of the splat under a spot on the canvas, in CSS pixels, or null over nothing.
+    let picker = null;
+    cleanups.push(() => picker?.destroy());
+    async function pointAt(camera, x, y) {
+        const width = Math.max(1, Math.round(canvas.clientWidth * PICK_SCALE));
+        const height = Math.max(1, Math.round(canvas.clientHeight * PICK_SCALE));
+        picker ??= new pc.Picker(app, width, height, true);
+        picker.resize(width, height);
+        picker.prepare(camera.camera, app.scene, [app.scene.layers.getLayerById(pc.LAYERID_WORLD)]);
+        const point = await picker.getWorldPointAsync(x * PICK_SCALE, y * PICK_SCALE);
+        return point === null ? null : [point.x, point.y, point.z];
+    }
+
+    function bindInput(camera, place) {
         const pointers = new Map();
+        const doubles = doubleTaps();
         let spread = 0;
+        let lastPointer = 'mouse';
         const spreadOf = () => {
             const [a, b] = [...pointers.values()];
             return Math.hypot(a.x - b.x, a.y - b.y);
@@ -323,9 +428,41 @@ export function mountViewer(container, sources) {
         const firstInput = () => {
             hint.hidden = true;
         };
-        listen(canvas, 'pointerdown', (event) => {
-            if (event.pointerType === 'mouse' && event.button !== 0) {
+        // A double-click or double tap focuses on the point of the splat under it.
+        const focusAt = async (clientX, clientY) => {
+            if (settle() === 'borrowed') {
                 return;
+            }
+            takeOver();
+            const box = canvas.getBoundingClientRect();
+            try {
+                const point = await pointAt(camera, clientX - box.left, clientY - box.top);
+                if (point !== null && !destroyed && settle() === 'controls') {
+                    nav.focusOn(point);
+                }
+            } catch (error) {
+                console.warn(`viewer: couldn't find the point to focus on: ${error}`);
+            }
+        };
+
+        listen(canvas, 'pointerdown', (event) => {
+            lastPointer = event.pointerType;
+            container.focus({ preventScroll: true });
+            firstInput();
+            if (event.pointerType === 'mouse') {
+                if (event.button === 0) {
+                    nav.press(event.shiftKey);
+                }
+                // A right or middle drag pans, and so does a left one with Shift, which takes the
+                // camera back from the tour.
+                if (event.button !== 0 || event.shiftKey) {
+                    takeOver();
+                }
+                if (event.button !== 0) {
+                    return;
+                }
+            } else {
+                doubles.down(event.pointerId, event.clientX, event.clientY, event.timeStamp);
             }
             canvas.setPointerCapture(event.pointerId);
             pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -333,10 +470,9 @@ export function mountViewer(container, sources) {
                 spread = spreadOf();
                 takeOver();
             }
-            container.focus({ preventScroll: true });
-            firstInput();
         });
         listen(canvas, 'pointermove', (event) => {
+            doubles.move(event.pointerId, event.clientX, event.clientY);
             const last = pointers.get(event.pointerId);
             if (!last) {
                 return;
@@ -345,18 +481,19 @@ export function mountViewer(container, sources) {
             const dy = event.clientY - last.y;
             last.x = event.clientX;
             last.y = event.clientY;
-            if (pointers.size === 1) {
-                if (tour !== null && tour.playing) {
-                    tour.look(dx, dy, canvas.clientHeight, view.fov);
-                } else {
+            const who = driver.current;
+            if (who === 'tour' && pointers.size === 1) {
+                tour.look(dx, dy, canvas.clientHeight, view.fov);
+            } else if (who === 'borrowed') {
+                if (pointers.size === 1) {
                     turn(view, dx, dy, canvas.clientHeight);
+                } else if (pointers.size === 2) {
+                    const now = spreadOf();
+                    dolly(view, pinchLengths(now - spread, canvas.clientHeight));
+                    spread = now;
                 }
-            } else if (pointers.size === 2) {
-                const now = spreadOf();
-                dolly(view, pinchLengths(now - spread, canvas.clientHeight));
-                spread = now;
+                place();
             }
-            place();
         });
         const lift = (event) => {
             pointers.delete(event.pointerId);
@@ -364,15 +501,48 @@ export function mountViewer(container, sources) {
                 spread = spreadOf();
             }
         };
-        listen(canvas, 'pointerup', lift);
-        listen(canvas, 'pointercancel', lift);
+        listen(canvas, 'pointerup', (event) => {
+            lift(event);
+            if (event.pointerType !== 'mouse'
+                && doubles.up(event.pointerId, event.clientX, event.clientY, event.timeStamp)) {
+                focusAt(event.clientX, event.clientY);
+            }
+        });
+        listen(canvas, 'pointercancel', (event) => {
+            lift(event);
+            doubles.cancel(event.pointerId);
+        });
+        listen(canvas, 'dblclick', (event) => {
+            // A touch screen's double tap is found from its pointers, whatever the browser sends.
+            if (lastPointer === 'mouse') {
+                focusAt(event.clientX, event.clientY);
+            }
+        });
         listen(canvas, 'wheel', (event) => {
             event.preventDefault();
-            takeOver();
-            dolly(view, wheelLengths(event.deltaY, event.deltaMode, canvas.clientHeight));
-            place();
             firstInput();
+            if (settle() === 'borrowed') {
+                dolly(view, wheelLengths(event.deltaY, event.deltaMode, canvas.clientHeight));
+                place();
+                return;
+            }
+            takeOver();
         }, { passive: false });
+
+        // The engine fires where walk mode's joysticks are, in client pixels, while they're held.
+        const showStick = (side, values) => {
+            const { base, knob } = joysticks[side];
+            const spot = driver.current === 'controls' && nav.mode === 'walk'
+                ? joystickSpot(values, container.getBoundingClientRect()) : null;
+            base.hidden = spot === null;
+            knob.hidden = spot === null;
+            if (spot !== null) {
+                base.style.transform = `translate(${spot.base[0]}px, ${spot.base[1]}px)`;
+                knob.style.transform = `translate(${spot.knob[0]}px, ${spot.knob[1]}px)`;
+            }
+        };
+        app.on('joystick:left', (bx, by, sx, sy) => showStick('left', [bx, by, sx, sy]));
+        app.on('joystick:right', (bx, by, sx, sy) => showStick('right', [bx, by, sx, sy]));
 
         const held = new Set();
         listen(container, 'keydown', (event) => {
@@ -387,12 +557,14 @@ export function mountViewer(container, sources) {
                 }
                 return;
             }
-            const direction = WALK_KEYS[event.code];
-            if (direction) {
+            if (MOVE_KEYS.has(event.code)) {
                 event.preventDefault();
                 takeOver();
-                held.add(direction);
                 firstInput();
+            }
+            const direction = WALK_KEYS[event.code];
+            if (direction) {
+                held.add(direction);
             }
         });
         listen(container, 'keyup', (event) => {
@@ -402,15 +574,24 @@ export function mountViewer(container, sources) {
             }
         });
         listen(container, 'blur', () => held.clear());
+
+        // The controls have already moved the camera this frame. The tour or a borrower puts it
+        // where they want it instead, and otherwise view follows the controls.
         app.on('update', (dt) => {
             const step = Math.min(dt, 0.1);
-            if (tour !== null && tour.playing) {
-                if (tour.step(step, view)) {
+            const who = settle();
+            if (who === 'tour') {
+                const ended = tour.step(step, view);
+                place();
+                if (ended) {
                     updatePlay();
+                    settle();
                 }
+            } else if (who === 'borrowed') {
+                walk(view, held, step);
                 place();
-            } else if (walk(view, held, step)) {
-                place();
+            } else {
+                nav.read();
             }
             haunt.update(step, view, canvas.clientWidth, canvas.clientHeight);
         });

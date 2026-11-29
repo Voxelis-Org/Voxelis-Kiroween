@@ -172,11 +172,17 @@ export function forwardOf(yaw, pitch) {
     return [-Math.sin(y) * Math.cos(p), Math.sin(p), -Math.cos(y) * Math.cos(p)];
 }
 
+// The corners of the camera centres' bounding box, [lo, hi].
+function box(centres) {
+    const lo = [0, 1, 2].map((i) => Math.min(...centres.map((c) => c[i])));
+    const hi = [0, 1, 2].map((i) => Math.max(...centres.map((c) => c[i])));
+    return [lo, hi];
+}
+
 // A length that fits the scene, from the spread of the camera centres, for walking speed and the
 // clip planes. COLMAP's scale is arbitrary, so the viewer can't use fixed metres.
 function sceneLength(centres) {
-    const lo = [0, 1, 2].map((i) => Math.min(...centres.map((c) => c[i])));
-    const hi = [0, 1, 2].map((i) => Math.max(...centres.map((c) => c[i])));
+    const [lo, hi] = box(centres);
     const spread = length(sub(hi, lo));
     if (spread > 1e-6) {
         return spread;
@@ -229,10 +235,12 @@ export function viewerPoses(cameras) {
 //   fov            vertical field of view in degrees
 //   sceneRotation  the splat entity's rotation, a quaternion [x, y, z, w]
 //   sceneLength    a length that fits the scene, from the camera centres
+//   centre         the middle of the scene, the centre of the camera centres' bounding box
 export function startView(cameras) {
     const { sceneMatrix: s, poses, sceneLength: fit } = viewerPoses(cameras);
     const { yaw, pitch } = yawPitchOf(poses[0].forward);
     const vertical = (2 * Math.atan(cameras.camera.height / 2 / cameras.camera.fy) * 180) / Math.PI;
+    const [lo, hi] = box(poses.map((pose) => pose.centre));
     return {
         position: poses[0].centre,
         yaw,
@@ -240,12 +248,14 @@ export function startView(cameras) {
         fov: Math.max(MIN_FOV, Math.min(MAX_FOV, vertical)),
         sceneRotation: matrixToQuaternion(s),
         sceneLength: fit,
+        centre: scale([lo[0] + hi[0], lo[1] + hi[1], lo[2] + hi[2]], 0.5),
     };
 }
 
 // Where the viewer starts with no usable cameras file: outside the splat's bounding box, looking
 // at its centre along -z. centre and halfExtents are the box in the file's frame, as the engine
-// reads it, and the scene rotation is the plain turn about z.
+// reads it, and the scene rotation is the plain turn about z. The returned centre is the box's
+// centre in the viewer's frame.
 export function fallbackView(centre, halfExtents) {
     const radius = Math.max(length(halfExtents), 1e-3);
     const middle = mulVec(FLIP_Z, centre);
@@ -256,5 +266,6 @@ export function fallbackView(centre, halfExtents) {
         fov: 60,
         sceneRotation: matrixToQuaternion(FLIP_Z),
         sceneLength: radius * 2,
+        centre: middle,
     };
 }

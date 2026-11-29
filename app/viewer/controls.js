@@ -1,6 +1,8 @@
-// How input moves the camera: turning, zooming and walking. Pure functions on a view object
-// { position: [x, y, z], yaw, pitch, fov, sceneLength }, in the viewer's frame (+y up), with no
-// engine and no DOM.
+// Turning, zooming and walking by hand, as pure functions on a view object { position: [x, y, z],
+// yaw, pitch, fov, sceneLength }, in the viewer's frame (+y up), with no engine and no DOM. The
+// engine's camera controls (navigate.js) move the camera the rest of the time. These are for the
+// tour's looking around, and for whatever borrows the camera, like a game round, which builds its
+// own movement on them.
 
 import { forwardOf } from './cameras.js';
 

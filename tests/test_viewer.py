@@ -1,14 +1,16 @@
 """The 3D viewer in app/viewer/ and its engine fetch step, scripts/fetch_viewer_engine.py.
 
 - The viewer's own tests are JavaScript, in tests/viewer/*.test.mjs: its URL parameter, its
-  reading of out/cameras.json and its starting camera. This file runs them with Node's built-in
-  test runner, so they need no npm package, and skips them when Node isn't installed.
+  reading of out/cameras.json, its starting camera, the tour, and the engine's camera controls as
+  the viewer sets them up. This file runs them with Node's built-in test runner, so they need no
+  npm package, and skips them when Node isn't installed. The camera controls' tests run the
+  fetched engine, and skip themselves until the fetch step has run.
 - The fetch step is tested with a small fake package and a file:// URL, so no test downloads
   anything: the pinned files are written once their sha256 matches, a file already there is kept,
   the camera controls' import is pointed at the engine file, and a wrong sha256, a missing file
   or an import that isn't there exactly once writes nothing.
-- The repo side: git ignores the engine's folder, and the viewer imports the file the fetch step
-  writes.
+- The repo side: git ignores the engine's folder, the viewer imports the files the fetch step
+  writes, and the website serves every file the viewer imports.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -184,10 +187,33 @@ def test_the_engine_pin_is_a_release_that_reads_splat_transform_3_8_0s_sog() -> 
     assert fetch_engine.VENDOR_IMPORT == b"} from './playcanvas.min.mjs';"
 
 
-def test_git_ignores_the_engine_folder_and_the_viewer_imports_its_file() -> None:
+def test_git_ignores_the_engine_folder_and_the_viewer_imports_its_files() -> None:
     for name in ("playcanvas.min.mjs", "camera-controls.mjs"):
         ignored = subprocess.run(["git", "check-ignore", "-q", f"app/viewer/vendor/{name}"], cwd=REPO_ROOT)
         assert ignored.returncode == 0, name
     assert fetch_engine.DEFAULT_FOLDER == VIEWER / "vendor"
-    assert "from './vendor/playcanvas.min.mjs'" in (VIEWER / "viewer.js").read_text(encoding="utf-8")
+    code = (VIEWER / "viewer.js").read_text(encoding="utf-8")
+    assert "from './vendor/playcanvas.min.mjs'" in code
+    assert "from './vendor/camera-controls.mjs'" in code
 
+
+def test_the_website_serves_every_file_the_viewer_imports() -> None:
+    # A module the website doesn't serve answers 404, on the Result_Page and on share links.
+    from app.handler import VIEWER_FILES
+
+    wanted = {"embed.js", "viewer.css"}
+    for module in VIEWER.glob("*.js"):
+        if module.name != "page.js":
+            wanted.update(re.findall(r"""from\s+'\./([^']+)'""", module.read_text(encoding="utf-8")))
+    # The camera controls import the engine from beside themselves, in vendor/.
+    engine = re.fullmatch(rb"\} from '\./([^']+)';", fetch_engine.VENDOR_IMPORT)
+    assert engine is not None
+    wanted.add(f"vendor/{engine.group(1).decode()}")
+    assert {"navigate.js", "vendor/camera-controls.mjs", "vendor/playcanvas.min.mjs"} <= wanted
+    assert sorted(wanted - set(VIEWER_FILES)) == []
+    # And the licence, which its terms ask us to keep with the engine and its scripts.
+    assert "vendor/PLAYCANVAS-LICENSE.txt" in VIEWER_FILES
+    for name in VIEWER_FILES:
+        assert name.startswith("vendor/") or (VIEWER / name).is_file(), name
+    fetched = {name for _, name, _ in fetch_engine.FILES}
+    assert {name.removeprefix("vendor/") for name in VIEWER_FILES if name.startswith("vendor/")} == fetched

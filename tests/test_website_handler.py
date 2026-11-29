@@ -208,7 +208,8 @@ def test_the_result_shows_the_capture_warning_from_a_successful_cameras_report(d
 
 def test_the_viewer_files_are_served_as_modules_to_a_signed_in_account(deps) -> None:
     cookies, _ = sign_in_as(deps, "judges")
-    for name in ("embed.js", "tour.js", "loading.js", "haunt.js"):
+    for name in ("embed.js", "tour.js", "loading.js", "haunt.js", "navigate.js",
+                 "vendor/camera-controls.mjs"):
         answer = call(deps, "GET", f"/viewer/{name}", cookies=cookies)
         assert answer["statusCode"] == 200
         assert answer["headers"]["Content-Type"] == "text/javascript; charset=utf-8"
