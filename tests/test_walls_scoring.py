@@ -53,6 +53,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WALLS = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["walls"]
 FLAT = WALLS["flat_variance"]
 TOLERANCE = WALLS["occlusion_tolerance"]
+# The Score_Table samples each Source_Frame's images in float32 (pairs.py), about 6e-8 of each
+# value, so its Window_Scores agree with the float64 oracles here to well within this.
+SAMPLED = 1e-6
 FIT_BOUND = WALLS["fit_bound"]
 Z_ERROR = WALLS["z_error_factor"]
 
@@ -441,9 +444,9 @@ def test_score_table_sums_the_window_scores_of_the_valid_pairs() -> None:
     whole, half_a, half_b = score_table(FRAME, WINDOWS, scored, depth, SCALES, PRIOR, halves=True,
                                         **settings)
     assert table.shape == (3, len(CENTRES))
-    np.testing.assert_allclose(table, _oracle_table(sources, None), rtol=0, atol=1e-9)
-    np.testing.assert_allclose(half_a, _oracle_table(sources, "A"), rtol=0, atol=1e-9)
-    np.testing.assert_allclose(half_b, _oracle_table(sources, "B"), rtol=0, atol=1e-9)
+    np.testing.assert_allclose(table, _oracle_table(sources, None), rtol=0, atol=SAMPLED)
+    np.testing.assert_allclose(half_a, _oracle_table(sources, "A"), rtol=0, atol=SAMPLED)
+    np.testing.assert_allclose(half_b, _oracle_table(sources, "B"), rtol=0, atol=SAMPLED)
     assert np.array_equal(whole, table)
     assert np.array_equal(half_a + half_b, table)
     # Window 3 at s = 0.5: both Half_A sources leave the image and Half_B's pixel is masked.
@@ -584,8 +587,8 @@ def test_tile_scores_equal_the_z_test_worked_out_here() -> None:
     expected_low, expected_low_count = _oracle_z(PRIOR, sources, CENTRES, 0.5, TILE, 2)
     expected_high, expected_high_count = _oracle_z(PRIOR, sources, CENTRES, 2.0, TILE, 2)
     assert (low_count, high_count) == (expected_low_count, expected_high_count) == (4, 4)
-    assert low == pytest.approx(expected_low, rel=1e-9)
-    assert high == pytest.approx(expected_high, rel=1e-9)
+    assert low == pytest.approx(expected_low, rel=SAMPLED)
+    assert high == pytest.approx(expected_high, rel=SAMPLED)
     assert low > 0 and high > 0  # the true depth beats both wrong ones
 
 
@@ -594,8 +597,10 @@ def test_tile_scores_count_only_the_tiles_with_tile_min_windows() -> None:
     sources = _table_sources()
     low, high, low_count, high_count = _tile_scores(FRAME, WINDOWS, sources, PRIOR, HEIGHT, 3)
     assert (low_count, high_count) == (2, 2)
-    assert low == pytest.approx(_oracle_z(PRIOR, sources, CENTRES, 0.5, TILE, 3)[0], rel=1e-9)
-    assert high == pytest.approx(_oracle_z(PRIOR, sources, CENTRES, 2.0, TILE, 3)[0], rel=1e-9)
+    assert low == pytest.approx(_oracle_z(PRIOR, sources, CENTRES, 0.5, TILE, 3)[0],
+                                rel=SAMPLED)
+    assert high == pytest.approx(_oracle_z(PRIOR, sources, CENTRES, 2.0, TILE, 3)[0],
+                                 rel=SAMPLED)
 
 
 def test_tile_scores_give_no_z_with_one_counting_tile() -> None:

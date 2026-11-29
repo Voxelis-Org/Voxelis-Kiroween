@@ -33,7 +33,7 @@ from typing import Protocol
 import numpy as np
 from scipy.optimize import minimize
 
-from splatpipe.walls.scoring import Windows, guess_score
+from splatpipe.walls.scoring import GuessScorer, Windows
 
 FourNumbers = tuple[float, float, float, float]
 
@@ -97,12 +97,12 @@ def change_fit(table: np.ndarray, scales: np.ndarray, windows: Windows, z: np.nd
     evaluated first and the answer's score is at least the Identity_Change's. Nelder-Mead's own
     final point is never used in place of a better guess it evaluated on the way.
     """
-    best: list = [IDENTITY_CHANGE, guess_score(table, scales, windows, z, IDENTITY_CHANGE, m,
-                                               settings.fit_bound)]
+    score_of = GuessScorer(table, scales, windows, z, m, settings.fit_bound)
+    best: list = [IDENTITY_CHANGE, score_of(IDENTITY_CHANGE)]
 
     def negative_score(numbers: np.ndarray) -> float:
         guess = (float(numbers[0]), float(numbers[1]), float(numbers[2]), float(numbers[3]))
-        score = guess_score(table, scales, windows, z, guess, m, settings.fit_bound)
+        score = score_of(guess)
         if score > best[1]:
             best[0], best[1] = guess, score
         return -score if math.isfinite(score) else _REJECTED_VALUE

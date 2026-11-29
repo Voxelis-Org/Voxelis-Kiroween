@@ -386,9 +386,10 @@ def test_projection_fallback_gets_the_plane_back_from_agreeing_medians() -> None
     result = projection_fallback(medians, start, normal, covered, m, box_camera(), SETTINGS)
     assert isinstance(result, FallbackDepth)
     assert result.m == m
-    others = covered & ~with_median
-    assert np.array_equal(result.depth[with_median], medians[with_median])
-    assert np.allclose(result.depth[others], truth[others], rtol=1e-9, atol=0)
+    # Every Covered_Pixel takes the fitted change's depth, the frame's own change, the pixels
+    # with a median too: the medians pixel by pixel are the correction's, on the Facets only.
+    assert np.allclose(result.depth[covered], truth[covered], rtol=1e-9, atol=0)
+    assert not np.array_equal(result.depth[with_median], medians[with_median])
     assert np.all(np.isnan(result.depth[~covered]))
     want = oracle_changed_normal(normal, start, x, y, MEDIANS_CHANGE, m)
     assert result.normal.dtype == np.float32
@@ -523,13 +524,19 @@ def test_plane_registration_gives_none_with_too_few_pixels_matched() -> None:
 # ---------------------------------------------------------------------------------------------
 # The flatten (Req 16.2, 16.3, 16.6, C11).
 
-# Of each 10 pixels along the pattern (row + 3·column) mod 10, those at 0 and 1 are moved 1% off
-# their wall, farther and nearer, inside flatten_tolerance, and those at 2 and 3 6%, past it. Six
-# in ten stay on the wall, and the moves go both ways, so the first, unweighted fit of the robust
-# normal isn't pulled off the wall, and the Tukey reweighting then drops every moved pixel.
+# Of each 40 pixels along the pattern (row + 3·column) mod 40, those at 0 to 7 are moved 1% off
+# their wall, farther and nearer by turns, inside flatten_tolerance, and those at 8 and 9 6%, past
+# it, so 95% lie within flatten_tolerance of the wall, at least flatten_min_share. With
+# POOR_FAR_PIXELS, 8 to 15 are 6% off, and only 80% lie within it. Most pixels stay on the wall,
+# and the moves go both ways, so the first, unweighted fit of the robust normal isn't pulled off
+# the wall, and the Tukey reweighting then drops every moved pixel.
 NEAR_OFF, FAR_OFF = 1.01, 1.06
-PATTERN = 10
-NEAR_PIXELS, FAR_PIXELS = (0, 1), (2, 3)
+PATTERN = 40
+NEAR_PIXELS, FAR_PIXELS = tuple(range(8)), (8, 9)
+POOR_FAR_PIXELS = tuple(range(8, 16))
+# The flatten's settings: the real ones, but the frame is 64 x 48, so its Facets hold fewer than
+# the real facet_min_pixels, and they're tried with a floor that lets them through.
+FLAT = dataclasses.replace(SETTINGS, facet_min_pixels=500)
 # Every pixel's normal going in: one direction, unlike every wall's, so a pixel that moves shows.
 GIVEN_NORMAL = np.array([0.1, 0.2, -0.97]) / np.linalg.norm([0.1, 0.2, -0.97])
 
@@ -540,9 +547,11 @@ def flatten_pattern(shape: tuple[int, int]) -> np.ndarray:
     return (rows + 3 * columns) % PATTERN
 
 
-def flatten_inputs() -> tuple[list[Facet], np.ndarray, np.ndarray, np.ndarray]:
+def flatten_inputs(far_pixels: tuple[int, ...] = FAR_PIXELS
+                   ) -> tuple[list[Facet], np.ndarray, np.ndarray, np.ndarray]:
     """The flatten's frame at 64 x 48: its back-wall and floor Facets, made from box_surface, its
-    depth with some pixels moved off their wall, its normals going in and its surfaces."""
+    depth with some pixels moved 1% off their wall and the pattern's `far_pixels` 6% off, its
+    normals going in and its surfaces."""
     surface = box_surface(FLATTEN_FRAME, PRIOR_SIZE)
     truth = box_depth(FLATTEN_FRAME, PRIOR_SIZE)
     facets = []
@@ -553,8 +562,10 @@ def flatten_inputs() -> tuple[list[Facet], np.ndarray, np.ndarray, np.ndarray]:
                             m=float(np.median(1.0 / truth[surface == number]))))
     pattern = flatten_pattern(truth.shape)
     factor = np.ones(truth.shape)
-    factor[pattern == 0], factor[pattern == 1] = NEAR_OFF, 1.0 / NEAR_OFF
-    factor[pattern == 2], factor[pattern == 3] = FAR_OFF, 1.0 / FAR_OFF
+    for place, number in enumerate(NEAR_PIXELS):
+        factor[pattern == number] = NEAR_OFF if place % 2 == 0 else 1.0 / NEAR_OFF
+    for place, number in enumerate(far_pixels):
+        factor[pattern == number] = FAR_OFF if place % 2 == 0 else 1.0 / FAR_OFF
     depth = truth * factor
     normal = np.broadcast_to(GIVEN_NORMAL, truth.shape + (3,)).astype(np.float32)
     return facets, depth, normal, surface
@@ -602,21 +613,34 @@ def assert_flattened(facet: Facet, plane_normal: np.ndarray, depth: np.ndarray,
     assert np.array_equal(got_normal[~moves], normal[rows, columns][~moves])
 
 
+def facet_unchanged(facet: Facet, depth: np.ndarray, normal: np.ndarray,
+                    new_depth: np.ndarray, new_normal: np.ndarray) -> bool:
+    """Whether every pixel of `facet` kept its depth and its normal, bit for bit."""
+    mask = facet.mask(depth.shape)
+    return (np.array_equal(new_depth[mask], depth[mask])
+            and np.array_equal(new_normal[mask], normal[mask]))
+
+
+def test_the_real_flatten_settings_are_the_decided_ones() -> None:
+    assert (SETTINGS.flatten_degrees, SETTINGS.flatten_tolerance, SETTINGS.flatten_min_share,
+            SETTINGS.facet_min_pixels) == (10.0, 0.03, 0.9, 4000)
+
+
 def test_flatten_takes_a_world_planes_normal_within_flatten_degrees() -> None:
     facets, depth, normal, surface = flatten_inputs()
-    # The back wall's World_Plane turned 3°, within flatten_degrees (5°) of the Facet's own robust
-    # normal, the wall's true one. The floor's Facet is 90° from it and keeps its own.
+    # The back wall's World_Plane turned 3°, within flatten_degrees (10°) of the Facet's own
+    # robust normal, the wall's true one, and it fits the Facet well. No World_Plane is near the
+    # floor's Facet, so the floor is left as it was.
     tilt = 3.0
     assert tilt < SETTINGS.flatten_degrees
     plane = back_plane_turned(tilt)
     new_depth, new_normal = flatten_frame(facets, [plane], depth, normal,
-                                          box_pose(FLATTEN_FRAME), box_camera(), SETTINGS)
+                                          box_pose(FLATTEN_FRAME), box_camera(), FLAT)
     assert new_normal.dtype == np.float32
     back, floor = facets
     assert_flattened(back, camera_normal(plane.normal, FLATTEN_FRAME), depth, normal,
                      new_depth, new_normal)
-    assert_flattened(floor, camera_normal(BOX_PLANES[BOX_FLOOR][0], FLATTEN_FRAME), depth,
-                     normal, new_depth, new_normal)
+    assert facet_unchanged(floor, depth, normal, new_depth, new_normal)
     # The back wall's pixels that took the World_Plane's normal are 3° off their true one.
     moved = back.mask(depth.shape) & (new_depth != depth)
     true_back = camera_normal(BOX_PLANES[BOX_BACK][0], FLATTEN_FRAME)
@@ -624,14 +648,14 @@ def test_flatten_takes_a_world_planes_normal_within_flatten_degrees() -> None:
                        atol=1e-3)
 
 
-def test_flatten_takes_the_facets_own_normal_past_flatten_degrees() -> None:
+def test_flatten_puts_a_facets_near_pixels_back_on_its_true_world_plane() -> None:
     facets, depth, normal, surface = flatten_inputs()
-    # The back wall's World_Plane turned 8°, past flatten_degrees, so the back wall's Facet takes
-    # its own robust normal, the wall's true one, which the moved pixels don't sway.
-    tilt = 8.0
-    assert tilt > SETTINGS.flatten_degrees
-    new_depth, new_normal = flatten_frame(facets, [back_plane_turned(tilt)], depth, normal,
-                                          box_pose(FLATTEN_FRAME), box_camera(), SETTINGS)
+    walls = [WorldPlane(normal=np.array(BOX_PLANES[number][0], dtype=np.float64),
+                        offset=float(BOX_PLANES[number][1]),
+                        frames=frozenset({frame_name(4), frame_name(5), frame_name(6)}),
+                        pixels=10_000) for number in (BOX_BACK, BOX_FLOOR)]
+    new_depth, new_normal = flatten_frame(facets, walls, depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), FLAT)
     for facet, number in zip(facets, (BOX_BACK, BOX_FLOOR)):
         assert_flattened(facet, camera_normal(BOX_PLANES[number][0], FLATTEN_FRAME), depth,
                          normal, new_depth, new_normal)
@@ -644,12 +668,61 @@ def test_flatten_takes_the_facets_own_normal_past_flatten_degrees() -> None:
     assert np.array_equal(new_normal[far], normal[far])
 
 
+def test_flatten_leaves_a_facet_with_no_world_plane_within_flatten_degrees_alone() -> None:
+    """The back wall's World_Plane turned 12°, past flatten_degrees: the Facet is never put on its
+    own robust plane, whatever tilt its depth has, and keeps every depth and normal."""
+    facets, depth, normal, surface = flatten_inputs()
+    tilt = 12.0
+    assert tilt > SETTINGS.flatten_degrees
+    new_depth, new_normal = flatten_frame(facets, [back_plane_turned(tilt)], depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), FLAT)
+    assert np.array_equal(new_depth, depth) and np.array_equal(new_normal, normal)
+
+
+def test_flatten_leaves_a_facet_the_plane_doesnt_fit_well_alone() -> None:
+    """With a fifth of the back wall's pixels 6% off it, fewer than flatten_min_share of them lie
+    within flatten_tolerance of its true World_Plane, so the Facet is left alone; with a lower
+    flatten_min_share the same plane flattens it."""
+    facets, depth, normal, surface = flatten_inputs(POOR_FAR_PIXELS)
+    back = facets[0]
+    plane = WorldPlane(normal=np.array(BOX_PLANES[BOX_BACK][0], dtype=np.float64),
+                       offset=float(BOX_PLANES[BOX_BACK][1]),
+                       frames=frozenset({frame_name(4), frame_name(5), frame_name(6)}),
+                       pixels=10_000)
+    x, y = oracle_coords(box_camera(), PRIOR_SIZE)
+    in_camera = camera_normal(BOX_PLANES[BOX_BACK][0], FLATTEN_FRAME)
+    moves, _, _ = oracle_flatten(back, depth, normal, in_camera, x, y)
+    share = float(np.mean(moves))
+    assert 0.7 < share < SETTINGS.flatten_min_share
+    new_depth, new_normal = flatten_frame([back], [plane], depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), FLAT)
+    assert facet_unchanged(back, depth, normal, new_depth, new_normal)
+    looser = dataclasses.replace(FLAT, flatten_min_share=0.7)
+    new_depth, new_normal = flatten_frame([back], [plane], depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), looser)
+    assert_flattened(back, in_camera, depth, normal, new_depth, new_normal)
+
+
+def test_flatten_leaves_a_facet_with_fewer_than_facet_min_pixels_alone() -> None:
+    facets, depth, normal, surface = flatten_inputs()
+    back = facets[0]
+    plane = back_plane_turned(0.0)
+    fewer = dataclasses.replace(FLAT, facet_min_pixels=back.count + 1)
+    new_depth, new_normal = flatten_frame([back], [plane], depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), fewer)
+    assert facet_unchanged(back, depth, normal, new_depth, new_normal)
+    enough = dataclasses.replace(FLAT, facet_min_pixels=back.count)
+    new_depth, _ = flatten_frame([back], [plane], depth, normal, box_pose(FLATTEN_FRAME),
+                                 box_camera(), enough)
+    assert np.any(new_depth != depth)
+
+
 def test_flatten_leaves_pixels_off_every_facet_as_they_were() -> None:
     facets, depth, normal, surface = flatten_inputs()
     keep = np.ones(depth.shape, dtype=bool)
     keep[facets[0].pixels[:, 0], facets[0].pixels[:, 1]] = False   # only the back wall's Facet
-    new_depth, new_normal = flatten_frame(facets[:1], [], depth, normal,
-                                          box_pose(FLATTEN_FRAME), box_camera(), SETTINGS)
+    new_depth, new_normal = flatten_frame(facets[:1], [back_plane_turned(0.0)], depth, normal,
+                                          box_pose(FLATTEN_FRAME), box_camera(), FLAT)
     assert np.array_equal(new_depth[keep], depth[keep])
     assert np.array_equal(new_normal[keep], normal[keep])
     assert np.any(new_depth[~keep] != depth[~keep])

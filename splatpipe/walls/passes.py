@@ -51,10 +51,11 @@ from typing import Protocol
 import numpy as np
 
 from splatpipe.walls.fit import FitSettings, FourNumbers, change_fit
-from splatpipe.walls.geometry import apply_change, compose, median_inverse_depth, warp_maps
-from splatpipe.walls.images import band_mix, band_weights, window_ncc
+from splatpipe.walls.geometry import apply_change, compose, median_inverse_depth
+from splatpipe.walls.images import band_mix, band_weights
+from splatpipe.walls.pairs import PriorSums, Region
 from splatpipe.walls.scoring import (HALVES, ScoreFrame, ScoreSource, Windows, occluded_windows,
-                                     score_table, table_scales, tile_scores, valid_pairs)
+                                     score_table, source_warp, table_scales, tile_scores)
 
 
 class PassSettings(FitSettings, Protocol):
@@ -237,20 +238,18 @@ def band_coherences(prior: PriorScore, windows: Windows, sources: Sequence[Score
     band_count = int(np.shape(prior.bands)[0])
     sums = np.zeros(band_count)
     pairs = 0
+    scored = PriorSums(Region(windows.centres_x, windows.centres_y, settings.window_size),
+                       [prior.bands[band] for band in range(band_count)])
     for source in sources:
         hidden = occluded_windows(frame, windows, source, second.score_depth,
                                   settings.occlusion_tolerance)
-        map_x, map_y, _, inside = warp_maps(second.score_depth, 1.0, frame.world_to_camera,
-                                            source.world_to_camera, frame.k, frame.x, frame.y,
-                                            source_size=source.score_size)
-        valid = valid_pairs(windows, map_x, map_y, inside, source, hidden,
-                            window_size=settings.window_size,
-                            flat_variance=settings.flat_variance)
+        warp = source_warp(frame, scored, source, second.score_depth,
+                           [source.bands[band] for band in range(band_count)], hidden,
+                           flat_variance=settings.flat_variance)
+        scores, valid = warp.at(1.0)
         pairs += int(np.count_nonzero(valid))
         for band in range(band_count):
-            scores = window_ncc(prior.bands[band], source.bands[band], map_x, map_y, inside,
-                                windows.centres, settings.window_size, 0.0)
-            sums[band] += float(np.sum(scores[valid]))
+            sums[band] += float(np.sum(scores[band][valid]))
     if pairs == 0:
         return np.zeros(band_count)
     return sums / pairs

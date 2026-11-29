@@ -243,7 +243,12 @@ def test_agreeing_median_needs_agree_min_frames_agreeing_values() -> None:
 
 
 def test_the_real_fuse_settings_are_the_decided_ones() -> None:
-    assert (SETTINGS.fuse_tolerance, SETTINGS.fuse_min_values) == (0.1, 3)
+    assert (SETTINGS.fuse_tolerance, SETTINGS.fuse_min_values, SETTINGS.max_move) == (0.1, 3, 0.1)
+
+
+def everywhere(shape: tuple[int, ...]) -> np.ndarray:
+    """Every pixel in a Facet."""
+    return np.ones(shape, dtype=bool)
 
 
 def test_fuse_takes_the_median_of_enough_close_values_and_keeps_the_own_depth_otherwise() -> None:
@@ -255,7 +260,7 @@ def test_fuse_takes_the_median_of_enough_close_values_and_keeps_the_own_depth_ot
                            [2.0, 2.0, 2.0],       # no own depth: nothing to fuse
                            [1.85, 2.25, 1.95]]])  # 1.85 and 1.95 are close, 2.25 isn't
     before = own.copy()
-    got = fuse_frame(own, projected, SETTINGS)
+    got = fuse_frame(own, projected, SETTINGS, everywhere(own.shape))
     expected = [statistics.median([2.0, 2.1, 2.15]), statistics.median([2.0, 2.1, 2.15, 2.18]),
                 2.0, 2.0, NAN, statistics.median([2.0, 1.85, 1.95])]
     assert same_bits(got[0], np.array(expected))
@@ -265,9 +270,35 @@ def test_fuse_takes_the_median_of_enough_close_values_and_keeps_the_own_depth_ot
 def test_fuse_counts_the_own_depth_among_fuse_min_values() -> None:
     own = np.array([[2.0]])
     projected = np.array([[[2.1, NAN]]])
-    two = SimpleNamespace(fuse_tolerance=SETTINGS.fuse_tolerance, fuse_min_values=2)
-    assert fuse_frame(own, projected, two)[0, 0] == statistics.median([2.0, 2.1])
-    assert fuse_frame(own, projected, SETTINGS)[0, 0] == 2.0
+    two = SimpleNamespace(fuse_tolerance=SETTINGS.fuse_tolerance, fuse_min_values=2,
+                          max_move=SETTINGS.max_move)
+    assert fuse_frame(own, projected, two, everywhere(own.shape))[0, 0] == statistics.median(
+        [2.0, 2.1])
+    assert fuse_frame(own, projected, SETTINGS, everywhere(own.shape))[0, 0] == 2.0
+
+
+def test_fuse_changes_only_facet_pixels() -> None:
+    """A pixel off the frame's Facets keeps its own Solved_Depth, bit for bit, even with enough
+    close values, so it keeps the frame's own change; the same pixel on a Facet is fused."""
+    own = np.array([[2.0, 2.0]])
+    projected = np.array([[[2.1, 2.15], [2.1, 2.15]]])
+    on_facet = np.array([[True, False]])
+    got = fuse_frame(own, projected, SETTINGS, on_facet)
+    assert got[0, 0] == statistics.median([2.0, 2.1, 2.15])
+    assert same_bits(got[0, 1:], own[0, 1:])
+
+
+def test_fuse_never_moves_a_pixel_more_than_max_move() -> None:
+    """With a fuse_tolerance looser than max_move, a median more than max_move from the pixel's
+    own depth is left out, and one within it is taken."""
+    loose = SimpleNamespace(fuse_tolerance=0.5, fuse_min_values=3, max_move=SETTINGS.max_move)
+    own = np.array([[2.0, 2.0]])
+    projected = np.array([[[2.3, 2.4, 2.5],     # median 2.35: 17.5% off, more than max_move
+                           [2.1, 2.26, 2.4]]])  # median of 2.0, 2.1, 2.26, 2.4: 2.18, 9% off
+    got = fuse_frame(own, projected, loose, everywhere(own.shape))
+    assert got[0, 0] == 2.0
+    assert got[0, 1] == statistics.median([2.0, 2.1, 2.26, 2.4])
+    assert abs(got[0, 1] / 2.0 - 1.0) <= SETTINGS.max_move
 
 
 # ---------------------------------------------------------------------------------------------
@@ -280,20 +311,39 @@ def test_the_real_correction_tolerance_is_the_decided_one() -> None:
 
 def test_correct_moves_only_the_pixels_more_than_the_tolerance_off_in_log_depth() -> None:
     own = np.array([[2.0, 2.0, 2.0, 2.0, NAN, 2.0]])
-    projected = np.array([[[2.2, 2.21],    # M = 2.205, |ln(2 / 2.205)| ≈ 0.098: moves
+    projected = np.array([[[2.15, 2.16],   # M = 2.155, |ln(2 / 2.155)| ≈ 0.075: moves
                            [2.04, 2.05],   # M = 2.045, |ln(2 / 2.045)| ≈ 0.022: stays
                            [2.5, NAN],     # one value, under agree_min_frames: stays
                            [2.5, 3.0],     # 3.0 doesn't agree with 2.5, so one value: stays
                            [2.2, 2.21],    # no own depth: stays NaN
                            [1.8, 1.81]]])  # M = 1.805, |ln(2 / 1.805)| ≈ 0.103: moves down
     before = own.copy()
-    got = correct_frame(own, projected, SETTINGS)
-    assert abs(math.log(2.0 / statistics.median([2.2, 2.21]))) > SETTINGS.correction_tolerance
+    got = correct_frame(own, projected, SETTINGS, own, everywhere(own.shape))
+    assert abs(math.log(2.0 / statistics.median([2.15, 2.16]))) > SETTINGS.correction_tolerance
     assert abs(math.log(2.0 / statistics.median([2.04, 2.05]))) < SETTINGS.correction_tolerance
-    expected = [statistics.median([2.2, 2.21]), 2.0, 2.0, 2.0, NAN,
+    expected = [statistics.median([2.15, 2.16]), 2.0, 2.0, 2.0, NAN,
                 statistics.median([1.8, 1.81])]
     assert same_bits(got[0], np.array(expected))
     assert same_bits(own, before)
+
+
+def test_correct_changes_only_facet_pixels_within_max_move_of_their_own_depth() -> None:
+    """Off the Facets a pixel keeps its depth; on them it takes M only when M is within max_move
+    of the depth of the frame's own change, which may differ from its fused depth, so the fuse
+    and the correction together never move it further than max_move."""
+    depth = np.array([[2.0, 2.0, 2.1, 2.1, 2.0]])     # the fused depth
+    own = np.array([[2.0, 2.0, 2.0, 2.0, 2.0]])       # the frame's own change's depth
+    projected = np.array([[[2.15, 2.16],   # on a Facet, within max_move: moves
+                           [2.15, 2.16],   # off the Facets: stays
+                           [2.25, 2.26],   # 12.5% from its own depth, 7% from its fused: stays
+                           [1.92, 1.93],   # 3.75% below its own depth, 8.6% below its fused: moves
+                           [2.3, 2.31]]])  # 15% off: stays
+    on_facet = np.array([[True, False, True, True, True]])
+    got = correct_frame(depth, projected, SETTINGS, own, on_facet)
+    expected = [statistics.median([2.15, 2.16]), 2.0, 2.1, statistics.median([1.92, 1.93]), 2.0]
+    assert same_bits(got[0], np.array(expected))
+    with np.errstate(divide="ignore"):
+        assert np.all(np.abs(got / own - 1.0) <= SETTINGS.max_move)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -306,14 +356,17 @@ def test_the_real_despeckle_settings_are_the_decided_ones() -> None:
 
 
 def _despeckle_oracle(depth: np.ndarray, covered: np.ndarray, window: int, min_valid: int,
-                      tolerance: float) -> np.ndarray:
-    """Req 16.4 with plain loops, every window read from `depth` as it came in."""
+                      tolerance: float, in_facets: np.ndarray | None = None) -> np.ndarray:
+    """Req 16.4 with plain loops, every window read from `depth` as it came in, moving only the
+    pixels in `in_facets`, every pixel when it's None."""
     height, width = depth.shape
     half = window // 2
     out = depth.copy()
     for row in range(height):
         for column in range(width):
             if not covered[row, column]:
+                continue
+            if in_facets is not None and not in_facets[row, column]:
                 continue
             valid = [float(depth[r, c])
                      for r in range(max(row - half, 0), min(row + half + 1, height))
@@ -327,9 +380,27 @@ def _despeckle_oracle(depth: np.ndarray, covered: np.ndarray, window: int, min_v
     return out
 
 
-def _despeckle(depth: np.ndarray, covered: np.ndarray) -> np.ndarray:
+def _despeckle(depth: np.ndarray, covered: np.ndarray,
+               in_facets: np.ndarray | None = None) -> np.ndarray:
     return despeckle_frame(depth, covered, SETTINGS.despeckle_window,
-                           SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance)
+                           SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance,
+                           everywhere(depth.shape) if in_facets is None else in_facets)
+
+
+def test_despeckle_leaves_a_spike_off_the_facets() -> None:
+    """A spike off the frame's Facets keeps its depth, bit for bit, and the same spike on a
+    Facet moves to its window's median, which reads the pixels off the Facets too."""
+    depth = np.full((7, 7), 2.0)
+    depth[3, 3], depth[1, 1] = 3.0, 3.5
+    covered = np.ones((7, 7), dtype=bool)
+    on_facet = np.zeros((7, 7), dtype=bool)
+    on_facet[2:5, 2:5] = True    # the spike at (3, 3) is on it, the one at (1, 1) isn't
+    got = _despeckle(depth, covered, on_facet)
+    assert got[3, 3] == 2.0 and got[1, 1] == 3.5
+    expected = _despeckle_oracle(depth, covered, SETTINGS.despeckle_window,
+                                 SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance,
+                                 on_facet)
+    assert same_bits(got, expected)
 
 
 def test_despeckle_moves_a_lone_spike_to_its_windows_median() -> None:
@@ -386,7 +457,8 @@ def test_despeckle_leaves_a_pixel_whose_window_has_too_few_valid_pixels() -> Non
 
 def test_despeckle_refuses_an_even_window() -> None:
     with pytest.raises(ValueError):
-        despeckle_frame(np.ones((4, 4)), np.ones((4, 4), dtype=bool), 4, 1, 0.03)
+        despeckle_frame(np.ones((4, 4)), np.ones((4, 4), dtype=bool), 4, 1, 0.03,
+                        everywhere((4, 4)))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -426,10 +498,12 @@ def _stages(frames: dict[str, dict], order: list[str]) -> list[dict[str, np.ndar
     """The fuse, the correction and the despeckle over `frames`, each frame taken in `order` and
     reading the other frames' depths as the stage before left them."""
     solved = {name: frame["solved"] for name, frame in frames.items()}
-    fused = {name: fuse_frame(solved[name], _projected(frames, name, solved), SETTINGS)
+    fused = {name: fuse_frame(solved[name], _projected(frames, name, solved), SETTINGS,
+                              everywhere(solved[name].shape))
              for name in order}
     walls = {name: _ripple(frames[name]["pick"] + 1, fused[name], 0.1) for name in order}
-    corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS)
+    corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS,
+                                     solved[name], everywhere(walls[name].shape))
                  for name in order}
     despeckled = {name: _despeckle(corrected[name], frames[name]["covered"]) for name in order}
     return [fused, corrected, despeckled]
@@ -537,10 +611,11 @@ def _despeckle_cases(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray, int, int,
                           elements=st.one_of(st.just(1.0), st.floats(0.97, 1.03),
                                              st.floats(0.2, 5.0))))
     covered = draw(arrays(np.bool_, (height, width)))
+    in_facets = draw(arrays(np.bool_, (height, width)))
     window = draw(st.sampled_from([3, 5, 7]))
     min_valid = draw(st.integers(1, window * window))
     tolerance = draw(st.one_of(st.just(SETTINGS.despeckle_tolerance), st.floats(0.0, 1.0)))
-    return base * factors, covered, window, min_valid, tolerance
+    return base * factors, covered, in_facets, window, min_valid, tolerance
 
 
 def _window_valid(depth: np.ndarray, covered: np.ndarray, row: int, column: int,
@@ -557,30 +632,31 @@ def _window_valid(depth: np.ndarray, covered: np.ndarray, row: int, column: int,
 @settings(max_examples=100, deadline=None)
 @given(_despeckle_cases())
 def test_property_6_the_despeckle_never_moves_a_steady_pixel(
-        case: tuple[np.ndarray, np.ndarray, int, int, float]) -> None:
+        case: tuple[np.ndarray, np.ndarray, np.ndarray, int, int, float]) -> None:
     """Feature: walls, Property 6: The despeckle never moves a steady pixel.
 
     **Validates: Requirements 16.7**
 
-    Every uncovered pixel, every Covered_Pixel whose window has fewer than despeckle_min_valid
-    valid pixels, and every Covered_Pixel whose depth z has |z / M − 1| ≤ despeckle_tolerance, M
-    its window's median by statistics.median, comes back bit for bit.
+    Every uncovered pixel, every pixel off the frame's Facets, every Covered_Pixel whose window
+    has fewer than despeckle_min_valid valid pixels, and every Covered_Pixel whose depth z has
+    |z / M − 1| ≤ despeckle_tolerance, M its window's median by statistics.median, comes back bit
+    for bit.
 
     No pixel near the tolerance's edge is left out: statistics.median's even-count median is
     (lo + hi) / 2 in float64, and |z / M − 1| here is the same float64 division, subtraction and
     abs that Req 16.4 states, so the oracle's edge is the requirement's to the last bit, with no
     rounding gap for a near-tie to fall in.
     """
-    depth, covered, window, min_valid, tolerance = case
+    depth, covered, in_facets, window, min_valid, tolerance = case
     before = depth.copy()
-    got = despeckle_frame(depth, covered, window, min_valid, tolerance)
+    got = despeckle_frame(depth, covered, window, min_valid, tolerance, in_facets)
     assert got.shape == depth.shape
     assert same_bits(depth, before)   # the stage writes a new array
     height, width = depth.shape
     for row in range(height):
         for column in range(width):
             z = float(before[row, column])
-            if not covered[row, column]:
+            if not covered[row, column] or not in_facets[row, column]:
                 steady = True
             else:
                 valid = _window_valid(before, covered, row, column, window)

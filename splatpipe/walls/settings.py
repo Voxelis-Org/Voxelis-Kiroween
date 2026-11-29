@@ -1,4 +1,4 @@
-"""The Walls_Step's settings: the 83 Shared_Settings of [walls] and the Preset's two, checked.
+"""The Walls_Step's settings: the 86 Shared_Settings of [walls] and the Preset's two, checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [walls], [walls.<preset>] and the key (Req 3.6). Each kind of value
@@ -99,6 +99,7 @@ class WallsSettings:
     facet_halves_tolerance: float
     facet_min_change_ratio: float
     facet_min_z: float
+    facet_fit_tolerance: float
     # The World_Planes.
     plane_merge_degrees: float
     plane_merge_offset: float
@@ -121,8 +122,10 @@ class WallsSettings:
     tukey_iterations: int
     # The correction, the flatten, the despeckle and the per-frame choice.
     correction_tolerance: float
+    max_move: float
     flatten_degrees: float
     flatten_tolerance: float
+    flatten_min_share: float
     despeckle_window: int
     despeckle_min_valid: int
     despeckle_tolerance: float
@@ -244,6 +247,7 @@ _SHARED: dict[str, _Kind] = {
     "facet_halves_tolerance": _NUMBER_ABOVE_ZERO,
     "facet_min_change_ratio": _ZERO_OR_MORE,
     "facet_min_z": _NUMBER,
+    "facet_fit_tolerance": _ZERO_OR_MORE,
     "plane_merge_degrees": _ANGLE,
     "plane_merge_offset": _NUMBER_ABOVE_ZERO,
     "plane_min_frames": _WHOLE_ABOVE_ZERO,
@@ -263,8 +267,10 @@ _SHARED: dict[str, _Kind] = {
     "tukey_constant": _NUMBER_ABOVE_ZERO,
     "tukey_iterations": _WHOLE_ABOVE_ZERO,
     "correction_tolerance": _NUMBER_ABOVE_ZERO,
+    "max_move": _ZERO_OR_MORE,
     "flatten_degrees": _ANGLE,
     "flatten_tolerance": _ZERO_OR_MORE,
+    "flatten_min_share": _ZERO_TO_ONE,
     "despeckle_window": _ODD_AT_LEAST_THREE,
     "despeckle_min_valid": _WHOLE_ABOVE_ZERO,  # at most despeckle_window², a cross-check
     "despeckle_tolerance": _ZERO_OR_MORE,

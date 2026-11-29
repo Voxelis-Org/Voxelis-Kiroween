@@ -51,9 +51,10 @@ The Fallback_Depths of a Failed_Frame (Req 15.1–15.4, D1, D14, A12).
   median_coverage the share of the Covered_Pixels with one (Req 15.1, 15.5).
 - projection_fallback (Req 15.2): when that share is at least `projection_min_coverage`, one
   fit.tukey_change of the Start_Depth to the medians in inverse depth, with `tukey_constant` and
-  `tukey_iterations` and no fit_bound (A12). Each Covered_Pixel with a median takes the median,
-  each other Covered_Pixel the fitted change's depth, and every Covered_Pixel the fitted change's
-  Changed_Normal of its Start_Depth's normal (the Depth_Prior's). None below the share.
+  `tukey_iterations` and no fit_bound (A12). Every Covered_Pixel takes the fitted change's depth,
+  the frame's own change, and its Changed_Normal of its Start_Depth's normal (the Depth_Prior's).
+  The medians pixel by pixel are left to the correction, which takes them only on the frame's
+  Facets and only within max_move, as it does for a Trusted_Frame. None below the share.
 - plane_registration (Req 15.3, 15.4): `register_passes` passes, pass i of P with the tolerance
   start × (end / start)^(i / (P − 1)), start and end being `register_start_tolerance` and
   `register_end_tolerance`, so it falls geometrically from the first to the last, and start
@@ -75,14 +76,18 @@ The flatten (Req 16.2, 16.3, 16.5, 16.6, D4, C11).
   finite and above 0 back-projected in the camera frame, and its robust normal n_f by
   robust_plane through them. The normal n is that of the World_Plane, in this camera, nearest
   n_f in angle, the largest |n_f·n_c|, ties to the World_Plane given first, when that angle is
-  within `flatten_degrees`, and n_f otherwise. The offset δ is the median over those pixels of
+  within `flatten_degrees` (nearest_plane). The offset δ is the median over those pixels of
   n·X. A pixel with depth z moves when its plane depth z_plane = δ / (n·r) is finite and above 0
   and |z / z_plane − 1| is at most `flatten_tolerance`, a share of the plane depth, in depth and
   not in log depth, as the settings table says: "within this share of the Facet's plane". It
   takes the depth z_plane and the normal n turned to face the camera. Every other pixel keeps its
   depth and its normal, bit for bit. Every Facet reads the depths from before the stage and the
-  Facets hold no pixel in common, so no pixel's move moves another's (Req 16.5). A Facet with
-  fewer than 3 points with a depth is left as it is.
+  Facets hold no pixel in common, so no pixel's move moves another's (Req 16.5).
+  A Facet is left as it is when fewer than `facet_min_pixels` of its pixels have a depth, when no
+  World_Plane is within `flatten_degrees` of n_f, or when the plane doesn't fit it well: fewer
+  than `flatten_min_share` of those pixels would move. So a Facet is never flattened onto its own
+  plane, whose tilt is whatever the depth before the stage gave it, and never onto a World_Plane
+  that only crosses it in a band, as a wall onto a plane tilted like the bed.
 
 Every sum over many points is elementwise numpy, np.sum, np.median or np.einsum with its default
 optimize=False, which calls no BLAS, every pose is applied elementwise, and LAPACK only sees 3 × 3
@@ -150,6 +155,8 @@ class FlattenSettings(PlaneFitSettings, Protocol):
 
     flatten_degrees: float
     flatten_tolerance: float
+    flatten_min_share: float
+    facet_min_pixels: int
 
 
 @dataclass(frozen=True)
@@ -418,7 +425,6 @@ def projection_fallback(medians: np.ndarray, start_depth: np.ndarray, start_norm
     change = tukey_change(1.0 / start[fit], 1.0 / medians[fit], m, x[fit], y[fit],
                           settings.tukey_constant, settings.tukey_iterations)
     depth, normal = _fallback(start, start_normal, covered, change, m, x, y)
-    depth = np.where(covered & _has_depth(medians), medians, depth)
     return FallbackDepth(depth=depth, normal=normal.astype(np.float32), change=change,
                          m=float(m))
 
@@ -513,14 +519,12 @@ def flatten_frame(facets: Sequence[Facet], planes: Sequence[WorldPlane], depth: 
     cos_limit = math.cos(math.radians(settings.flatten_degrees))
     for facet in facets:
         rows, columns, points = _facet_points(facet, before, x, y)
-        if points.shape[0] < _PLANE_POINTS:
+        if points.shape[0] < max(_PLANE_POINTS, settings.facet_min_pixels):
             continue
         own, _ = robust_plane(points, settings.tukey_constant, settings.tukey_iterations)
-        chosen, nearest = own, -1.0
-        for n_c in plane_normals:
-            along = abs(_dot(own, n_c))
-            if along >= cos_limit and along > nearest:
-                chosen, nearest = n_c, along
+        chosen = nearest_plane(own, plane_normals, cos_limit)
+        if chosen is None:
+            continue
         offset = float(np.median(points[:, 0] * chosen[0] + points[:, 1] * chosen[1]
                                  + points[:, 2] * chosen[2]))
         pixel_x, pixel_y = x[rows, columns], y[rows, columns]
@@ -529,8 +533,23 @@ def flatten_frame(facets: Sequence[Facet], planes: Sequence[WorldPlane], depth: 
         with np.errstate(invalid="ignore", divide="ignore"):
             moves = _has_depth(z_plane) & (np.abs(z / z_plane - 1.0)
                                            <= settings.flatten_tolerance)
+        if np.count_nonzero(moves) < settings.flatten_min_share * points.shape[0]:
+            continue  # the plane doesn't fit the Facet well
         facing = np.where(chosen[0] * pixel_x + chosen[1] * pixel_y + chosen[2] > 0, -1.0, 1.0)
         new_depth[rows[moves], columns[moves]] = z_plane[moves]
         turned = facing[moves, np.newaxis] * chosen[np.newaxis, :]
         new_normal[rows[moves], columns[moves]] = turned.astype(new_normal.dtype)
     return new_depth, new_normal
+
+
+def nearest_plane(normal: np.ndarray, plane_normals: Sequence[np.ndarray],
+                  cos_limit: float) -> np.ndarray | None:
+    """Of the World_Planes' normals in this camera, `plane_normals`, the one nearest `normal` in
+    angle, the largest |normal·n_c|, ties to the one given first, when that angle's cosine is at
+    least `cos_limit`; None when no World_Plane is that near."""
+    chosen, nearest = None, -1.0
+    for n_c in plane_normals:
+        along = abs(_dot(normal, n_c))
+        if along >= cos_limit and along > nearest:
+            chosen, nearest = n_c, along
+    return chosen

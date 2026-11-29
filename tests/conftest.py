@@ -23,7 +23,7 @@ spec, Req 3.10; training spec, Req 9.15).
 Its [cameras] is the real config's, read once, with min_placed_frames at 1 and every
 *_timeout_seconds at 60 on top (cameras spec, C5). set_cameras changes any of its keys, or leaves
 one out when given MISSING. [depth] holds DEPTH, the 8 real settings, and depth_text writes it
-with its three empty Preset tables. [walls] holds WALLS, the 83 real Shared_Settings, and its
+with its three empty Preset tables. [walls] holds WALLS, the 86 real Shared_Settings, and its
 three Preset tables hold WALLS_PRESETS, the real max_minutes and train_reserve_minutes of each
 Preset. walls_text writes them, and set_walls changes any of their keys, or leaves one out when
 given MISSING. It has [clean] and its three Preset tables too, from CLEAN_SHARED and
@@ -242,7 +242,7 @@ DEPTH = {
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 83 [walls] Shared_Settings: the real values, in the order of the walls
+# The test config's 86 [walls] Shared_Settings: the real values, in the order of the walls
 # spec's settings table (walls spec, Req 3.2). Each value has the TOML type it has in the real
 # config, so a whole number stays an int, a number with a point stays a float, and band_sigmas is
 # a list of ints.
@@ -299,6 +299,7 @@ WALLS: dict[str, object] = {
     "facet_halves_tolerance": 0.03,
     "facet_min_change_ratio": 2.5,
     "facet_min_z": 3.0,
+    "facet_fit_tolerance": 0.01,
     "plane_merge_degrees": 3.0,
     "plane_merge_offset": 0.015,
     "plane_min_frames": 3,
@@ -318,8 +319,10 @@ WALLS: dict[str, object] = {
     "tukey_constant": 4.685,
     "tukey_iterations": 10,
     "correction_tolerance": 0.03,
-    "flatten_degrees": 5.0,
+    "max_move": 0.1,
+    "flatten_degrees": 10.0,
     "flatten_tolerance": 0.03,
+    "flatten_min_share": 0.9,
     "despeckle_window": 5,
     "despeckle_min_valid": 9,
     "despeckle_tolerance": 0.03,
@@ -335,9 +338,9 @@ WALLS: dict[str, object] = {
 # The test config's two [walls] Preset_Settings, by Preset: the real values (walls spec,
 # Req 3.3), as whole numbers.
 WALLS_PRESETS: dict[str, dict[str, object]] = {
-    "fast": {"max_minutes": 20, "train_reserve_minutes": 40},
-    "default": {"max_minutes": 40, "train_reserve_minutes": 60},
-    "quality": {"max_minutes": 60, "train_reserve_minutes": 110},
+    "fast": {"max_minutes": 45, "train_reserve_minutes": 40},
+    "default": {"max_minutes": 90, "train_reserve_minutes": 60},
+    "quality": {"max_minutes": 150, "train_reserve_minutes": 110},
 }
 
 # The test config's 50 [train] Shared_Settings: the real values (training spec, Req 9.2, and

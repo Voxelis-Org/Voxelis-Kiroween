@@ -830,19 +830,31 @@ def test_the_cap_deadline_part_says_the_walls_step_reads_it_and_leaves_train_res
 
 def test_the_cloud_section_states_the_new_expected_times_and_the_walls_steps_cost() -> None:
     """Walls spec, Req 21.11, 21.12 (D19): 50, 100 and 180 minutes, as the real
-    [cloud.presets.*] give them, the time caps unchanged, the rough cost the walls step adds and
-    that the website shows the new times once the account owner redeploys."""
-    presets = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["cloud"]["presets"]
+    [cloud.presets.*] give them, the time caps unchanged, the most the walls step adds, its
+    preset's max_minutes on the preset's first machine type, and that the website shows the new
+    times once the account owner redeploys."""
+    config = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))
+    presets = config["cloud"]["presets"]
     names = ("fast", "default", "quality")
     expected = [presets[name]["expected_minutes"] for name in names]
     caps = [presets[name]["cap_minutes"] for name in names]
     assert expected == [50, 100, 180], "The real expected_minutes should be 50, 100 and 180"
     assert caps == [120, 180, 360], "The real cap_minutes should stay 120, 180 and 360"
+    walls = [config["walls"][name]["max_minutes"] for name in names]
+    assert walls == [45, 90, 150], "The real [walls] max_minutes should be 45, 90 and 150"
+    # The walls step's most: its max_minutes on the preset's first machine type.
+    types = config["cloud"]["types"]
+    prices = [types[presets[name]["fallback"][0]]["price_per_hour_usd"] for name in names]
+    costs = [f"${minutes / 60 * price:.2f}" for minutes, price in zip(walls, prices)]
+    assert costs == ["$1.84", "$3.67", "$7.51"]
     cloud = doc_part(pipeline_parts(), 2, CLOUD)
     phrases = (f"{expected[0]} minutes for `fast`, {expected[1]} for `default` and {expected[2]} "
                "for `quality`, the walls step's time included",
                f"stays at {caps[0]}, {caps[1]} and {caps[2]} minutes",
-               "$0.80", "$1.60", "$3.00", "once the account owner redeploys it")
+               f"{costs[0]} for `fast` ({walls[0]} minutes)",
+               f"{costs[1]} for `default` ({walls[1]} minutes)",
+               f"{costs[2]} for `quality` ({walls[2]} minutes)",
+               "once the account owner redeploys it")
     missing = [words for words in phrases if words not in cloud]
     assert not missing, f"The ## {CLOUD} section should say {missing}"
 

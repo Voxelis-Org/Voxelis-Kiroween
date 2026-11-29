@@ -28,19 +28,25 @@ depths the stage before left, so the order the frames go through it changes noth
 A11). They change depths only, never normals (Req 16.6, A13). A pixel works on only when its own
 depth is finite and above 0, and the Projected_Values are NaN off the Covered_Pixels, so the fuse
 and the correction change Covered_Pixels only.
-- fuse_frame (Req 14.3): the pixel's own Solved_Depth z and the Projected_Values v from its
-  Neighbour_Frames' Solved_Depths with |v / z − 1| ≤ fuse_tolerance. When those are at least
-  fuse_min_values values, the own one included, the pixel takes their median, and otherwise
-  keeps z.
+The three stages change only pixels inside the frame's own Facets, its planar pieces. Off them a
+pixel keeps the depth of the frame's own change, its Solved_Depth or its Fallback_Depth: the
+other frames' values there, on cloth, at depth edges and behind occluders, disagree pixel by pixel,
+and taking them gave a salt-and-pepper speckle. On a Facet the fuse and the correction never move
+a pixel more than max_move from the depth of the frame's own change.
+- fuse_frame (Req 14.3): at a Facet pixel, its own Solved_Depth z and the Projected_Values v from
+  its Neighbour_Frames' Solved_Depths with |v / z − 1| ≤ fuse_tolerance. When those are at least
+  fuse_min_values values, the own one included, the pixel takes their median when it is within
+  max_move of z, and otherwise keeps z.
 - correct_frame (Req 16.1): with M the agreeing_median of the Projected_Values from the
-  Neighbour_Frames' Fused_Depths, a pixel whose own depth z has |ln(z / M)| above
-  correction_tolerance takes M.
-- despeckle_frame (Req 16.4): for each Covered_Pixel, the despeckle_window × despeckle_window
-  window centred on it, cut at the image's border, has as valid pixels its Covered_Pixels with a
-  finite depth above 0, the pixel itself included. When there are at least despeckle_min_valid
-  and the pixel's depth z has |z / M − 1| above despeckle_tolerance, M the valid pixels' median,
-  the pixel takes M. The window is gathered one offset at a time, each offset vectorised over
-  every pixel, and the median is exact, so a pixel left alone keeps its bits (Property 6).
+  Neighbour_Frames' Fused_Depths, a Facet pixel whose depth z has |ln(z / M)| above
+  correction_tolerance takes M when M is within max_move of its own depth.
+- despeckle_frame (Req 16.4): for each Covered_Pixel on a Facet, the despeckle_window ×
+  despeckle_window window centred on it, cut at the image's border, has as valid pixels its
+  Covered_Pixels with a finite depth above 0, the pixel itself included. When there are at least
+  despeckle_min_valid and the pixel's depth z has |z / M − 1| above despeckle_tolerance, M the
+  valid pixels' median, the pixel takes M. The window is gathered one offset at a time, each
+  offset vectorised over every pixel, and the median is exact, so a pixel left alone keeps its
+  bits (Property 6).
 
 Every median is exact: the values sorted, NaN last, and the middle one, or the two middle ones'
 (lo + hi) / 2 for an even count, as np.median works it out.
@@ -89,6 +95,7 @@ class FuseSettings(Protocol):
 
     fuse_tolerance: float
     fuse_min_values: int
+    max_move: float
 
 
 class CorrectSettings(Protocol):
@@ -97,6 +104,7 @@ class CorrectSettings(Protocol):
     agree_tolerance: float
     agree_min_frames: int
     correction_tolerance: float
+    max_move: float
 
 
 class ChoiceSettings(Protocol):
@@ -186,50 +194,68 @@ def agreeing_median(values: np.ndarray, tolerance: float, min_frames: int) -> np
     return np.where(count >= min_frames, median, np.nan)
 
 
-def fuse_frame(own_depth: np.ndarray, projected: np.ndarray,
-               settings: FuseSettings) -> np.ndarray:
+def within_move(value: np.ndarray, own: np.ndarray, max_move: float) -> np.ndarray:
+    """Where `value` is at most `max_move` (max_move) of the pixel's own depth `own` from it,
+    |value / own − 1| ≤ max_move, both finite and above 0."""
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        return (_has_depth(own) & _has_depth(value)
+                & (np.abs(np.asarray(value) / np.asarray(own) - 1.0) <= max_move))
+
+
+def fuse_frame(own_depth: np.ndarray, projected: np.ndarray, settings: FuseSettings,
+               in_facets: np.ndarray) -> np.ndarray:
     """A Trusted_Frame's Fused_Depth, (h, w) float64 (Req 14.3).
 
-    `own_depth` is its Solved_Depth and `projected` the (h, w, k) Projected_Values from its
-    Neighbour_Frames' Solved_Depths. At a pixel with an own depth z, finite and above 0, the
-    values v with |v / z − 1| ≤ fuse_tolerance and z itself, when they are at least
-    fuse_min_values, give their median; every other pixel keeps its own depth.
+    `own_depth` is its Solved_Depth, `projected` the (h, w, k) Projected_Values from its
+    Neighbour_Frames' Solved_Depths and `in_facets` its (h, w) pixels in one of its Facets. At a
+    Facet pixel with an own depth z, finite and above 0, the values v with
+    |v / z − 1| ≤ fuse_tolerance and z itself, when they are at least fuse_min_values, give their
+    median M, which the pixel takes when |M / z − 1| ≤ max_move. Every other pixel keeps its own
+    depth, so a pixel off the Facets keeps the frame's own change.
     """
     own = np.asarray(own_depth, dtype=np.float64)
     values = np.asarray(projected, dtype=np.float64)
-    has_own = _has_depth(own)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         close = np.abs(values / own[..., np.newaxis] - 1.0) <= settings.fuse_tolerance
     pool = np.concatenate([own[..., np.newaxis], np.where(close, values, np.nan)], axis=-1)
     median, count = _median_last(pool)
-    return np.where(has_own & (count >= settings.fuse_min_values), median, own)
+    takes = (np.asarray(in_facets, dtype=bool) & (count >= settings.fuse_min_values)
+             & within_move(median, own, settings.max_move))
+    return np.where(takes, median, own)
 
 
-def correct_frame(own_depth: np.ndarray, projected: np.ndarray,
-                  settings: CorrectSettings) -> np.ndarray:
+def correct_frame(depth: np.ndarray, projected: np.ndarray, settings: CorrectSettings,
+                  own_depth: np.ndarray, in_facets: np.ndarray) -> np.ndarray:
     """A Prior_Frame's Walls_Depth after the correction, (h, w) float64 (Req 16.1).
 
-    `own_depth` is its Walls_Depth before the correction and `projected` the (h, w, k)
-    Projected_Values from its Neighbour_Frames' Fused_Depths. A pixel with an own depth z, finite
-    and above 0, and an agreeing_median M of at least agree_min_frames Agreeing_Values takes M
-    when |ln(z / M)| is above correction_tolerance; every other pixel keeps its depth.
+    `depth` is its Walls_Depth before the correction, `projected` the (h, w, k) Projected_Values
+    from its Neighbour_Frames' Fused_Depths, `own_depth` the depth of the frame's own change, its
+    Solved_Depth or its Fallback_Depth, and `in_facets` its pixels in one of its Facets. A Facet
+    pixel with a depth z, finite and above 0, and an agreeing_median M of at least
+    agree_min_frames Agreeing_Values takes M when |ln(z / M)| is above correction_tolerance and
+    M is at most max_move from the pixel's own depth, so the fuse and the correction together
+    never move it further than that. Every other pixel keeps its depth.
     """
-    own = np.asarray(own_depth, dtype=np.float64)
+    depth = np.asarray(depth, dtype=np.float64)
     target = agreeing_median(projected, settings.agree_tolerance, settings.agree_min_frames)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        off = np.abs(np.log(own / target)) > settings.correction_tolerance
-    return np.where(_has_depth(own) & np.isfinite(target) & off, target, own)
+        off = np.abs(np.log(depth / target)) > settings.correction_tolerance
+    takes = (np.asarray(in_facets, dtype=bool) & _has_depth(depth) & off
+             & within_move(target, np.asarray(own_depth, dtype=np.float64), settings.max_move))
+    return np.where(takes, target, depth)
 
 
 def despeckle_frame(depth: np.ndarray, covered: np.ndarray, window: int, min_valid: int,
-                    tolerance: float) -> np.ndarray:
+                    tolerance: float, in_facets: np.ndarray) -> np.ndarray:
     """A Prior_Frame's Walls_Depth after the despeckle, (h, w) float64 (Req 16.4).
 
-    For each Covered_Pixel of `covered`, the `window` × `window` (despeckle_window) window centred
-    on it, cut at the border, has as valid pixels its Covered_Pixels with a finite depth above 0,
-    the pixel itself included. When there are at least `min_valid` (despeckle_min_valid) and the
-    pixel's depth z has |z / M − 1| above `tolerance` (despeckle_tolerance), M the valid pixels'
-    exact median, the pixel takes M. Every other pixel keeps its depth, bit for bit.
+    For each Covered_Pixel of `covered` in one of the frame's Facets, `in_facets`, the `window` ×
+    `window` (despeckle_window) window centred on it, cut at the border, has as valid pixels its
+    Covered_Pixels with a finite depth above 0, the pixel itself included. When there are at
+    least `min_valid` (despeckle_min_valid) and the pixel's depth z has |z / M − 1| above
+    `tolerance` (despeckle_tolerance), M the valid pixels' exact median, the pixel takes M. Every
+    other pixel keeps its depth, bit for bit, so a pixel off the Facets keeps the frame's own
+    change.
     """
     depth = np.asarray(depth, dtype=np.float64)
     covered = np.asarray(covered, dtype=bool)
@@ -239,7 +265,8 @@ def despeckle_frame(depth: np.ndarray, covered: np.ndarray, window: int, min_val
                                                         np.nan), window))
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         off = np.abs(depth / median - 1.0) > tolerance
-    return np.where(covered & (count >= min_valid) & off, median, depth)
+    movable = covered & np.asarray(in_facets, dtype=bool)
+    return np.where(movable & (count >= min_valid) & off, median, depth)
 
 
 def _window_stack(valid_depth: np.ndarray, window: int) -> np.ndarray:

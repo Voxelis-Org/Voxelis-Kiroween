@@ -22,6 +22,8 @@ few thousand pixels (Req 22.1).
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import pickle
 import tomllib
 from collections.abc import Iterator
@@ -111,15 +113,22 @@ class Solved:
     solve: FrameSolve
     loads: list[tuple[str, str]]
     refits: int
+    gaps: list[float]  # each Facet's own_change_gap, in Facet order
 
 
-def run_solve(index: int, *, plain: bool = False,
-              candidates: list[Candidate] | None = None) -> Solved:
-    """solve_arrays on textured-plane frame `index`, with the real settings, counting the calls
-    of the real refit_facet and of the real first_pass while it runs."""
+def run_solve(index: int, *, plain: bool = False, candidates: list[Candidate] | None = None,
+              settings: WallsSettings | None = None) -> Solved:
+    """solve_arrays on textured-plane frame `index`, with the real settings or `settings`,
+    counting the calls of the real refit_facet and of the real first_pass while it runs, and
+    keeping each Facet's own_change_gap."""
     recorder = SourceRecorder(plain=plain)
     counts = {"refit": 0, "first": 0}
-    real_refit, real_first = solve.refit_facet, solve.first_pass
+    gaps: list[float] = []
+    real_refit, real_first, real_gap = solve.refit_facet, solve.first_pass, solve.own_change_gap
+
+    def kept_gap(*args, **kwargs):
+        gaps.append(real_gap(*args, **kwargs))
+        return gaps[-1]
 
     def counted_refit(*args, **kwargs):
         counts["refit"] += 1
@@ -132,11 +141,12 @@ def run_solve(index: int, *, plain: bool = False,
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(solve, "refit_facet", counted_refit)
         patch.setattr(solve, "first_pass", counted_first)
+        patch.setattr(solve, "own_change_gap", kept_gap)
         result = solve_arrays(frame_arrays(index, plain=plain),
                               other_candidates(index) if candidates is None else candidates,
-                              recorder, SETTINGS)
+                              recorder, SETTINGS if settings is None else settings)
     assert counts["first"] == (0 if result.result is None else 1)
-    return Solved(index, result, recorder.calls, counts["refit"])
+    return Solved(index, result, recorder.calls, counts["refit"], gaps)
 
 
 @pytest.fixture(scope="module", params=SOLVE_FRAMES)
@@ -221,15 +231,35 @@ def test_textured_frame_loads_only_its_source_frames_in_rank_order(solved: Solve
     assert ranks == sorted(ranks, reverse=True)
 
 
-def test_textured_frame_refits_each_facet(solved: Solved) -> None:
-    """A passed Frame_Solve cuts the plane's Facets and refits each one once (Req 12.4, 12.7);
-    every applied Facet_Change names one of them, in Facet order."""
+def test_textured_frame_refits_each_facet_its_own_change_doesnt_fit(solved: Solved) -> None:
+    """A passed Frame_Solve cuts the plane's Facets, works out each one's own_change_gap once,
+    and refits once each Facet whose gap isn't at most `facet_fit_tolerance`, and no other
+    (Req 12.4, 12.7); every applied Facet_Change names a refitted Facet, in Facet order."""
     result = solved.solve
     assert len(result.facets) >= 1
-    assert solved.refits == len(result.facets)
+    assert len(solved.gaps) == len(result.facets)
+    refitted = [index for index, gap in enumerate(solved.gaps)
+                if not gap <= SETTINGS.facet_fit_tolerance]
+    assert solved.refits == len(refitted)
     indices = [change.facet for change in result.applied]
     assert indices == sorted(set(indices))
-    assert all(0 <= facet < len(result.facets) for facet in indices)
+    assert set(indices) <= set(refitted)
+
+
+@pytest.mark.parametrize("tolerance, refits_all", [(-1.0, True), (math.inf, False)],
+                         ids=["never-fits", "always-fits"])
+def test_facet_fit_tolerance_decides_which_facets_are_refitted(tolerance: float,
+                                                               refits_all: bool) -> None:
+    """With `facet_fit_tolerance` below every gap each Facet is refitted, and with it above every
+    gap none is and no Facet_Change is applied: the frame's own change already fits them all."""
+    settings = dataclasses.replace(SETTINGS, facet_fit_tolerance=tolerance)
+    solved = run_solve(SOLVE_FRAMES[0], settings=settings)
+    assert solved.solve.passed
+    facets = len(solved.solve.facets)
+    assert len(solved.gaps) == facets >= 1
+    assert solved.refits == (facets if refits_all else 0)
+    if not refits_all:
+        assert solved.solve.applied == ()
 
 
 def test_frame_solve_pickles(solved: Solved) -> None:

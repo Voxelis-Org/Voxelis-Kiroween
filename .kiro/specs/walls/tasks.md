@@ -80,7 +80,7 @@ Some files grow over several tasks, so each piece comes with the first task that
   - [x] 1.1 Add `[walls]` and its Preset tables to `config.toml`
     - Put `[walls]` after `[depth.quality]` and before `[train]`, with the 83 Shared_Settings of the requirements' settings table, in its order and at its values, and a short comment on the line above every key.
     - The comments of the D22 keys (`scale_min_points`, `fit_start_spread`, `fit_max_iterations`, `fit_x_tolerance`, `fit_f_tolerance`, `band_max_coherence`, `tile_min_windows`, `register_min_pixels`, `tukey_constant`, `tukey_iterations` and `demo_frames`) and of `workers` and `demo_jpeg_quality` say that the value is a default untested on real footage. `mask_threshold`'s comment says it matches `[train]`'s.
-    - `[walls.fast]`, `[walls.default]` and `[walls.quality]` hold exactly `max_minutes` (20, 40, 60) and `train_reserve_minutes` (40, 60, 110), each with its comment.
+    - `[walls.fast]`, `[walls.default]` and `[walls.quality]` hold exactly `max_minutes` (45, 90, 150) and `train_reserve_minutes` (40, 60, 110), each with its comment.
     - `min_vcpus` (16) and `min_memory_gb` (32) are the Step_Needs that `cloud/select.py` already reads, and the cloud code doesn't change. `[cloud.presets.*]` stays as it is until task 10.
     - _Requirements: 3.1, 3.2, 3.3, 3.8, 3.9_
 

@@ -44,6 +44,12 @@ spec, Req 12.1–12.6, D9, D13, D24, A5, A9).
   The gates are checked in that order, and the Tile_Scores' warps are made only when the first
   two pass. A Facet with no Score_Window, or with a pixel whose Solved_Depth isn't finite and
   above 0, gets no FacetChange.
+- own_change_gap: whether a Facet needs its refit at all. The Change_Fit on the Third_Pass's own
+  Score_Table, over the Facet's own Score_Windows only, gives the Facet's own best change of the
+  Third_Pass's Current_Depth; the gap is the median over the Facet's pixels of how far that moves
+  them from the Solved_Depth. A gap of at most `facet_fit_tolerance` means the frame's own change
+  already fits the Facet, and the caller skips its refit, the costliest part of a Frame_Solve,
+  with no new warp made to find that out.
 - apply_facet_change (Req 12.6): the Facet's pixels get the Facet_Change's depth and its
   Changed_Normal, NaN where the change gives none (geometry.py's rule), and every other pixel
   keeps its depth and normal as they were, bit for bit.
@@ -95,6 +101,7 @@ class FacetSettings(FacetCutSettings, PassSettings, Protocol):
     facet_halves_tolerance: float
     facet_min_change_ratio: float
     facet_min_z: float
+    facet_fit_tolerance: float
 
 
 @dataclass(frozen=True)
@@ -313,18 +320,62 @@ def cut_facets(normal: np.ndarray, inverse_depth: np.ndarray, covered: np.ndarra
     return sorted(facets, key=lambda facet: -facet.count)
 
 
-def facet_windows(facet: Facet, windows: Windows, score_size: tuple[int, int],
-                  prior_size: tuple[int, int]) -> Windows:
-    """The Score_Windows whose centre's Prior_Size pixel lies in the Facet, by scene.keep_mask's
-    nearest-pixel rule: centre (X, Y) of the (W, H) `score_size` is pixel
-    ((2X + 1)·w // (2W), (2Y + 1)·h // (2H)) of the (w, h) `prior_size`. Each keeps its Tile."""
+def facet_window_mask(facet: Facet, windows: Windows, score_size: tuple[int, int],
+                      prior_size: tuple[int, int]) -> np.ndarray:
+    """Which of `windows` have their centre's Prior_Size pixel in the Facet, (P,) bool, by
+    scene.keep_mask's nearest-pixel rule: centre (X, Y) of the (W, H) `score_size` is pixel
+    ((2X + 1)·w // (2W), (2Y + 1)·h // (2H)) of the (w, h) `prior_size`."""
     score_width, score_height = score_size
     prior_width, prior_height = prior_size
     columns = (2 * windows.centres_x + 1) * prior_width // (2 * score_width)
     rows = (2 * windows.centres_y + 1) * prior_height // (2 * score_height)
-    inside = facet.mask((prior_height, prior_width))[rows, columns]
+    return facet.mask((prior_height, prior_width))[rows, columns]
+
+
+def facet_windows(facet: Facet, windows: Windows, score_size: tuple[int, int],
+                  prior_size: tuple[int, int]) -> Windows:
+    """The Score_Windows whose centre's Prior_Size pixel lies in the Facet, by facet_window_mask.
+    Each keeps its Tile."""
+    inside = facet_window_mask(facet, windows, score_size, prior_size)
     return Windows(centres_x=windows.centres_x[inside], centres_y=windows.centres_y[inside],
                    tile=windows.tile[inside], cx=windows.cx[inside], cy=windows.cy[inside])
+
+
+def own_change_gap(facet: Facet, windows: Windows, solved: PassDepth, settings: FacetSettings,
+                   *, prior: PriorScore, third: ThirdPass) -> float:
+    """How far the Facet's own best change on the frame's own Third_Pass is from the frame's
+    Solved_Depth: the median over the Facet's pixels of |z_own / z − 1|, with z the Solved_Depth
+    before any Facet_Change and z_own the Third_Pass's Current_Depth through the Change_Fit of the
+    Third_Pass's Score_Table over the Facet's own Score_Windows, with that depth's m over the
+    Facet. No new warp is made: the table's columns are the frame's own. NaN when the Facet has
+    no Score_Window or a pixel without a depth, finite and above 0, in either depth.
+
+    When it is at most `facet_fit_tolerance`, the frame's own change already fits the Facet and
+    its refit is skipped: the Third_Pass's scores over the Facet's windows put it where the
+    frame's change does. A Facet that wants a change beyond the Third_Pass's Table_Range ends up
+    near that range's edge, a gap of a few per cent, so it is refitted.
+    """
+    prior_height, prior_width = np.shape(prior.covered)
+    score_height, score_width = np.shape(prior.high_pass)
+    inside = facet_window_mask(facet, windows, (score_width, score_height),
+                               (prior_width, prior_height))
+    rows, columns = facet.pixels[:, 0], facet.pixels[:, 1]
+    current = third.current
+    z_current = np.asarray(current.prior_depth, dtype=np.float64)[rows, columns]
+    z_solved = np.asarray(solved.prior_depth, dtype=np.float64)[rows, columns]
+    with np.errstate(invalid="ignore"):
+        usable = (np.all(np.isfinite(z_current) & (z_current > 0))
+                  and np.all(np.isfinite(z_solved) & (z_solved > 0)))
+    if not inside.any() or not usable:
+        return math.nan
+    own = Windows(centres_x=windows.centres_x[inside], centres_y=windows.centres_y[inside],
+                  tile=windows.tile[inside], cx=windows.cx[inside], cy=windows.cy[inside])
+    m = median_inverse_depth(current.prior_depth, facet.mask((prior_height, prior_width)))
+    change, _ = change_fit(np.asarray(third.table)[:, inside], third.scales, own,
+                           current.score_depth, m, settings)
+    moved = _changed_depth(z_current, change, m, prior.prior_x[rows, columns],
+                           prior.prior_y[rows, columns])
+    return float(np.median(np.abs(moved / z_solved - 1.0)))
 
 
 def _changed_depth(depth: np.ndarray, change: FourNumbers, m: float, x: np.ndarray,

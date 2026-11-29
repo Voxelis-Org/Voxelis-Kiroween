@@ -23,7 +23,8 @@ Task 6 of the spec writes this half of the module, the pure one (C4):
   4. Only when the Self_Check passes, the Solved_Depth before any Facet_Change is the Start_Depth
      through the Solved_Change with the Start_Depth's m, at both sizes, and the normals are the
      Depth_Prior's `normal` through the same change with geometry.changed_normal (Req 6.4, 6.6,
-     10.8). Every Facet is refitted against that one Solved_Depth (Req 12.4), and then the
+     10.8). Every Facet the frame's own change doesn't already fit, by facets.own_change_gap and
+     `facet_fit_tolerance`, is refitted against that one Solved_Depth (Req 12.4), and then the
      Facet_Changes that passed go on, in Facet order, each on its own Facet's pixels with
      facets.apply_facet_change (Req 12.6). Facets hold no pixel in common, so the order changes
      nothing but is fixed anyway.
@@ -53,15 +54,17 @@ Task 9 writes the other half, what a worker runs (C4, Req 4.8, 5.2, 5.3, 14.4):
   frame overwrites what another frame of the same stage still reads, and the order the workers
   take the frames in changes nothing (Req 14.4, A11):
 
-      fuse_stage       Trusted_Frames: current_depth.npy, its neighbours' too -> fused_depth.npy
+      fuse_stage       Trusted_Frames: current_depth.npy, its neighbours' too, facets.npy
+                       -> fused_depth.npy
       (world planes)   once, on the main process, from the Facets and fused_depth.npy (D15)
       fallback_stage   Failed_Frames: start_depth.npy, prior_normal.npy, its neighbours'
                        fused_depth.npy -> fallback_depth.npy, fallback_normal.npy, when it has one
-      correct_stage    frames with a Walls_Depth: fused_depth.npy or fallback_depth.npy, its
-                       neighbours' fused_depth.npy -> corrected_depth.npy
+      correct_stage    frames with a Walls_Depth: fused_depth.npy and current_depth.npy, or
+                       fallback_depth.npy, its neighbours' fused_depth.npy, facets.npy
+                       -> corrected_depth.npy
       flatten_stage    corrected_depth.npy, current_normal.npy or fallback_normal.npy, the Facets
                        -> flat_depth.npy, walls_normal.npy
-      despeckle_stage  flat_depth.npy -> walls_depth.npy
+      despeckle_stage  flat_depth.npy, facets.npy -> walls_depth.npy
       choice_stage     every Prior_Frame: walls_depth.npy and scale_points.npy -> its outcome,
                        reason and Sparse_Error, given back, not written
 
@@ -92,7 +95,7 @@ from splatpipe.walls.crossframe import (ChoiceSettings, CorrectSettings, FuseSet
                                         correct_frame, despeckle_frame, frame_choice, fuse_frame,
                                         projected_values, sparse_error)
 from splatpipe.walls.facets import (Facet, FacetChange, FacetSettings, apply_facet_change,
-                                    cut_facets, refit_facet)
+                                    cut_facets, own_change_gap, refit_facet)
 from splatpipe.walls.fit import FourNumbers
 from splatpipe.walls.geometry import changed_normal, median_inverse_depth, normalised_coords
 from splatpipe.walls.inputs import (BANDS, CORRECTED_DEPTH, COVERED, CURRENT_DEPTH,
@@ -288,12 +291,20 @@ def solve_arrays(frame: FrameArrays, candidates: Sequence[Candidate], load_sourc
 def _refits(facets: Sequence[Facet], windows: Windows, sources: Sequence[ScoreSource],
             solved: PassDepth, settings: SolveSettings, prior: PriorScore,
             third: ThirdPass) -> tuple[FacetChange, ...]:
-    """Each Facet refitted against the one Solved_Depth before any Facet_Change, and the
-    Facet_Changes that passed Req 12.5's gates, in Facet order (Req 12.4, 12.5)."""
-    changes = (refit_facet(facet, windows, sources, solved, settings, prior=prior, third=third,
-                           index=index)
-               for index, facet in enumerate(facets))
-    return tuple(change for change in changes if change is not None)
+    """Each Facet the frame's own change doesn't already fit refitted against the one
+    Solved_Depth before any Facet_Change, and the Facet_Changes that passed Req 12.5's gates, in
+    Facet order (Req 12.4, 12.5). A Facet whose own_change_gap is at most `facet_fit_tolerance`
+    keeps the frame's own change, with no refit, which is most of a refit's cost saved."""
+    changes = []
+    for index, facet in enumerate(facets):
+        gap = own_change_gap(facet, windows, solved, settings, prior=prior, third=third)
+        if gap <= settings.facet_fit_tolerance:
+            continue
+        change = refit_facet(facet, windows, sources, solved, settings, prior=prior, third=third,
+                             index=index)
+        if change is not None:
+            changes.append(change)
+    return tuple(changes)
 
 
 # Task 9: the scratch loaders, the Frame_Solve's worker task and the cross-frame stage tasks (C4).
@@ -453,14 +464,20 @@ class FuseTask:
     settings: FuseSettings
 
 
+def facet_pixels(folder: Path) -> np.ndarray:
+    """The Prior_Frame's pixels in one of its Facets, (ph, pw) bool, from facets.npy."""
+    return np.asarray(_load(folder, FACETS)) != _NO_FACET
+
+
 def fuse_stage(task: FuseTask) -> str:
-    """Fuse the Trusted_Frame's Solved_Depth with its Neighbour_Frames' Solved_Depths, writing
-    fused_depth.npy, and give its name (Req 14.3)."""
+    """Fuse the Trusted_Frame's Solved_Depth with its Neighbour_Frames' Solved_Depths on its
+    Facets, writing fused_depth.npy, and give its name (Req 14.3)."""
     folder = frame_folder(task.scratch, task.name)
     covered = _load(folder, COVERED)
     projected = _projected(task.scratch, task.world_to_camera, covered, task.neighbours,
                            task.neighbour_poses, task.camera, CURRENT_DEPTH)
-    _save(folder, FUSED_DEPTH, fuse_frame(_load(folder, CURRENT_DEPTH), projected, task.settings))
+    _save(folder, FUSED_DEPTH, fuse_frame(_load(folder, CURRENT_DEPTH), projected, task.settings,
+                                          facet_pixels(folder)))
     return task.name
 
 
@@ -548,15 +565,18 @@ class CorrectTask:
 
 
 def correct_stage(task: CorrectTask) -> str:
-    """Correct the frame's depth to its Neighbour_Frames' Fused_Depths where they agree and it is
-    off, writing corrected_depth.npy, and give its name (Req 16.1)."""
+    """Correct the frame's depth on its Facets to its Neighbour_Frames' Fused_Depths where they
+    agree and it is off, within max_move of the depth of its own change, its Solved_Depth or its
+    Fallback_Depth, writing corrected_depth.npy, and give its name (Req 16.1)."""
     folder = frame_folder(task.scratch, task.name)
     depth_file, _ = _walls_start(task.trusted)
+    own_file = CURRENT_DEPTH if task.trusted else FALLBACK_DEPTH
     covered = _load(folder, COVERED)
     projected = _projected(task.scratch, task.world_to_camera, covered, task.neighbours,
                            task.neighbour_poses, task.camera, FUSED_DEPTH)
     _save(folder, CORRECTED_DEPTH,
-          correct_frame(_load(folder, depth_file), projected, task.settings))
+          correct_frame(_load(folder, depth_file), projected, task.settings,
+                        _load(folder, own_file), facet_pixels(folder)))
     return task.name
 
 
@@ -601,7 +621,7 @@ def despeckle_stage(task: DespeckleTask) -> str:
     _save(folder, WALLS_DEPTH,
           despeckle_frame(_load(folder, FLAT_DEPTH), _load(folder, COVERED),
                           settings.despeckle_window, settings.despeckle_min_valid,
-                          settings.despeckle_tolerance))
+                          settings.despeckle_tolerance, facet_pixels(folder)))
     return task.name
 
 

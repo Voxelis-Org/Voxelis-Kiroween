@@ -60,7 +60,7 @@ ABOVE_1 = "a number above 1"
 ANGLE = "a number of degrees above 0 and at most 90"
 SIGMAS = "a list of 2 or more numbers, the first 0, each above the one before"
 
-# The 83 Shared_Settings of the settings table, in its order, each with its value, written with
+# The 86 Shared_Settings of the settings table, in its order, each with its value, written with
 # the TOML type the table writes it with, and its kind.
 SHARED: dict[str, tuple[object, str]] = {
     "score_long_edge": (640, WHOLE_ABOVE_0),
@@ -115,6 +115,7 @@ SHARED: dict[str, tuple[object, str]] = {
     "facet_halves_tolerance": (0.03, ABOVE_0),
     "facet_min_change_ratio": (2.5, ZERO_OR_MORE),
     "facet_min_z": (3.0, NUMBER),
+    "facet_fit_tolerance": (0.01, ZERO_OR_MORE),
     "plane_merge_degrees": (3.0, ANGLE),
     "plane_merge_offset": (0.015, ABOVE_0),
     "plane_min_frames": (3, WHOLE_ABOVE_0),
@@ -134,8 +135,10 @@ SHARED: dict[str, tuple[object, str]] = {
     "tukey_constant": (4.685, ABOVE_0),
     "tukey_iterations": (10, WHOLE_ABOVE_0),
     "correction_tolerance": (0.03, ABOVE_0),
-    "flatten_degrees": (5.0, ANGLE),
+    "max_move": (0.1, ZERO_OR_MORE),
+    "flatten_degrees": (10.0, ANGLE),
     "flatten_tolerance": (0.03, ZERO_OR_MORE),
+    "flatten_min_share": (0.9, ZERO_TO_ONE),
     "despeckle_window": (5, ODD_3_OR_MORE),
     "despeckle_min_valid": (9, WHOLE_ABOVE_0),
     "despeckle_tolerance": (0.03, ZERO_OR_MORE),
@@ -151,13 +154,13 @@ REAL_SHARED = {key: value for key, (value, _) in SHARED.items()}
 
 # The two Preset_Settings of each Preset table, with Req 3.3's values, as whole numbers.
 REAL_PRESETS: dict[str, dict[str, object]] = {
-    "fast": {"max_minutes": 20, "train_reserve_minutes": 40},
-    "default": {"max_minutes": 40, "train_reserve_minutes": 60},
-    "quality": {"max_minutes": 60, "train_reserve_minutes": 110},
+    "fast": {"max_minutes": 45, "train_reserve_minutes": 40},
+    "default": {"max_minutes": 90, "train_reserve_minutes": 60},
+    "quality": {"max_minutes": 150, "train_reserve_minutes": 110},
 }
 PER_PRESET_KINDS = {"max_minutes": ABOVE_0, "train_reserve_minutes": ZERO_OR_MORE}
 
-# Every key, the 83 Shared_Settings and the 2 Preset_Settings, with its kind.
+# Every key, the 86 Shared_Settings and the 2 Preset_Settings, with its kind.
 KINDS = {**{key: kind for key, (_, kind) in SHARED.items()}, **PER_PRESET_KINDS}
 
 # The type each kind's value is kept as: a whole number as an int, a number as a float, and the
@@ -273,11 +276,11 @@ def test_the_real_walls_section_sits_between_depth_and_train() -> None:
     assert names.index("train") == names.index("walls") + 1
 
 
-def test_the_real_walls_section_has_exactly_the_83_settings_and_the_preset_tables() -> None:
+def test_the_real_walls_section_has_exactly_the_86_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["walls"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
-    assert len(REAL_SHARED) == 83
+    assert len(REAL_SHARED) == 86
     assert typed(shared) == typed(REAL_SHARED)  # Req 3.2
     assert list(shared) == list(REAL_SHARED)  # in the settings table's order
     assert {preset: typed(table) for preset, table in tables.items()} == {
@@ -285,9 +288,21 @@ def test_the_real_walls_section_has_exactly_the_83_settings_and_the_preset_table
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_walls_section_loads_exactly_the_85_keys_for_each_preset(preset: str) -> None:
+def test_each_presets_max_minutes_fits_inside_its_cap_minutes(preset: str) -> None:
+    """The real max_minutes, the train step's reserve and the upload margin fit inside the
+    preset's cap_minutes with time to spare for the steps before the walls step: 25 minutes for
+    fast, 20 for default and 90 for quality."""
+    config = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))
+    walls, cloud = config["walls"][preset], config["cloud"]
+    used = walls["max_minutes"] + walls["train_reserve_minutes"] + cloud["upload_margin_minutes"]
+    spare = cloud["presets"][preset]["cap_minutes"] - used
+    assert spare == {"fast": 25, "default": 20, "quality": 90}[preset]
+
+
+@pytest.mark.parametrize("preset", PRESET_NAMES)
+def test_the_real_walls_section_loads_exactly_the_88_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("walls", preset)
-    assert len(settings) == 85
+    assert len(settings) == 88
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     walls = read(settings)  # the real values pass the step's checks
     assert type(walls) is WallsSettings
@@ -396,8 +411,8 @@ CROSS_CHECKS = [
     pytest.param({"despeckle_window": 3, "despeckle_min_valid": 10},
                  ("despeckle_min_valid", "10"), ("despeckle_window", "3"),
                  id="despeckle_window 3"),
-    pytest.param({"finish_minutes": 60},
-                 ("finish_minutes", "60"), ("max_minutes", "60"), id="finish_minutes 60"),
+    pytest.param({"finish_minutes": 150},
+                 ("finish_minutes", "150"), ("max_minutes", "150"), id="finish_minutes 150"),
     pytest.param({"max_minutes": 2.5},
                  ("finish_minutes", "3"), ("max_minutes", "2.5"), id="max_minutes 2.5"),
 ]

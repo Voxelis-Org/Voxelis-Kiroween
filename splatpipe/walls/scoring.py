@@ -32,6 +32,11 @@ The rules:
   Window_Scores of window p's Valid_Pairs at the Current_Depth × s, 0 where p has none. It is
   always summed as Half_A's table + Half_B's, each over its own Source_Frames in their order, so
   the table has the same bits whether the Half_Tables are asked for or not, and they add up to it.
+  score_table, the Tile_Scores and the passes' Band Coherences score through pairs.SourceWarp,
+  which works out pair_scores's answers only where the windows are and with nothing worked out
+  twice; pair_scores, valid_pairs and images.window_ncc stay as the plain statement of the rules.
+- GuessScorer: guess_score for one table, with what doesn't depend on the guess worked out once,
+  for the Change_Fit's many guesses. guess_score itself calls it, so the two are one rule.
 - guess_score (Req 9.9, 9.10, D11, A3): Σ_p C(p, s(p)), looked up by linear interpolation in ln(s)
   between the two neighbouring Table_Scales, or −∞ for a rejected guess.
 - tile_scores (Req 11.4–11.6, 11.8, A6): the two Tile_Scores, against the answer ÷ and ×
@@ -53,9 +58,10 @@ from typing import Literal, overload
 
 import numpy as np
 
-from splatpipe.walls.geometry import Change, depth_factor, warp_maps
+from splatpipe.walls.geometry import Change, warp_maps
 from splatpipe.walls.images import (band_mix, warp_image, window_centres, window_ncc,
                                     window_sums, window_variance)
+from splatpipe.walls.pairs import PriorSums, Region, SourceWarp
 
 HALVES = ("A", "B")
 # How far ln(max / min) / step may be above a whole number from rounding alone and still count as
@@ -223,6 +229,12 @@ def valid_pairs(windows: Windows, map_x: np.ndarray, map_y: np.ndarray, inside: 
     return valid
 
 
+def _warped_image(source: ScoreSource, weights: np.ndarray | None) -> np.ndarray | None:
+    """What SourceWarp scores of a Source_Frame: None for its High_Pass, which it warps anyway for
+    the flat test, else its Band_Mix with the Prior_Frame's Band_Weights `weights`."""
+    return None if weights is None else band_mix(source.bands, weights)
+
+
 def source_image(source: ScoreSource, weights: np.ndarray | None) -> np.ndarray:
     """The image a Source_Frame is scored on: its High_Pass when `weights` is None, else its
     Band_Mix with the Prior_Frame's own Band_Weights `weights` (Req 10.6)."""
@@ -250,6 +262,18 @@ def pair_scores(frame: ScoreFrame, windows: Windows, source: ScoreSource,
     scores = window_ncc(prior_image, scored_image, map_x, map_y, inside, windows.centres,
                         window_size, 0.0)
     return np.where(valid, scores, 0.0), valid
+
+
+def source_warp(frame: ScoreFrame, prior: PriorSums, source: ScoreSource,
+                current_depth: np.ndarray, images: Sequence[np.ndarray], hidden: np.ndarray, *,
+                flat_variance: float) -> SourceWarp:
+    """The SourceWarp that gives pair_scores's Window_Scores and Valid_Pairs of `source` at any
+    Depth_Factor of `current_depth`, on the region of `prior`'s windows, for each of `images`,
+    the Source_Frame's images matching `prior`'s, None for its High_Pass, with `hidden` from
+    occluded_windows."""
+    return SourceWarp(prior, frame.x, frame.y, current_depth, frame.k, frame.world_to_camera,
+                      source.world_to_camera, source.score_size, source.high_pass,
+                      source.score_mask, images, hidden, flat_variance)
 
 
 def table_scales(min_scale: float, max_scale: float, step: float) -> np.ndarray:
@@ -299,15 +323,15 @@ def score_table(frame: ScoreFrame, windows: Windows, sources: Sequence[ScoreSour
     """
     scales = np.asarray(scales, dtype=np.float64)
     half_tables = {half: np.zeros((scales.shape[0], windows.count)) for half in HALVES}
+    prior = PriorSums(Region(windows.centres_x, windows.centres_y, window_size), [prior_image])
     for source in sources:
         hidden = occluded_windows(frame, windows, source, current_depth, occlusion_tolerance)
-        scored = source_image(source, weights)
+        warp = source_warp(frame, prior, source, current_depth, [_warped_image(source, weights)],
+                           hidden, flat_variance=flat_variance)
         accumulated = half_tables[source.half]
         for row, scale in enumerate(scales):
-            scores, _ = pair_scores(frame, windows, source, current_depth, scale, prior_image,
-                                    scored, hidden, window_size=window_size,
-                                    flat_variance=flat_variance)
-            accumulated[row] = accumulated[row] + scores
+            scores, _ = warp.at(scale)
+            accumulated[row] = accumulated[row] + scores[0]
     table = half_tables["A"] + half_tables["B"]
     if halves:
         return table, half_tables["A"], half_tables["B"]
@@ -325,26 +349,62 @@ def guess_score(table: np.ndarray, scales: np.ndarray, windows: Windows, z: np.n
     rejected, −∞, when a number of `change` isn't finite, |b|, |c| or |d| is above `fit_bound`,
     or any s(p) isn't finite or lies outside the Table_Range.
     """
-    numbers = np.asarray(change, dtype=np.float64)
-    if not np.all(np.isfinite(numbers)) or np.any(np.abs(numbers[1:]) > fit_bound):
-        return -math.inf
-    z = np.asarray(z, dtype=np.float64)
-    centre_depth = z[windows.centres_y, windows.centres_x] if z.ndim == 2 else z
-    factor = depth_factor(centre_depth, change, m, windows.cx, windows.cy)
-    scales = np.asarray(scales, dtype=np.float64)
-    if (not np.all(np.isfinite(factor)) or np.any(factor < scales[0])
-            or np.any(factor > scales[-1])):
-        return -math.inf
-    table = np.asarray(table, dtype=np.float64)
-    window = np.arange(windows.count)
-    if scales.shape[0] == 1:
-        return float(np.sum(table[0, window]))
-    logs = np.log(scales)
-    log_factor = np.log(factor)
-    lower = np.clip(np.searchsorted(logs, log_factor, side="right") - 1, 0, scales.shape[0] - 2)
-    fraction = (log_factor - logs[lower]) / (logs[lower + 1] - logs[lower])
-    values = table[lower, window] * (1.0 - fraction) + table[lower + 1, window] * fraction
-    return float(np.sum(values))
+    return GuessScorer(table, scales, windows, z, m, fit_bound)(change)
+
+
+class GuessScorer:
+    """guess_score for one table, `scales`, `windows`, Current_Depth `z`, `m` and `fit_bound`,
+    with everything that doesn't depend on the guess worked out once, so a Change_Fit's many
+    guesses cost only their own arithmetic. Calling it with a change gives guess_score's answer,
+    bit for bit: the same operations on the same numbers in the same order."""
+
+    def __init__(self, table: np.ndarray, scales: np.ndarray, windows: Windows, z: np.ndarray,
+                 m: float, fit_bound: float) -> None:
+        z = np.asarray(z, dtype=np.float64)
+        centre_depth = z[windows.centres_y, windows.centres_x] if z.ndim == 2 else z
+        with np.errstate(invalid="ignore"):
+            self._depth_ok = bool(np.all(np.isfinite(centre_depth) & (centre_depth > 0)))
+        with np.errstate(over="ignore", invalid="ignore"):
+            self._mz = float(m) * centre_depth  # m·z, as geometry.depth_factor multiplies it
+        self._cx = np.asarray(windows.cx, dtype=np.float64)
+        self._cy = np.asarray(windows.cy, dtype=np.float64)
+        self._bound = float(fit_bound)
+        scales = np.asarray(scales, dtype=np.float64)
+        self._low, self._high = float(scales[0]), float(scales[-1])
+        self._count = int(windows.count)
+        table = np.ascontiguousarray(table, dtype=np.float64)
+        self._single = scales.shape[0] == 1
+        self._first_row = float(np.sum(table[0, np.arange(self._count)]))
+        self._flat = table.reshape(-1)
+        self._window = np.arange(self._count)
+        self._logs = np.log(scales)
+        self._gaps = self._logs[1:] - self._logs[:-1]
+        self._last_lower = scales.shape[0] - 2
+
+    def __call__(self, change: Change) -> float:
+        a, b, c, d = (float(value) for value in change)
+        if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c) and math.isfinite(d)):
+            return -math.inf
+        if abs(b) > self._bound or abs(c) > self._bound or abs(d) > self._bound:
+            return -math.inf
+        if not self._depth_ok:
+            return -math.inf
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            factor = 1.0 / (a + self._mz * (b * self._cx + c * self._cy + d))
+        # A factor that isn't finite, or a denominator that isn't finite and above 0, is never
+        # on [low, high], whose ends are finite and above 0.
+        if not bool(np.all((factor >= self._low) & (factor <= self._high))):
+            return -math.inf
+        if self._single:
+            return self._first_row
+        log_factor = np.log(factor)
+        lower = np.clip(np.searchsorted(self._logs, log_factor, side="right") - 1, 0,
+                        self._last_lower)
+        fraction = (log_factor - self._logs[lower]) / self._gaps[lower]
+        at_lower = lower * self._count + self._window
+        values = (self._flat[at_lower] * (1.0 - fraction)
+                  + self._flat[at_lower + self._count] * fraction)
+        return float(np.sum(values))
 
 
 def _shared_sums(frame: ScoreFrame, windows: Windows, sources: Sequence[ScoreSource],
@@ -355,15 +415,16 @@ def _shared_sums(frame: ScoreFrame, windows: Windows, sources: Sequence[ScoreSou
     answer × factor, and the sums of their Window_Scores at each, as (P,) arrays (A6)."""
     sums = [(np.zeros(windows.count, dtype=np.int64), np.zeros(windows.count),
              np.zeros(windows.count)) for _ in factors]
-    settings = {"window_size": window_size, "flat_variance": flat_variance}
+    prior = PriorSums(Region(windows.centres_x, windows.centres_y, window_size), [prior_image])
     for source in sources:
         hidden = occluded_windows(frame, windows, source, answer, occlusion_tolerance)
-        scored = source_image(source, weights)
-        at_answer, valid_answer = pair_scores(frame, windows, source, answer, 1.0, prior_image,
-                                              scored, hidden, **settings)
+        warp = source_warp(frame, prior, source, answer, [_warped_image(source, weights)], hidden,
+                           flat_variance=flat_variance)
+        scores, valid_answer = warp.at(1.0)
+        at_answer = scores[0]
         for (count, sum_answer, sum_other), factor in zip(sums, factors):
-            at_other, valid_other = pair_scores(frame, windows, source, answer, factor,
-                                                prior_image, scored, hidden, **settings)
+            scores, valid_other = warp.at(factor)
+            at_other = scores[0]
             shared = valid_answer & valid_other
             count += shared
             sum_answer += np.where(shared, at_answer, 0.0)
