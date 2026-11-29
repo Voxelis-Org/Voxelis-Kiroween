@@ -24,7 +24,8 @@ Task 6 of the spec writes this half of the module, the pure one (C4):
      through the Solved_Change with the Start_Depth's m, at both sizes, and the normals are the
      Depth_Prior's `normal` through the same change with geometry.changed_normal (Req 6.4, 6.6,
      10.8). Every Facet the frame's own change doesn't already fit, by facets.own_change_gap and
-     `facet_fit_tolerance`, is refitted against that one Solved_Depth (Req 12.4), and then the
+     `facet_fit_tolerance`, every Facet with the real 0, is refitted against that one
+     Solved_Depth (Req 12.4), and then the
      Facet_Changes that passed go on, in Facet order, each on its own Facet's pixels with
      facets.apply_facet_change (Req 12.6). Facets hold no pixel in common, so the order changes
      nothing but is fixed anyway.
@@ -293,12 +294,14 @@ def _refits(facets: Sequence[Facet], windows: Windows, sources: Sequence[ScoreSo
             third: ThirdPass) -> tuple[FacetChange, ...]:
     """Each Facet the frame's own change doesn't already fit refitted against the one
     Solved_Depth before any Facet_Change, and the Facet_Changes that passed Req 12.5's gates, in
-    Facet order (Req 12.4, 12.5). A Facet whose own_change_gap is at most `facet_fit_tolerance`
-    keeps the frame's own change, with no refit, which is most of a refit's cost saved."""
+    Facet order (Req 12.4, 12.5). With a `facet_fit_tolerance` above 0, a Facet whose
+    own_change_gap is below it keeps the frame's own change, with no refit, which saves most of a
+    refit's cost. With 0, the real setting, no gap is worked out and every Facet is refitted."""
     changes = []
+    tolerance = settings.facet_fit_tolerance
     for index, facet in enumerate(facets):
-        gap = own_change_gap(facet, windows, solved, settings, prior=prior, third=third)
-        if gap <= settings.facet_fit_tolerance:
+        if tolerance > 0 and own_change_gap(facet, windows, solved, settings, prior=prior,
+                                            third=third) < tolerance:
             continue
         change = refit_facet(facet, windows, sources, solved, settings, prior=prior, third=third,
                              index=index)
@@ -338,8 +341,8 @@ def _save(folder: Path, file_name: str, array: np.ndarray) -> None:
 
 def load_frame(scratch: Path, frame: Candidate, camera: Camera) -> FrameArrays:
     """The FrameArrays of the Prior_Frame `frame`, read from its scratch folder in `scratch`,
-    work/walls/scratch/, with `camera` the Shared_Camera (C4). The scratch arrays hold no pose,
-    Pick_Number or Frame_Time, so `frame` gives them."""
+    the step's scratch folder, with `camera` the Shared_Camera (C4). The scratch arrays hold no
+    pose, Pick_Number or Frame_Time, so `frame` gives them."""
     folder = frame_folder(scratch, frame.name)
     numbers = _load(folder, NUMBERS)
     return FrameArrays(name=frame.name, pick_number=int(frame.pick_number),
@@ -409,7 +412,7 @@ class SolveTask:
     world_to_camera: np.ndarray        # (4, 4) float64, its Image_Pose
     settings: SolveSettings
     camera: Camera                     # the Shared_Camera
-    scratch: Path                      # work/walls/scratch/
+    scratch: Path                      # the step's scratch folder, outside the Job_Folder
     candidates: tuple[Candidate, ...]  # the other Prior_Frames, Timed_Out_Frames included
 
     @property

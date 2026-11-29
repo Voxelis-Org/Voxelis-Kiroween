@@ -1293,7 +1293,7 @@ It works in this order:
 3. It reads the cap deadline from `SPLATPIPE_CAP_DEADLINE`, when that's set, with the train step's own reader, reads the clock once for its start, and works out its stop time and its solve cutoff.
 4. It checks that its input files are there, without reading them: `work/depth/depth.json`, the camera solve output's `images/` folder and its three model files, and `work/frames/frames.json`, in that order.
 5. It reads the sparse model, the depth priors and the frames record, and keeps the prior frames: the frames that have a depth prior.
-6. The preparation pass, on the main process: for each prior frame it decodes the frame, works out its score images, its scene scale and its start depth, and writes them to a scratch folder, `work/walls/scratch/`.
+6. The preparation pass, on the main process: for each prior frame it decodes the frame, works out its score images, its scene scale and its start depth, and writes them to a scratch folder, a temp folder outside the job folder named `splatpipe-walls-…`, so the cloud runner's uploader, which copies `work/` to the job bucket while the steps run, never sees its few gigabytes.
 7. It solves each prior frame in a worker process, in the solve order, until the solve cutoff. A frame whose solve hasn't ended by then has timed out.
 8. When no prior frame passed its self-check, the step fails here, before it writes anything.
 9. The cross-frame stages: the fuse, the world planes, the fallback, the correction, the flatten, the despeckle and the per-frame choice, each finished for every frame before the next starts.
@@ -1301,7 +1301,7 @@ It works in this order:
 11. It writes the demo images to `out/walls/`.
 12. Last of all, it writes the walls index, `work/walls/depth.json`.
 
-A `finally` removes `work/walls/scratch/` and ends every worker process, whether the step is done or fails, so no worker is left running and no reader or upload sees the scratch folder.
+A `finally` removes the scratch folder and ends every worker process, whether the step is done or fails, so no worker is left running and no scratch array is left behind.
 
 The method, in our own words, follows in the order the step runs it. The code is written fresh from the walls spec on numpy, scipy and OpenCV, with no code from the paper or from any repo that implements it.
 
@@ -1326,7 +1326,7 @@ at each pixel, where (x, y) are the pixel's normalised coordinates, ((u − cx) 
 
 **The self-check.** The answer is checked against itself, with no ground truth. The ranked sources split into two halves, the 1st, 3rd, 5th and so on, and the 2nd, 4th, 6th and so on, and the third pass's four numbers are fitted again on each half's own table. The halves agree when the median over the frame's prior pixels of |z_A / z_B − 1| is below `halves_tolerance` (1.5 %). The step also lays 32 × 32 tiles (`tile_size`) over the score size and compares, tile by tile, the mean correlation at the answer with the mean at the answer × `z_scale` (1.2), and again at the answer ÷ 1.2, over the windows that count at both depths. Over the n tiles with at least `tile_min_windows` (16) such windows, the tile score is Z = (mean at the answer − mean at the other depth) / (`z_error_factor` × the standard error), with the standard error from the two sample variances. A frame passes its self-check when it has at least `min_sources` sources, its halves agree, and both tile scores are above `min_z` (2.5). Fewer than 2 counting tiles gives no Z, and the check fails. A frame that passes is a trusted frame, and one that fails is a failed frame.
 
-**Facets.** Every frame whose solve ends is cut into facets at the prior size, from its depth prior's own normals and inverse depth: 4-connected pieces of at least `facet_min_pixels` (4,000) pixels, whose every normal is within `facet_normal_degrees` (6°) of the piece's mean normal, and that hold no jump pixel, where the inverse depth changes by more than `facet_jump` (1 %) over `facet_jump_distance` (2) pixels across or down. A trusted frame's facets are each refitted on their own, unless the frame's own change already fits the facet: the four numbers fitted on the third pass's own table, over the facet's windows only, move the facet's pixels by at most `facet_fit_tolerance` (1 %) from the solved depth, as the median over them. That check makes no new warp, and a refit is the costliest part of a frame's solve. A refit is a table and its two half tables on the band mix around the solved depth from ×0.75 to ×1.333, over the windows whose centres fall on the facet, with the looser occlusion test of `facet_occlusion_tolerance` (50 %). A facet's change is applied only when its halves agree within `facet_halves_tolerance` (3 %), it moves the facet by more than `facet_min_change_ratio` (2.5) times that disagreement, and both its tile scores are at least `facet_min_z` (3). An applied change gives the facet's pixels its depth and normals and leaves every other pixel as it was. A failed frame's facets aren't refitted, but are kept for the flatten.
+**Facets.** Every frame whose solve ends is cut into facets at the prior size, from its depth prior's own normals and inverse depth: 4-connected pieces of at least `facet_min_pixels` (4,000) pixels, whose every normal is within `facet_normal_degrees` (6°) of the piece's mean normal, and that hold no jump pixel, where the inverse depth changes by more than `facet_jump` (1 %) over `facet_jump_distance` (2) pixels across or down. A trusted frame's facets are each refitted on their own. With a `facet_fit_tolerance` above 0, a facet the frame's own change already fits isn't: the four numbers fitted on the third pass's own table, over the facet's windows only, move the facet's pixels by less than `facet_fit_tolerance` from the solved depth, as the median over them. That check makes no new warp, and a refit is the costliest part of a frame's solve. The real `facet_fit_tolerance` is 0, which turns the check off and refits every facet: frames solve in under a minute, so time isn't the limit, and the check had cost a real frame a 3 % facet correction. A refit is a table and its two half tables on the band mix around the solved depth from ×0.75 to ×1.333, over the windows whose centres fall on the facet, with the looser occlusion test of `facet_occlusion_tolerance` (50 %). A facet's change is applied only when its halves agree within `facet_halves_tolerance` (3 %), it moves the facet by more than `facet_min_change_ratio` (2.5) times that disagreement, and both its tile scores are at least `facet_min_z` (3). An applied change gives the facet's pixels its depth and normals and leaves every other pixel as it was. A failed frame's facets aren't refitted, but are kept for the flatten.
 
 **Neighbour frames.** The cross-frame stages use each frame's neighbour frames: the trusted frames other than itself within `neighbour_window` (24) pick numbers, at most `neighbour_frames` (12), the nearest first. A neighbour's points, projected into the frame and kept nearest per pixel, give the frame's pixels at most one projected value per neighbour. A pixel's agreeing values are its projected values within `agree_tolerance` (3 %) of the nearest of them to the camera. Every stage reads the other frames' depths as the stage before left them, so the order the workers take the frames in changes nothing.
 
@@ -1362,14 +1362,13 @@ It decodes each prior frame with the train step's `read_training_image` and scal
 
 ### What it writes
 
-The step writes only inside `work/walls/` and `out/walls/`. Its report comes from the step runner.
+The step writes only inside `work/walls/`, `out/walls/` and its scratch folder in the temp folder, which it removes before it returns. Its report comes from the step runner.
 
 ```
 work/walls/
   000000.npz ...   the walls prior files, one for each prior frame, named after its image
   walls.json       the walls record
   depth.json       the walls index, written last
-  scratch/         the scratch folder while the step runs, removed before it returns
 out/
   walls/<stem>.jpg the demo images
   reports/walls.json the step's report, which the step runner writes
@@ -1472,7 +1471,7 @@ A frame that timed out has `null` for every field from `sources` to `applied_fac
 | `facet_halves_tolerance` | `[walls]` | `0.03` | A facet's two halves must agree within this. |
 | `facet_min_change_ratio` | `[walls]` | `2.5` | A facet's change must be more than this times its halves' difference. |
 | `facet_min_z` | `[walls]` | `3.0` | A facet's two tile scores must be at least this. |
-| `facet_fit_tolerance` | `[walls]` | `0.01` | A facet isn't refitted when its own best change on the frame's third pass moves it at most this share from the frame's change. |
+| `facet_fit_tolerance` | `[walls]` | `0.0` | A facet isn't refitted when its own best change on the frame's third pass moves it less than this share from the frame's change; 0 refits every facet. |
 | `plane_merge_degrees` | `[walls]` | `3.0` | Facet planes merge when their normals are within this many degrees... |
 | `plane_merge_offset` | `[walls]` | `0.015` | ... and their offsets within this share of the facet's camera distance. |
 | `plane_min_frames` | `[walls]` | `3` | The fewest prior frames whose facets make a world plane. |

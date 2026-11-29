@@ -22,7 +22,7 @@ splatpipe.walls --job <id> [--preset <name>]` (Req 1.2).
 4. check_inputs: the input files must be there. Nothing is read (Req 2.2 to 2.5).
 5. Timed as read: read_inputs, the Sparse_Model, the Depth_Prior_Set and the Frames_Record,
    joined into the Prior_Frames in Pick_Number order (Req 2), then the Preparation_Pass,
-   prepare_frame per Prior_Frame on this process, which writes its arrays to work/walls/scratch/
+   prepare_frame per Prior_Frame on this process, which writes its arrays to the scratch folder
    and gives its Scene_Scale and Scale_Points, so a Timed_Out_Frame has them too (Req 7.6, C3).
 6. The hook WALLS_POOL gives the Worker_Pool, with worker_count's workers (Req 5.1, 5.5).
 7. Timed as solve: the Frame_Solves, solve.solve_frame in the Solve_Order, through
@@ -40,15 +40,17 @@ splatpipe.walls --job <id> [--preset <name>]` (Req 1.2).
    (Req 17). A Timed_Out_Frame gets none of these but the choice, which gives it a
    Depth_Prior_Copy (Req 4.7, 4.9).
 10. Timed as write, the Walls_Prior_Files, one per Prior_Frame in Pick_Number order (Req 17.1,
-    18.1). Then work/walls/scratch/ is removed, and the Walls_Record is written, also timed as
+    18.1). Then the scratch folder is removed, and the Walls_Record is written, also timed as
     write (Req 18.2).
 11. Timed as demo, the Walls_Demos (Req 18.3).
 12. Timed as write too, the Walls_Index, last of all: the Depth_Index copied unchanged (Req 18.4,
     18.5, D7). A failure at any point before it leaves no Walls_Index, so the Train_Step reads
     work/depth/ (Req 18.7).
 
-A finally removes work/walls/scratch/ and closes the Worker_Pool, done or failed, so no worker
-process is left running and no reader or upload sees the scratch folder (Req 5.6).
+The scratch folder is a temp folder outside the Job_Folder, from outputs.make_scratch, so the
+Cloud_Runner's uploader, which copies work/ to the job bucket while the steps run, never sees it.
+A finally removes it and closes the Worker_Pool, done or failed, so no worker process is left
+running and no scratch array is left behind (Req 5.6).
 
 Each count is added as an int as soon as it's known, and each timing when its block ends, so a
 failed report holds exactly the counts and timings the step had worked out (Req 19.3, 19.4).
@@ -88,7 +90,7 @@ from splatpipe.walls.budget import solve_cutoff, solve_order, walls_times
 from splatpipe.walls.crossframe import DEPTH_PRIOR, FALLBACK, neighbours
 from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.inputs import FrameInput, Prepared, check_inputs, prepare_frame, read_inputs
-from splatpipe.walls.outputs import (SCRATCH, demo_panel, demo_path, depth_prior_copy,
+from splatpipe.walls.outputs import (demo_panel, demo_path, depth_prior_copy, make_scratch,
                                      remove_demos, remove_scratch, walls_prior, write_demo,
                                      write_prior_file, write_record, write_walls_index)
 from splatpipe.walls.planes import WorldPlane
@@ -123,7 +125,7 @@ class _Run:
     cfg: WallsSettings
     counts: Counts
     timings: Timings
-    scratch: Path  # work/walls/scratch/
+    scratch: Path  # the scratch folder, a temp folder outside the Job_Folder
     priors: PriorSet  # the Depth_Prior_Set
     camera: Camera  # the Shared_Camera
     frames: tuple[FrameInput, ...]  # the Prior_Frames, in Pick_Number order
@@ -180,7 +182,7 @@ def work(step: StepContext) -> None:
                                    cfg.train_reserve_minutes)
     cutoff = solve_cutoff(stop, cfg.finish_minutes)  # Req 4.3
     check_inputs(step.job.folder)  # Req 2.5: after the settings and the Cap_Deadline
-    scratch = step.work_folder / SCRATCH
+    scratch = make_scratch()  # read now, so a test's monkeypatch is seen
     walls: _Run | None = None
     try:
         walls = _read(step, cfg, scratch)
@@ -191,7 +193,7 @@ def work(step: StepContext) -> None:
         _write(walls, _times(started, cap_deadline, stop, cutoff, stop_limit))
     finally:
         try:
-            remove_scratch(step.work_folder)  # done or failed (Req 5.6)
+            remove_scratch(scratch)  # done or failed (Req 5.6)
         finally:
             if walls is not None and walls.pool is not None:
                 walls.pool.close()
@@ -351,7 +353,7 @@ def _write(walls: _Run, times: dict[str, Any]) -> None:
     seconds = _Stopwatch()
     with seconds:
         kept = _write_priors(walls, frozenset(demos))
-    remove_scratch(step.work_folder)  # no reader and no upload sees it
+    remove_scratch(walls.scratch)  # its arrays are written out, so it goes now
     with seconds:
         write_record(step.work_folder, _record(walls, times, demos))
     timings.add(step, "write", seconds.total)

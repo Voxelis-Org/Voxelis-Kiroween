@@ -299,7 +299,7 @@ WALLS: dict[str, object] = {
     "facet_halves_tolerance": 0.03,
     "facet_min_change_ratio": 2.5,
     "facet_min_z": 3.0,
-    "facet_fit_tolerance": 0.01,
+    "facet_fit_tolerance": 0.0,
     "plane_merge_degrees": 3.0,
     "plane_merge_offset": 0.015,
     "plane_min_frames": 3,

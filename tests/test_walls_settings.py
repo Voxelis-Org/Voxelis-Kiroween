@@ -115,7 +115,7 @@ SHARED: dict[str, tuple[object, str]] = {
     "facet_halves_tolerance": (0.03, ABOVE_0),
     "facet_min_change_ratio": (2.5, ZERO_OR_MORE),
     "facet_min_z": (3.0, NUMBER),
-    "facet_fit_tolerance": (0.01, ZERO_OR_MORE),
+    "facet_fit_tolerance": (0.0, ZERO_OR_MORE),
     "plane_merge_degrees": (3.0, ANGLE),
     "plane_merge_offset": (0.015, ABOVE_0),
     "plane_min_frames": (3, WHOLE_ABOVE_0),

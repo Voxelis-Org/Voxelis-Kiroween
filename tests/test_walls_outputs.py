@@ -37,9 +37,10 @@ from splatpipe.train.colmap import Camera, ModelImage, SparseModel
 from splatpipe.train.priors import (Prior, PriorEntry, PriorIndex, check_prior, load_prior,
                                     prior_path, read_prior_set, write_index, write_prior)
 from splatpipe.walls.geometry import normalised_coords
-from splatpipe.walls.outputs import (DEMOS, RECORD, SCRATCH, demo_panel, demo_path,
-                                     depth_prior_copy, remove_demos, remove_scratch, walls_prior,
-                                     write_demo, write_prior_file, write_record)
+from splatpipe.walls.outputs import (DEMOS, RECORD, SCRATCH_PREFIX, demo_panel, demo_path,
+                                     depth_prior_copy, make_scratch, remove_demos,
+                                     remove_scratch, walls_prior, write_demo, write_prior_file,
+                                     write_record)
 from splatpipe.walls.report import no_trusted_failure, not_all_passed_warning, timed_out_warning
 
 from camera_files import (BOX_BACK, BOX_CAMERA, BOX_IMAGES, box_camera, box_covered, box_depth,
@@ -306,16 +307,38 @@ def test_remove_demos_removes_only_out_walls(tmp_path: Path) -> None:
     remove_demos(out)   # nothing there: no error
 
 
+def test_make_scratch_makes_a_new_empty_folder_in_the_temp_folder(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    first, second = make_scratch(), make_scratch()
+    assert first.parent == temp and second.parent == temp and first != second
+    assert first.name.startswith(SCRATCH_PREFIX) and first.is_dir()
+    assert list(first.iterdir()) == []
+
+
+def test_make_scratch_refuses_a_temp_folder_it_cant_write_to(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "not-there"))
+    with pytest.raises(ExpectedFailure) as caught:
+        make_scratch()
+    assert "scratch folder" in str(caught.value) and str(tmp_path / "not-there") in str(
+        caught.value)
+
+
 def test_remove_scratch_removes_only_the_scratch_folder(tmp_path: Path) -> None:
     work = tmp_path / "work" / "walls"
-    (work / SCRATCH / "deep").mkdir(parents=True)
-    (work / SCRATCH / "deep" / "part.npy").write_bytes(b"scratch")
+    scratch = tmp_path / "temp" / f"{SCRATCH_PREFIX}abc"
+    (scratch / "deep").mkdir(parents=True)
+    (scratch / "deep" / "part.npy").write_bytes(b"scratch")
+    work.mkdir(parents=True)
     (work / "000004.npz").write_bytes(b"prior")
     (work / RECORD).write_text("{}", encoding="utf-8")
-    remove_scratch(work)
-    assert not (work / SCRATCH).exists()
+    remove_scratch(scratch)
+    assert not scratch.exists() and scratch.parent.is_dir()
     assert (work / "000004.npz").is_file() and (work / RECORD).is_file()
-    remove_scratch(work)
+    remove_scratch(scratch)
 
 
 # ---------------------------------------------------------------------------------------------

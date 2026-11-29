@@ -231,32 +231,48 @@ def test_textured_frame_loads_only_its_source_frames_in_rank_order(solved: Solve
     assert ranks == sorted(ranks, reverse=True)
 
 
-def test_textured_frame_refits_each_facet_its_own_change_doesnt_fit(solved: Solved) -> None:
-    """A passed Frame_Solve cuts the plane's Facets, works out each one's own_change_gap once,
-    and refits once each Facet whose gap isn't at most `facet_fit_tolerance`, and no other
-    (Req 12.4, 12.7); every applied Facet_Change names a refitted Facet, in Facet order."""
+def test_textured_frame_refits_each_facet(solved: Solved) -> None:
+    """A passed Frame_Solve with the real settings cuts the plane's Facets and refits each one
+    once (Req 12.4, 12.7): the real facet_fit_tolerance, 0, turns the refit skip off, so no
+    own_change_gap is worked out. Every applied Facet_Change names one of them, in Facet order."""
     result = solved.solve
+    assert SETTINGS.facet_fit_tolerance == 0.0
     assert len(result.facets) >= 1
-    assert len(solved.gaps) == len(result.facets)
-    refitted = [index for index, gap in enumerate(solved.gaps)
-                if not gap <= SETTINGS.facet_fit_tolerance]
-    assert solved.refits == len(refitted)
+    assert solved.refits == len(result.facets)
+    assert solved.gaps == []
     indices = [change.facet for change in result.applied]
     assert indices == sorted(set(indices))
-    assert set(indices) <= set(refitted)
+    assert all(0 <= facet < len(result.facets) for facet in indices)
 
 
-@pytest.mark.parametrize("tolerance, refits_all", [(-1.0, True), (math.inf, False)],
-                         ids=["never-fits", "always-fits"])
-def test_facet_fit_tolerance_decides_which_facets_are_refitted(tolerance: float,
-                                                               refits_all: bool) -> None:
-    """With `facet_fit_tolerance` below every gap each Facet is refitted, and with it above every
-    gap none is and no Facet_Change is applied: the frame's own change already fits them all."""
+def test_the_real_facet_fit_tolerance_refits_a_facet_the_frames_change_fits_exactly(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the real settings, even a Facet whose own_change_gap would be exactly 0, the
+    tightest fit there is, is refitted."""
+    monkeypatch.setattr(solve, "own_change_gap", lambda *args, **kwargs: 0.0)
+    solved = run_solve(SOLVE_FRAMES[0])
+    assert solved.solve.passed
+    assert solved.refits == len(solved.solve.facets) >= 1
+
+
+@pytest.mark.parametrize("tolerance, gap, refits_all", [
+    (math.inf, None, False), (0.01, 0.01, True), (0.01, 0.009, False)],
+    ids=["always-fits", "gap-at-the-tolerance", "gap-below-the-tolerance"])
+def test_a_facet_fit_tolerance_above_0_skips_the_facets_whose_gap_is_below_it(
+        monkeypatch: pytest.MonkeyPatch, tolerance: float, gap: float | None,
+        refits_all: bool) -> None:
+    """With a facet_fit_tolerance above 0 each Facet's own_change_gap is worked out once, and a
+    Facet is refitted unless its gap is below the tolerance, a gap at it included; with every
+    Facet skipped no Facet_Change is applied. `gap` stands in for the real gap when given."""
+    if gap is not None:
+        monkeypatch.setattr(solve, "own_change_gap", lambda *args, **kwargs: gap)
     settings = dataclasses.replace(SETTINGS, facet_fit_tolerance=tolerance)
     solved = run_solve(SOLVE_FRAMES[0], settings=settings)
     assert solved.solve.passed
     facets = len(solved.solve.facets)
-    assert len(solved.gaps) == facets >= 1
+    assert facets >= 1
+    if gap is None:
+        assert len(solved.gaps) == facets
     assert solved.refits == (facets if refits_all else 0)
     if not refits_all:
         assert solved.solve.applied == ()

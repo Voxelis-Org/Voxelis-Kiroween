@@ -5,7 +5,11 @@ Walls_Index, and the folders it clears (walls spec, Req 1.10, 17.6 to 17.9, 18).
     work/walls/walls.json     the Walls_Record (D7)
     out/walls/<stem>.jpg      the Walls_Demos (A17)
     work/walls/depth.json     the Walls_Index, written last of all (Req 18.5)
-    work/walls/scratch/       the scratch folder, removed before the step returns
+
+The scratch folder, the per-frame arrays the stages hand each other, about 30 MB a frame, is a
+temp folder outside the Job_Folder, from make_scratch, so the Cloud_Runner's uploader, which
+copies the Job's work/ to the job bucket while the steps run, never sees it. It is removed
+before the step returns.
 
 - walls_prior (Req 17.7, 17.8, D3, D4, A13): a Prior_Frame's Walls_Prior from its Walls_Depth and
   the normals its change chain gave it. The `mask` is the Depth_Prior's exactly. `inverse_depth`
@@ -29,8 +33,9 @@ Walls_Index, and the folders it clears (walls spec, Req 1.10, 17.6 to 17.9, 18).
   write_demo encodes the panel with cv2.imencode as a still JPEG at `demo_jpeg_quality`
   (Req 18.10). cv2 only decodes still images, scales them and encodes JPEGs here, and never reads
   or writes video.
-- remove_demos clears out/walls/ at the start of a run (Req 1.10), and remove_scratch removes
-  work/walls/scratch/. Nothing else is removed.
+- remove_demos clears out/walls/ at the start of a run (Req 1.10), make_scratch makes the
+  scratch folder in the system's temp folder and remove_scratch removes it. Nothing else is
+  removed.
 
 From splatpipe, this module imports only splatpipe.errors, splatpipe.jsonio,
 splatpipe.train.priors and splatpipe.train.files, and splatpipe.train.colmap for its types.
@@ -39,6 +44,7 @@ splatpipe.train.priors and splatpipe.train.files, and splatpipe.train.colmap for
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -57,7 +63,7 @@ if TYPE_CHECKING:
 # Fixed_Constants: the Walls_Step's file and folder names (Req 18, glossary).
 DEMOS = "walls"  # the Walls_Demos' folder in out/
 RECORD = "walls.json"  # the Walls_Record, in work/walls/
-SCRATCH = "scratch"  # the scratch folder, in work/walls/
+SCRATCH_PREFIX = "splatpipe-walls-"  # how the scratch folder's name starts, in the temp folder
 _DEMO_SUFFIX = ".jpg"
 
 _NO_NORMAL = np.nan  # a display normal's parts at a pixel that has none
@@ -70,10 +76,23 @@ def remove_demos(out_folder: Path) -> None:
     _remove(out_folder / DEMOS)
 
 
-def remove_scratch(work_folder: Path) -> None:
-    """Remove work/walls/scratch/ in `work_folder`, work/walls/, so no reader and no upload sees
-    it. An OSError becomes an ExpectedFailure that names the folder and the reason."""
-    _remove(work_folder / SCRATCH)
+def make_scratch() -> Path:
+    """A new, empty scratch folder in the system's temp folder, outside every Job_Folder, so no
+    upload of the Job's work/ sees it. An OSError becomes an ExpectedFailure that names the temp
+    folder and the reason."""
+    try:
+        return Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX))
+    except OSError as error:
+        raise ExpectedFailure(f"The walls step couldn't make its scratch folder in "
+                              f"{tempfile.gettempdir()} ({_reason(error)}). Check that the temp "
+                              "folder has room and that you can write to it, then run the step "
+                              "again.") from error
+
+
+def remove_scratch(scratch: Path) -> None:
+    """Remove the scratch folder `scratch` and everything in it, when it's there. An OSError
+    becomes an ExpectedFailure that names the folder and the reason."""
+    _remove(scratch)
 
 
 def demo_path(out_folder: Path, name: str) -> Path:

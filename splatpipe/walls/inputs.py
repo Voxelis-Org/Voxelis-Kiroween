@@ -35,7 +35,7 @@ The preparation pass (C3) and the scratch folder (C4). prepare_frame runs on the
 once per Prior_Frame, before any Frame_Solve, so a Timed_Out_Frame has its arrays too (Req 4.8,
 7.6). It decodes the Frame at the Score_Size with score_image and score_mask, works out its Luma,
 High_Pass and Bands with images.py, its Scale_Points, Scene_Scale and both Start_Depths with
-sources.py, and writes them with np.save into work/walls/scratch/<stem>/, <stem> being the name
+sources.py, and writes them with np.save into <scratch>/<stem>/, <stem> being the name
 without .jpg, as the Prior_Format names a Prior_File. The file names are the constants below,
 which solve.py's loaders read, so this module never imports splatpipe.walls.solve (C4).
 
@@ -90,7 +90,7 @@ from splatpipe.walls.sources import scale_points, scene_scale, start_depth
 FRAMES = "frames"  # the Frames_Step's folder in work/
 FRAMES_RECORD = "frames.json"  # the Frames_Record, in work/frames/
 
-# The scratch folder's file names, in work/walls/scratch/<stem>/ (C3, C4). The preparation pass.
+# The scratch folder's file names, in <scratch>/<stem>/ (C3, C4). The preparation pass.
 LUMA = "luma.npy"
 HIGH_PASS = "high_pass.npy"
 BANDS = "bands.npy"
@@ -159,15 +159,15 @@ class Prepared:
     """What the preparation pass gives the main process for one Prior_Frame (Req 7.6, C3)."""
 
     name: str
-    folder: Path  # its scratch folder, work/walls/scratch/<stem>/
+    folder: Path  # its scratch folder, <scratch>/<stem>/
     k: float  # its Scene_Scale
     scale_points: int  # its number of Scale_Points
     m: float  # the Prior_Size Start_Depth's Median_Inverse_Depth over the Covered_Pixels
 
 
 def frame_folder(scratch: Path, name: str) -> Path:
-    """The scratch folder of the Prior_Frame `name` in `scratch`, work/walls/scratch/: <stem>/,
-    the name without .jpg, as the Prior_Format names a Prior_File."""
+    """The scratch folder of the Prior_Frame `name` in `scratch`, the step's scratch folder:
+    <stem>/, the name without .jpg, as the Prior_Format names a Prior_File."""
     return scratch / name.removesuffix(".jpg")
 
 

@@ -847,8 +847,8 @@ facet_halves_tolerance = 0.03
 facet_min_change_ratio = 2.5
 # A facet's two tile scores must be at least this.
 facet_min_z = 3.0
-# A facet isn't refitted when its own best change on the frame's third pass moves it at most this share from the frame's change.
-facet_fit_tolerance = 0.01
+# A facet isn't refitted when its own best change on the frame's third pass moves it less than this share from the frame's change; 0 refits every facet.
+facet_fit_tolerance = 0.0
 # Facet planes merge when their normals are within this many degrees, at most 90...
 plane_merge_degrees = 3.0
 # ... and their offsets within this share of the camera distance.

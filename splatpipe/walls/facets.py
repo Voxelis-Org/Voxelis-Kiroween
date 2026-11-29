@@ -47,9 +47,10 @@ spec, Req 12.1–12.6, D9, D13, D24, A5, A9).
 - own_change_gap: whether a Facet needs its refit at all. The Change_Fit on the Third_Pass's own
   Score_Table, over the Facet's own Score_Windows only, gives the Facet's own best change of the
   Third_Pass's Current_Depth; the gap is the median over the Facet's pixels of how far that moves
-  them from the Solved_Depth. A gap of at most `facet_fit_tolerance` means the frame's own change
-  already fits the Facet, and the caller skips its refit, the costliest part of a Frame_Solve,
-  with no new warp made to find that out.
+  them from the Solved_Depth. A gap below a `facet_fit_tolerance` above 0 means the frame's own
+  change already fits the Facet, and the caller skips its refit, the costliest part of a
+  Frame_Solve, with no new warp made to find that out. The real `facet_fit_tolerance` is 0, which
+  turns the skip off: the gap isn't worked out and every Facet is refitted.
 - apply_facet_change (Req 12.6): the Facet's pixels get the Facet_Change's depth and its
   Changed_Normal, NaN where the change gives none (geometry.py's rule), and every other pixel
   keeps its depth and normal as they were, bit for bit.
@@ -350,10 +351,11 @@ def own_change_gap(facet: Facet, windows: Windows, solved: PassDepth, settings: 
     Facet. No new warp is made: the table's columns are the frame's own. NaN when the Facet has
     no Score_Window or a pixel without a depth, finite and above 0, in either depth.
 
-    When it is at most `facet_fit_tolerance`, the frame's own change already fits the Facet and
-    its refit is skipped: the Third_Pass's scores over the Facet's windows put it where the
-    frame's change does. A Facet that wants a change beyond the Third_Pass's Table_Range ends up
-    near that range's edge, a gap of a few per cent, so it is refitted.
+    When it is below a `facet_fit_tolerance` above 0, the frame's own change already fits the
+    Facet and its refit is skipped: the Third_Pass's scores over the Facet's windows put it where
+    the frame's change does. A `facet_fit_tolerance` of 0 turns the skip off. A Facet that
+    wants a change beyond the Third_Pass's Table_Range ends up near that range's edge, a gap of
+    a few per cent, so it is refitted.
     """
     prior_height, prior_width = np.shape(prior.covered)
     score_height, score_width = np.shape(prior.high_pass)

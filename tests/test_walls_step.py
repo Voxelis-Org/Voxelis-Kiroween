@@ -89,6 +89,8 @@ class DoneRun:
     after: dict[str, bytes]   # and after it
     folders: tuple[str, ...]  # every folder of the Job_Folder after the run
     workers: tuple[int, ...]  # the worker counts the step opened pools with
+    scratch: tuple[Path, ...]  # the scratch folders the step made, and what was in each
+    scratch_files: tuple[int, ...]  # the files in each when the preparation pass had run
 
 
 # Helpers
@@ -115,6 +117,26 @@ def walls_job(new_job: Callable[..., str], scene: str = "textured") -> tuple[str
     written."""
     job_id = new_job()
     return job_id, write_walls_job(folder_of(job_id), scene)
+
+
+def spy_scratch(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Path], list[int]]:
+    """Record each scratch folder the step makes, and how many files it holds once the
+    preparation pass has written every Prior_Frame's arrays to it."""
+    made: list[Path] = []
+    seen: list[int] = []
+    real_make, real_solve = walls.make_scratch, walls._solve
+
+    def make() -> Path:
+        made.append(real_make())
+        return made[-1]
+
+    def solve(run, *args, **kwargs):
+        seen.append(sum(1 for path in run.scratch.rglob("*") if path.is_file()))
+        return real_solve(run, *args, **kwargs)
+
+    monkeypatch.setattr(walls, "make_scratch", make)
+    monkeypatch.setattr(walls, "_solve", solve)
+    return made, seen
 
 
 def use_clock(monkeypatch: pytest.MonkeyPatch, times: Sequence[datetime]) -> FakeClock:
@@ -186,12 +208,14 @@ def done_run(new_job: Callable[..., str], walls_pool: list[int],
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"a demo from an earlier run")
         use_clock(monkeypatch, [START])
+        made, seen = spy_scratch(monkeypatch)
         before = files_in(job.folder)
         report = walls.run(job_id)
         assert report["outcome"] == "done", report["error"]
         walls_cache["done"] = DoneRun(job=job, report=report, before=before,
                                       after=files_in(job.folder),
-                                      folders=folders_in(job.folder), workers=tuple(walls_pool))
+                                      folders=folders_in(job.folder), workers=tuple(walls_pool),
+                                      scratch=tuple(made), scratch_files=tuple(seen))
     return walls_cache["done"]
 
 
@@ -302,6 +326,7 @@ def test_a_done_run_writes_only_work_walls_out_walls_and_its_report_and_changes_
     # No scratch folder is left, as a folder or a file inside one.
     assert "work/walls/scratch" not in done_run.folders
     assert not any(path.startswith("work/walls/scratch") for path in after)
+
     # The Walls_Demo an earlier run left is gone, and every other file is the same bytes, every
     # file of work/frames/, work/cameras/ and work/depth/ among them (Req 1.9, 1.10).
     assert set(before) - set(after) == {STALE_DEMO}
@@ -310,6 +335,18 @@ def test_a_done_run_writes_only_work_walls_out_walls_and_its_report_and_changes_
     assert any(path.startswith("work/cameras/") for path in kept)
     assert any(path.startswith("work/depth/") for path in kept)
     assert all(after[path] == before[path] for path in kept)
+
+def test_a_done_run_keeps_its_scratch_arrays_outside_the_job_folder_and_removes_them(
+        done_run: DoneRun) -> None:
+    """The scratch folder is one temp folder outside the Job_Folder, so the Cloud_Runner's
+    uploader, which copies work/ while the steps run, never sees it. It held the preparation
+    pass's arrays, and it's gone once the step is done."""
+    assert len(done_run.scratch) == 1
+    scratch = done_run.scratch[0]
+    assert scratch.name.startswith("splatpipe-walls-")
+    assert not scratch.is_relative_to(done_run.job.folder)
+    assert done_run.scratch_files[0] >= len(FRAMES)
+    assert not scratch.exists()
 
 
 def test_a_run_removes_a_walls_demo_an_earlier_run_left_even_when_it_fails(
@@ -431,8 +468,12 @@ def test_a_run_in_which_no_frame_passes_fails_and_leaves_no_walls_index_or_prior
         monkeypatch: pytest.MonkeyPatch) -> None:
     job_id, job = walls_job(new_job, "plain")
     use_clock(monkeypatch, [START])
+    made, seen = spy_scratch(monkeypatch)
     report = walls.run(job_id)
     message = failed(report)
+    # The failed run made its scratch folder outside the Job_Folder, filled it and removed it.
+    assert len(made) == 1 and seen[0] >= 12 and not made[0].exists()
+    assert not made[0].is_relative_to(job.folder)
     # The plain plane has the textured plane's cameras, so every frame finds its Source_Frames
     # and fails on its missing texture, none for too few Source_Frames.
     assert message == (
