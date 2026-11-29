@@ -1282,28 +1282,35 @@ The depth step writes no files to `out/` but its report, `out/reports/depth.json
 
 ## Step: walls
 
-The walls step is in `splatpipe/walls/`, built like the fake step and the depth step. Plain walls have almost no texture, so the camera solve finds few points on them and MoGe-2's depth there is only roughly right, which makes the splat bumpy. The walls step corrects each frame's depth prior from `work/depth/` by searching four numbers per frame that bend the depth without moving anything off its ray, scored by how well the faint texture a wall still has, like paint stipple, lines up across many other frames. It writes the corrected priors to its work folder, `work/walls/`, in exactly the prior format, and the train step trains with them. It's an optional step between the depth step and the train step: when it fails, the job goes on and trains on the depth priors. It runs on the CPU only, with numpy, scipy and OpenCV, and imports no torch, gsplat or MoGe, so it runs the same on a laptop and on the job machine. It uses every vCPU the machine has, through worker processes.
+The walls step is in `splatpipe/walls/`, built like the fake step and the depth step. Plain walls have almost no texture, so the camera solve finds few points on them and MoGe-2's depth there is only roughly right, which makes the splat bumpy. The walls step makes each frame's plain surfaces flatter and leaves everything else exactly as the depth step made it. It cuts each depth prior into facets, its planar pieces, builds world planes from every frame's facets together, and moves each facet's pixels onto the world plane it fits, by at most `flatten_tolerance` (3 %). Every other pixel, the objects, the cloth and the edges, keeps its depth prior bit for bit. It writes the result to its work folder, `work/walls/`, in exactly the prior format, and the train step trains with it. It's an optional step between the depth step and the train step: when it fails, or `enabled` is false in `[walls]`, the job trains on the depth priors. It runs on the CPU only, with numpy, scipy and OpenCV, and imports no torch, gsplat or MoGe, so it runs the same on a laptop and on the job machine. It uses every vCPU the machine has, through worker processes, and takes a minute or two on the job machine.
 
 Its CLI is `uv run python -m splatpipe.walls --job <id> [--preset P]`, and its plain function is `splatpipe.walls.run(job_id, preset=None)`. The CLI prints `walls: done` and exits with 0 when the step is done, and prints the readable error on stderr, with no traceback, and exits with 1 when it fails.
 
 It works in this order:
 
 1. It removes `out/walls/`, first of all, so no demo image of an earlier run is left.
-2. It checks every setting.
-3. It reads the cap deadline from `SPLATPIPE_CAP_DEADLINE`, when that's set, with the train step's own reader, reads the clock once for its start, and works out its stop time and its solve cutoff.
+2. It checks every setting. With `enabled = false` it adds one line to its report, "The walls step is turned off: enabled is false in [walls] in config.toml, so it wrote no walls priors and the train step trains on the depth priors in work/depth/.", and stops, done, having written nothing.
+3. It reads the cap deadline from `SPLATPIPE_CAP_DEADLINE`, when that's set, with the train step's own reader, reads the clock once for its start, and works out its stop time and its cutoff.
 4. It checks that its input files are there, without reading them: `work/depth/depth.json`, the camera solve output's `images/` folder and its three model files, and `work/frames/frames.json`, in that order.
 5. It reads the sparse model, the depth priors and the frames record, and keeps the prior frames: the frames that have a depth prior.
-6. The preparation pass, on the main process: for each prior frame it decodes the frame, works out its score images, its scene scale and its start depth, and writes them to a scratch folder, a temp folder outside the job folder named `splatpipe-walls-…`, so the cloud runner's uploader, which copies `work/` to the job bucket while the steps run, never sees its few gigabytes.
-7. It solves each prior frame in a worker process, in the solve order, until the solve cutoff. A frame whose solve hasn't ended by then has timed out.
-8. When no prior frame passed its self-check, the step fails here, before it writes anything.
-9. The cross-frame stages: the fuse, the world planes, the fallback, the correction, the flatten, the despeckle and the per-frame choice, each finished for every frame before the next starts.
-10. It writes a walls prior file for every prior frame, removes the scratch folder, and writes the walls record, `work/walls/walls.json`.
-11. It writes the demo images to `out/walls/`.
-12. Last of all, it writes the walls index, `work/walls/depth.json`.
+6. It cuts each prior frame's depth prior into facets in a worker process, in the solve order, until the cutoff. A frame whose cut hasn't ended by then has timed out and keeps its depth prior.
+7. It builds the world planes once, on the main process, from every cut frame's facets at its depth prior's depth.
+8. It flattens each cut frame's facets onto the world planes, in the worker processes. When no frame has a pixel moved, the step fails here, before it writes anything.
+9. It writes a walls prior file for every prior frame, removes the scratch folder, and writes the walls record, `work/walls/walls.json`.
+10. It writes the demo images to `out/walls/`.
+11. Last of all, it writes the walls index, `work/walls/depth.json`.
 
-A `finally` removes the scratch folder and ends every worker process, whether the step is done or fails, so no worker is left running and no scratch array is left behind.
+The scratch folder, which holds each frame's facets and flattened depth between the stages, is a temp folder outside the job folder named `splatpipe-walls-…`, so the cloud runner's uploader, which copies `work/` to the job bucket while the steps run, never sees it. A `finally` removes it and ends every worker process, whether the step is done or fails.
 
-The method, in our own words, follows in the order the step runs it. The code is written fresh from the walls spec on numpy, scipy and OpenCV, with no code from the paper or from any repo that implements it.
+**Facets.** Each frame's depth prior is cut into facets at the prior size, from its own normals and inverse depth: 4-connected pieces of at least `facet_min_pixels` (4,000) pixels, whose every normal is within `facet_normal_degrees` (6°) of the piece's mean normal, and that hold no jump pixel, where the inverse depth changes by more than `facet_jump` (1 %) over `facet_jump_distance` (2) pixels across or down.
+
+**The world planes.** Every facet of every cut frame is fitted with a plane through its points at the depth prior's depth, in the world, by Tukey-reweighted principal components (`tukey_constant` 4.685, `tukey_iterations` 10), on at most `plane_fit_points` (1,000) of its points spread evenly over it. The facets are merged largest first: a facet joins the first world plane whose normal is within `plane_merge_degrees` (8°) of its own and whose offset is within `plane_merge_offset` (4 %) of the facet's distance from its camera, or starts a new one, and each join refits the plane through all its facets' points. A world plane is kept when facets from at least `plane_min_frames` (3) frames made it and it has at least `plane_min_share` (1 %) of the pixels of the largest such plane. So each world plane is what many frames' depth priors, each with errors of its own, agree on together. On the 60-second test video, 455 facets in 139 frames made 35 world planes, the floor and the main wall each from more than 30 frames.
+
+**The flatten.** Each facet's robust plane is fitted through its points at the depth prior's depth. The facet is flattened only onto the world plane nearest it in angle when that is within `flatten_degrees` (10°), only when at least `facet_min_pixels` of its pixels have a depth, and only when the plane fits it well: at least `flatten_min_share` (90 %) of its pixels lie within `flatten_tolerance` (3 %) of the plane, with the offset that puts the plane through the middle of the facet. Then each of its pixels within `flatten_tolerance` of the plane moves onto it and takes the plane's normal, turned to face the camera, and every other pixel keeps its depth prior. A facet that doesn't pass is left as it is: it's never flattened onto its own plane, whose tilt is whatever the depth prior gave it, or onto a world plane that only crosses it in a band.
+
+**Why only this.** The step's earlier method, below, solved a bas-relief change per frame and then moved each frame's pixels toward its neighbours' depths. On the real jobs it moved objects and walls by 7 to 14 % in a share of every frame, and neighbouring frames shared those moves, because their solves saw the same texture from nearly the same place and the fuse averaged them together. The trainer pulls every frame's splats toward its own prior, so a move shared by a stretch of frames pulled the splat into a second copy of the surface where the other frames and the photographs put it elsewhere: two switch boards, a see-through bed running into the wall, a smeared laptop. On job 20261128-201942-7caed9, whose camera solve matches the no-walls job's to 0.3 % of the cameras' spread, the frames whose walls prior put a surface on the most ghost splats were all walls frames, at pixels the walls prior had moved 7 to 14 % from the depth prior. The depth priors' own errors are about as large, 4 to 5 % against the sharp no-walls splat, but each frame's are its own, so the trainer averages them out. The flatten moves a pixel by at most 3 %, onto a plane many frames made, and leaves every other pixel alone, so the trainer sees the same objects as without the walls step.
+
+**The earlier method, which the step no longer runs.** Its modules, `passes.py`, `scoring.py`, `pairs.py`, `fit.py`, `sources.py`, `crossframe.py` and the solve tasks in `solve.py`, are kept with their tests, and its settings stay in `[walls]`, but since 29 November 2026 the step runs none of them. It follows in our own words, in the order the step ran it. The code is written fresh from the walls spec on numpy, scipy and OpenCV, with no code from the paper or from any repo that implements it.
 
 **The change.** For each frame, the step searches four numbers (a, b, c, d) that change its depth map z into z′ by
 
@@ -1356,9 +1363,9 @@ The method comes from D. J. Kriegman and P. N. Belhumeur, "What Shadows Reveal a
 - `SPLATPIPE_CAP_DEADLINE`, the cap deadline, when the cloud runner sets it.
 - Its settings, from `[walls]` and from the job's preset table, like `[walls.fast]`.
 
-It reads nothing else in the job folder. It solves, scores against, projects from and writes a prior for only the prior frames, the images that `work/depth/depth.json` lists, and ignores every other image in `images.bin`.
+It reads nothing else in the job folder. It cuts, flattens and writes a prior for only the prior frames, the images that `work/depth/depth.json` lists, and ignores every other image in `images.bin`. The workers read each frame's depth prior from its file in `work/depth/` themselves, read only.
 
-It decodes each prior frame with the train step's `read_training_image` and scales it down to the score size with `scaled_down`, OpenCV's `INTER_AREA`, so a frame with no file, one that can't be decoded and one that isn't the shared camera's size fail with the train step's messages. When a frame has a mask, `masks/<stem>.png`, the step reads it with the train step's mask reader and `mask_threshold` from `[walls]`, and black means ignore: a window that touches a masked pixel, in the frame or in the warped source, is skipped. A frame with no mask keeps every pixel. cv2 decodes, scales, blurs and warps only still images here, and never reads or writes video.
+It decodes only the demo images' frames, with the train step's `read_training_image` and `scaled_down`, so a demo frame with no file, one that can't be decoded and one that isn't the shared camera's size fail with the train step's messages. It reads no mask: a masked pixel has no depth prior to change. cv2 decodes and scales only still images here, and never reads or writes video.
 
 ### What it writes
 
@@ -1376,8 +1383,8 @@ out/
 
 The walls prior files and the walls index are exactly the prior format of "Step: depth", at the depth step's prior size, written with the format's own writers, `write_prior` and `write_index`, so the train step reads them with `read_prior_set(work/walls, model)` and no new code, and the format gains no field. The walls index is the depth index, `work/depth/depth.json`, copied unchanged: its camera, its prior size, its `metres_per_unit` and every entry with its pose and fit fields, in its order. Every prior frame gets exactly one walls prior file, so the index lists exactly the files there are.
 
-- A walls prior made from a walls depth keeps its depth prior's `mask` exactly, so no prior pixel is added or dropped. Its `inverse_depth` is the float32 of 1 / the walls depth at each marked pixel, and 0 at every other. Its `normal` is the unit normal facing the camera that the change, the facet's change, the fallback or the flatten gave the pixel. A marked pixel whose new inverse depth isn't finite and above 0 keeps its depth prior's `inverse_depth` and `normal`, and one whose new normal isn't finite or has a length of 0 keeps its depth prior's `normal`.
-- A depth prior copy holds its depth prior's `inverse_depth`, `normal` and `mask`, each unchanged, bit for bit. A frame gets one when it timed out, when it failed its self-check and got no fallback depth, and when it has at least `scale_min_points` scale points and its fallback depth is off them by a sparse error above `fallback_max_sparse_error`, as the per-frame choice above says.
+- A flattened frame's walls prior is its depth prior, copied, with each pixel the flatten moved given the float32 of 1 / its plane depth as its `inverse_depth` and the plane's unit normal, facing the camera, as its `normal`. Every other pixel keeps its depth prior's `inverse_depth` and `normal` bit for bit, and the `mask` is the depth prior's exactly, so no prior pixel is added or dropped.
+- A depth prior copy holds its depth prior's `inverse_depth`, `normal` and `mask`, each unchanged, bit for bit. A frame gets one when it timed out, and when the flatten moved none of its pixels.
 
 The step writes the walls prior files first, then removes the scratch folder and writes the walls record, then the demo images, and the walls index last of all, through `depth.json.tmp` and one rename, as the depth step does. So a reader that finds `work/walls/depth.json` finds every walls prior file, and a run that fails, at any point, leaves no `work/walls/depth.json`, so the train step reads `work/depth/`. The step runner empties `work/walls/` before the step runs, so no file from an earlier run is left.
 
@@ -1385,14 +1392,14 @@ The step writes the walls prior files first, then removes the scratch folder and
 
 | Field | What it holds |
 |---|---|
-| `format` | 1, the record's version. |
+| `format` | 2, the record's version since the flatten-only step. |
 | `started_utc` | The step's start, in UTC, in ISO 8601. |
 | `cap_deadline` | The cap deadline in UTC, or `null` when `SPLATPIPE_CAP_DEADLINE` isn't set. |
 | `walls_stop_time` | The step's stop time, in UTC. |
-| `solve_cutoff` | The solve cutoff, `finish_minutes` before the stop time, in UTC. |
+| `cutoff` | The cutoff, `finish_minutes` before the stop time, in UTC: no frame's facet cut starts at or after it. |
 | `stop_limit` | What set the stop time: `"max_minutes"`, or `"train_reserve_minutes"` when the cap deadline less the train step's reserve came first. |
 | `workers` | The number of worker processes. |
-| `world_planes` | The number of world planes kept. |
+| `world_planes` | Each world plane kept: its unit `normal` and its `offset` in the world, normal·X = offset, how many `frames` made it and its `pixels`. |
 | `demo_frames` | The names of the demo images' frames. |
 | `frames` | One object per prior frame, in pick number order. |
 
@@ -1401,32 +1408,20 @@ Each object in `frames` holds:
 | Field | What it holds |
 |---|---|
 | `name`, `pick_number` | The image's name in `images.bin` and its pick number. |
-| `scene_scale`, `scale_points` | The scene scale k and the number of scale points. |
-| `sources` | The number of source frames, `null` for a frame that timed out. |
-| `source_frames` | The source frames' names, in rank order, `null` for a frame that timed out. |
-| `source_seconds` | The time the sources were chosen with, `source_min_seconds` or `source_fallback_seconds`. |
-| `first_scale` | The first pass's scale. |
-| `change`, `m` | The solved change (a, b, c, d) of the start depth, and m, the start depth's median inverse depth. |
-| `band_weights` | The band weights, one per band. |
-| `halves_difference` | The median of \|z_A / z_B − 1\| between the two halves' answers. |
-| `tile_low`, `tile_high` | The tile scores against the answer ÷ and × `z_scale`. |
-| `tile_low_count`, `tile_high_count` | The tiles each tile score counted. |
-| `passed` | Whether the frame passed its self-check, `null` for a frame that timed out. |
-| `facets`, `facet_changes` | The number of facets and of applied facet changes. |
-| `applied_facets` | Each applied facet change: its `facet`, its `change`, its `m`, its `halves_difference`, `tile_low` and `tile_high`. |
-| `fallback` | A failed frame's fallback: `"projection"`, `"planes"`, or `null` when it got none or isn't a failed frame. |
-| `fallback_coverage` | A failed frame's share of prior pixels with a median of agreeing values. |
-| `fallback_change` | The fallback's fitted change (a, b, c, d). |
-| `outcome` | `"passed"`, `"fallback"` or `"depth_prior"`, the per-frame choice. |
-| `reason` | For `"depth_prior"`, why: `"timed_out"`, `"no_fallback"` or `"sparse_error"`, and `null` otherwise. |
-| `sparse_error` | The sparse error of the frame's walls depth, `null` when it has no walls depth, fewer than `scale_min_points` scale points, or no scale point where the walls depth has a depth. |
-
-A frame that timed out has `null` for every field from `sources` to `applied_facets`, but its `m`. A frame with too few sources has its `sources`, `source_frames`, `source_seconds`, `passed`, `facets`, `facet_changes` and an empty `applied_facets`, and `null` for the passes' fields, from `first_scale` to `tile_high_count`.
+| `facets` | The number of facets cut from its depth prior, `null` for a frame that timed out. |
+| `flattened_facets` | The indices of the facets the flatten moved a pixel of, largest facet first. |
+| `moved_pixels` | The pixels the flatten moved. |
+| `max_move` | The largest move, as \|ln(z_walls / z_prior)\|, `null` when nothing moved. |
+| `outcome` | `"flattened"` or `"depth_prior"`. |
+| `reason` | For `"depth_prior"`, why: `"timed_out"` or `"nothing_flattened"`, and `null` otherwise. |
 
 ### Config section
 
+The step uses `enabled`, the facet cut's `facet_normal_degrees`, `facet_jump`, `facet_jump_distance` and `facet_min_pixels`, the world planes' `plane_merge_degrees`, `plane_merge_offset`, `plane_min_frames`, `plane_min_share` and `plane_fit_points`, `tukey_constant` and `tukey_iterations`, the flatten's `flatten_degrees`, `flatten_tolerance` and `flatten_min_share`, and `finish_minutes`, `workers`, `demo_frames`, `demo_jpeg_quality`, `min_vcpus`, `min_memory_gb`, `max_minutes` and `train_reserve_minutes`. Every other key belongs to the earlier method, which the step no longer runs: it stays in `[walls]` and is checked like the others, so the earlier method's modules and tests keep their settings.
+
 | Key | Table | Value | What it is |
 |---|---|---|---|
+| `enabled` | `[walls]` | `true` | Whether the walls step runs. False skips it with one line in its report, and the train step trains on `work/depth/`. |
 | `score_long_edge` | `[walls]` | `640` | The longest edge of the score size, in pixels. A smaller camera isn't scaled up. |
 | `high_pass_sigma` | `[walls]` | `3.0` | The sigma of the blur the high pass takes away, in score-size pixels. |
 | `window_size` | `[walls]` | `31` | The side of a score window, in score-size pixels. |
@@ -1472,10 +1467,11 @@ A frame that timed out has `null` for every field from `sources` to `applied_fac
 | `facet_min_change_ratio` | `[walls]` | `2.5` | A facet's change must be more than this times its halves' difference. |
 | `facet_min_z` | `[walls]` | `3.0` | A facet's two tile scores must be at least this. |
 | `facet_fit_tolerance` | `[walls]` | `0.0` | A facet isn't refitted when its own best change on the frame's third pass moves it less than this share from the frame's change; 0 refits every facet. |
-| `plane_merge_degrees` | `[walls]` | `3.0` | Facet planes merge when their normals are within this many degrees... |
-| `plane_merge_offset` | `[walls]` | `0.015` | ... and their offsets within this share of the facet's camera distance. |
+| `plane_merge_degrees` | `[walls]` | `8.0` | Facet planes merge when their normals are within this many degrees... |
+| `plane_merge_offset` | `[walls]` | `0.04` | ... and their offsets within this share of the facet's camera distance. Looser than the earlier 3° and 1.5 %, because the same wall's facets in different frames' depth priors differ by several degrees and a few per cent. |
 | `plane_min_frames` | `[walls]` | `3` | The fewest prior frames whose facets make a world plane. |
 | `plane_min_share` | `[walls]` | `0.01` | The smallest share of the largest world plane's pixels a world plane needs. |
+| `plane_fit_points` | `[walls]` | `1000` | The most points of each facet the world planes' robust fits use, spread evenly over it. |
 | `neighbour_frames` | `[walls]` | `12` | The most neighbour frames per prior frame. |
 | `neighbour_window` | `[walls]` | `24` | Neighbour frames are within this many pick numbers. |
 | `fuse_tolerance` | `[walls]` | `0.1` | The fuse takes the projected values within this share of the pixel's depth. |
@@ -1499,41 +1495,40 @@ A frame that timed out has `null` for every field from `sources` to `applied_fac
 | `despeckle_min_valid` | `[walls]` | `9` | The fewest valid pixels the despeckle's window needs. |
 | `despeckle_tolerance` | `[walls]` | `0.03` | A pixel more than this share off its window's median takes the median. |
 | `fallback_max_sparse_error` | `[walls]` | `0.1` | A fallback depth whose sparse error is above this drops to a depth prior copy. |
-| `finish_minutes` | `[walls]` | `3` | The solve cutoff comes this many minutes before the stop time, left for the cross-frame stages and the writes. |
+| `finish_minutes` | `[walls]` | `3` | The cutoff comes this many minutes before the stop time, left for the world planes, the flatten and the writes. |
 | `workers` | `[walls]` | `0` | The worker processes. 0 means one per vCPU the process may use. Untested on real footage. |
 | `demo_frames` | `[walls]` | `3` | The demo images written. 0 writes none. Untested on real footage. |
 | `demo_jpeg_quality` | `[walls]` | `90` | The JPEG quality of the demo images. Untested on real footage. |
 | `min_vcpus` | `[walls]` | `16` | The fewest vCPUs the job's cloud machine should have for this step, a soft need. The step never checks it. |
 | `min_memory_gb` | `[walls]` | `32` | The least memory the job's cloud machine needs for this step, in GB, a hard need. The step never checks it. |
-| `max_minutes` | `[walls.fast]`, `[walls.default]` and `[walls.quality]` | `45`, `90` and `150` | The longest the step solves frames for, from its start, in minutes. Each still fits inside its preset's `cap_minutes` after the earlier steps, the upload margin and `train_reserve_minutes`; when it doesn't, the cap deadline less `train_reserve_minutes` stops the step first. |
+| `max_minutes` | `[walls.fast]`, `[walls.default]` and `[walls.quality]` | `45`, `90` and `150` | The longest the step cuts frames into facets for, from its start, in minutes. The step takes a minute or two, so this only matters on a very slow machine. Each still fits inside its preset's `cap_minutes` after the earlier steps, the upload margin and `train_reserve_minutes`; when it doesn't, the cap deadline less `train_reserve_minutes` stops the step first. |
 | `train_reserve_minutes` | `[walls.fast]`, `[walls.default]` and `[walls.quality]` | `40`, `60` and `110` | The minutes before the cap deadline the step leaves for the train step. |
 
 The real `config.toml` has a comment on the line directly above every key.
 
 - The values marked "Untested on real footage" are defaults the spec chose with no real footage to test them on, and their comments in `config.toml` say so. `mask_threshold` gives a rule instead, matching `[train]`'s. `train_reserve_minutes` was chosen with no measured training times yet. No `[walls]` number has been tuned on real footage: the first real job on the walls step is the first test of them all.
 - The step checks every setting before it reads the cap deadline or any file. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be, like "The setting window_size in [walls] is 30, but it must be an odd whole number of 3 or more. Change it to an odd whole number of 3 or more." A bool is never a number here. A missing key fails the step with the step runner's message, which names `[walls]`, the preset's table and the key.
-- The kinds: `window_size` and `despeckle_window` are odd whole numbers of 3 or more; `mask_threshold` a whole number from 0 to 255; `demo_jpeg_quality` a whole number from 1 to 100; `min_sources` a whole number of 2 or more; `workers` and `demo_frames` whole numbers of 0 or more; and every other whole number, from `score_long_edge` to `min_vcpus`, a whole number above 0. `source_min_overlap`, `plane_min_share` and `projection_min_coverage` are numbers from 0 to 1; `band_max_coherence` a number above 0 and below 1; `z_scale` a number above 1; `facet_normal_degrees`, `plane_merge_degrees`, `register_max_degrees` and `flatten_degrees` numbers of degrees above 0 and at most 90; `min_z` and `facet_min_z` any number; `flat_variance`, `source_min_seconds`, `source_fallback_seconds`, `source_min_motion`, `facet_min_change_ratio`, `agree_tolerance`, `flatten_tolerance`, `despeckle_tolerance`, `finish_minutes` and `train_reserve_minutes` numbers of 0 or more; and every other number a number above 0. `band_sigmas` is a list of 2 or more numbers, the first 0, each above the one before.
+- The kinds: `window_size` and `despeckle_window` are odd whole numbers of 3 or more; `mask_threshold` a whole number from 0 to 255; `demo_jpeg_quality` a whole number from 1 to 100; `min_sources` a whole number of 2 or more; `workers` and `demo_frames` whole numbers of 0 or more; and every other whole number, from `score_long_edge` to `min_vcpus`, a whole number above 0. `source_min_overlap`, `plane_min_share` and `projection_min_coverage` are numbers from 0 to 1; `band_max_coherence` a number above 0 and below 1; `z_scale` a number above 1; `facet_normal_degrees`, `plane_merge_degrees`, `register_max_degrees` and `flatten_degrees` numbers of degrees above 0 and at most 90; `min_z` and `facet_min_z` any number; `flat_variance`, `source_min_seconds`, `source_fallback_seconds`, `source_min_motion`, `facet_min_change_ratio`, `agree_tolerance`, `flatten_tolerance`, `despeckle_tolerance`, `finish_minutes` and `train_reserve_minutes` numbers of 0 or more; and every other number a number above 0. `band_sigmas` is a list of 2 or more numbers, the first 0, each above the one before, and `enabled` is true or false.
 - Once every kind passes, the step makes the cross-checks, each refused with a readable error that names both settings and their values: each pass's `*_min_scale` below 1 and its `*_max_scale` above 1, for the first, second and third passes and the facets; `source_fallback_seconds` at most `source_min_seconds`; `min_sources` at most `max_sources`; `register_end_tolerance` at most `register_start_tolerance`; `despeckle_min_valid` at most `despeckle_window` squared; and `finish_minutes` below the preset's `max_minutes`.
 
 `min_vcpus` and `min_memory_gb` are the step's machine needs, which `cloud.start` reads to pick the machine, as "What each step asks the machine for" says. The step checks them like the other settings, but never uses them.
 
 ### Step report fields
 
-- `settings`: the 86 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
+- `settings`: the 88 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
 - `counts.images`: the prior frames.
-- `counts.solved_images`: the prior frames whose solve ended, passed or failed.
-- `counts.passed_images`: the trusted frames, which passed their self-check.
-- `counts.fallback_images`: the failed frames whose walls prior was made from a fallback depth.
-- `counts.depth_prior_images`: the depth prior copies.
-- `counts.timed_out_images`: the frames that timed out.
-- `timings.read`: reading the inputs and the preparation pass.
-- `timings.solve`: the frames' solves, until the last one ended or the solve cutoff.
-- `timings.fuse`, `timings.planes`, `timings.fallback`, `timings.correct`, `timings.flatten` and `timings.despeckle`: each cross-frame stage.
+- `counts.timed_out_images`: the frames whose facet cut hadn't ended by the cutoff.
+- `counts.flattened_images`: the frames with a pixel the flatten moved.
+- `counts.depth_prior_images`: the depth prior copies, the timed-out frames among them.
+- `timings.read`: reading the inputs.
+- `timings.facets`: cutting the frames into facets, until the last cut ended or the cutoff.
+- `timings.planes`: building the world planes.
+- `timings.flatten`: flattening the frames' facets.
 - `timings.write`: writing the walls prior files, the walls record and the walls index.
 - `timings.demo`: making and writing the demo images.
 - `warnings`, each only when it applies:
-  - When some frames timed out: "The walls step ran out of time for <timed out> of <frames> frames: it had to stop solving frames in time to be done by <stop time> UTC, which <the walls step's own max_minutes, or the train step's train_reserve_minutes before the cap deadline> set. Those frames keep their depth prior."
-  - When fewer frames passed their self-check than there are prior frames: "<passed> of <frames> frames passed the walls step's self-check and were corrected from their own solve. Of the others, <fallback> got a walls prior from a fallback depth and <depth prior> kept their depth prior unchanged."
+  - When `enabled` is false: "The walls step is turned off: enabled is false in [walls] in config.toml, so it wrote no walls priors and the train step trains on the depth priors in work/depth/."
+  - When some frames timed out: "The walls step ran out of time for <timed out> of <frames> frames: it had to stop cutting frames into facets in time to be done by <stop time> UTC, which <the walls step's own max_minutes, or the train step's train_reserve_minutes before the cap deadline> set. Those frames keep their depth prior."
 - `error`, when it failed. The step raises `ExpectedFailure` for each failure it foresees, so `expected` is `true` and `readable` is the step's own message. Those failures are:
   - a bad or missing setting, and a failed cross-check;
   - a malformed `SPLATPIPE_CAP_DEADLINE`, with the train step's message;
@@ -1542,16 +1537,16 @@ The real `config.toml` has a comment on the line directly above every key.
   - a sparse model the train step's reader refuses, with its message, and depth priors that fail a check of `read_prior_set`: "The walls step can't use the depth priors: <the reader's message>. Run the depth step on this job again. The job goes on and trains as it would without the walls step.";
   - a frames record that isn't a JSON object, has no `picks`, or has a pick field that's missing, of the wrong kind or repeated, which names the field, like `picks[3].seconds`, and says to run the frames step on this job again;
   - a prior frame that no pick has as its `file`, which names the image, says that `frames.json` doesn't match the camera solve and gives the command to run the job again with `--fresh`;
-  - a frame with no file, one that can't be decoded and one that isn't the shared camera's size, and a mask that can't be decoded, isn't its image's size or masks every pixel, each with the train step's message, the last naming `mask_threshold` in `[walls]`;
-  - a worker process that ended without its result: "A worker process stopped while the walls step solved the frame '<name>'. The machine may have run out of memory. The job goes on and trains on the depth priors.", or "its frames" when the frame isn't known. A worker that raises an `ExpectedFailure` fails the step with that same message;
-  - no trusted frame: "None of the <frames> frames passed the walls step's self-check, so no walls priors were made: <timed out> ran out of time before their solve ended, and <failed> failed their self-check, <too few> of them because they had too few other frames to compare with. The job goes on and trains on the depth priors.";
-  - a walls prior file, the walls record, a demo image or the walls index that can't be written, like on a full disk, with the file and the reason, a demo image that can't be encoded, and `out/walls/` or the scratch folder that can't be removed.
+  - a demo frame with no file, one that can't be decoded and one that isn't the shared camera's size, each with the train step's message;
+  - a worker process that ended without its result: "A worker process stopped while the walls step worked on the frame '<name>'. The machine may have run out of memory. The job goes on and trains on the depth priors.", or "its frames" when the frame isn't known. A worker that raises an `ExpectedFailure` fails the step with that same message;
+  - nothing flattened: "None of the <frames> frames had a plain surface the walls step could flatten onto a plane that several frames agree on, so no walls priors were made (<timed out> ran out of time before their facets were cut). The job goes on and trains on the depth priors.";
+  - a walls prior file, the walls record, a demo image or the walls index that can't be written, like on a full disk, with the file and the reason, a demo image that can't be encoded, and `out/walls/` or the scratch folder that can't be made or removed.
 
 Any other error, a worker's included, is a bug, with the general bug message.
 
-When the step fails, for any reason, the job runner writes its readable error to the job log and goes on with the next step, because the step is optional. So a job whose required steps are all done ends done with warnings, with the walls step's entry `failed`, and trains on the depth priors. A tiny job fails here in practice: in the tests' five-frame job, `tests/test_cameras_step.py`, every frame can take at most 2 sources that are 2 pick numbers apart, fewer than `min_sources`, so the step fails with the no-trusted-frame message, 5 frames, 0 timed out, 5 failed, all 5 with too few sources. A real job needs enough frames, spread over enough time, for each frame to find 4 sources.
+When the step fails, for any reason, the job runner writes its readable error to the job log and goes on with the next step, because the step is optional. So a job whose required steps are all done ends done with warnings, with the walls step's entry `failed`, and trains on the depth priors. A tiny job fails here in practice: the tests' five-frame job, `tests/test_cameras_step.py`, has depth priors too small for a facet of `facet_min_pixels`, so nothing is flattened.
 
-The counts are whole numbers, so the scales, changes and scores are in `walls.json` instead. The step adds each count as soon as it knows it, and each timing when its block ends, so a failed report holds the counts and timings the step had worked out before it failed. Once all six counts are known, `images` = `passed_images` + `fallback_images` + `depth_prior_images` = `solved_images` + `timed_out_images`.
+The step adds each count as soon as it knows it, and each timing when its block ends, so a failed report holds the counts and timings the step had worked out before it failed. Once all four counts are known, `images` = `flattened_images` + `depth_prior_images`.
 
 ### Files in out/
 

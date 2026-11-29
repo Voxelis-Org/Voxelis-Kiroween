@@ -1220,24 +1220,19 @@ def test_run_job_runs_the_frames_step_then_the_cameras_step_and_the_job_is_done(
     # worker process starts.
     summary = run_job(job_id)
     # The Walls_Step fails on this tiny scene, and the Job is done with warnings (walls spec,
-    # Req 1.5, 1.6, 22.10, A21). Its 5 Prior_Frames have Pick_Numbers 0 to 4, and a frame's
-    # Source_Frames must be source_min_gap (2) Pick_Numbers apart from each other, so of its 4
-    # candidates it can choose at most 2, fewer than min_sources (4), with source_min_seconds and
-    # with source_fallback_seconds alike. So every Prior_Frame fails its Self_Check with too few
-    # Source_Frames before any pass runs (walls spec, Req 8.7), and none is a Trusted_Frame. Its
-    # 16 × 12 frames couldn't hold one 31 × 31 Score_Window either.
+    # Req 1.5, 1.6, 22.10, A21, and the change of 29 November 2026). Its 16 × 12 frames have 192
+    # pixels, fewer than facet_min_pixels (4000), so no frame has a Facet to flatten.
     assert summary["status"] == "done_with_warnings", summary["readable_error"]
     assert [(step["step"], step["outcome"]) for step in summary["steps"]] == [
         ("frames", "done"), ("cameras", "done"), ("depth", "done"), ("walls", "failed"),
         ("train", "done"), ("clean", "done")]
-    # The Req 18.8 message: 5 Prior_Frames, 0 timed out and 5 failed their Self_Check, all 5 with
-    # too few Source_Frames, and the Job goes on and trains on the depth priors.
+    # The nothing-flattened message: 5 Prior_Frames, 0 timed out, and the Job goes on and trains
+    # on the depth priors.
     walls = summary["steps"][3]
     assert (walls["required"], walls["readable_error"]) == (False, (
-        f"None of the {VIDEO_PICKS} frames passed the walls step's self-check, so no walls priors "
-        f"were made: 0 ran out of time before their solve ended, and {VIDEO_PICKS} failed their "
-        f"self-check, {VIDEO_PICKS} of them because they had too few other frames to compare "
-        "with. The job goes on and trains on the depth priors."))
+        f"None of the {VIDEO_PICKS} frames had a plain surface the walls step could flatten onto "
+        "a plane that several frames agree on, so no walls priors were made (0 ran out of time "
+        "before their facets were cut). The job goes on and trains on the depth priors."))
     # The step opened one Worker_Pool, the InlinePool, and wrote no Walls_Index, so the
     # Train_Step read the depth priors in work/depth/ (walls spec, Req 18.7).
     assert len(walls_pool) == 1

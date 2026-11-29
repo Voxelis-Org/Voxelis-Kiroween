@@ -718,9 +718,9 @@ def test_the_walls_config_section_names_every_real_key_and_its_tables() -> None:
 
 
 def test_the_walls_step_report_fields_part_names_every_count_and_timing() -> None:
-    """Walls spec, Req 21.5, 21.15, with the counts of Req 19.1 and the timings of Req 19.2, as
-    splatpipe.walls.report names them."""
-    assert len(WALLS_COUNTS) == 6 and len(WALLS_TIMINGS) == 10
+    """Walls spec, Req 21.5, 21.15, with the four counts and six timings of the flatten-only
+    step, as splatpipe.walls.report names them."""
+    assert len(WALLS_COUNTS) == 4 and len(WALLS_TIMINGS) == 6
     report = walls_part("Step report fields")
     names = [*(f"`counts.{name}`" for name in WALLS_COUNTS),
              *(f"`timings.{name}`" for name in WALLS_TIMINGS)]

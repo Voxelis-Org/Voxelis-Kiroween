@@ -1277,10 +1277,21 @@ def _walls_scene(scene: str) -> _WallsScene:
                        textured_normal, textured_covered)
 
 
+def walls_ripple(size: tuple[int, int], index: int) -> np.ndarray:
+    """The smooth bump write_walls_job puts on frame `index`'s depth prior at `size` (w, h), from
+    -1 to 1: a slow wave across and down whose phase moves with the frame, so each frame's bump
+    lands somewhere else on the surface and no two frames share it."""
+    width, height = size
+    columns, rows = np.meshgrid(np.arange(width), np.arange(height))
+    phase = 0.7 * index
+    return (np.sin(2 * np.pi * columns / 40.0 + phase)
+            * np.cos(2 * np.pi * rows / 30.0 - phase))
+
+
 def write_walls_job(job_folder: Path, scene: str = "textured", *,
                     scale: float = WALLS_PRIOR_SCALE, prior_size: tuple[int, int] | None = None,
                     masked: Collection[int] = (),
-                    jpeg_quality: int = WALLS_JPEG_QUALITY) -> WallsJob:
+                    jpeg_quality: int = WALLS_JPEG_QUALITY, ripple: float = 0.0) -> WallsJob:
     """Write `scene`, one of WALLS_SCENES, into `job_folder` as the Walls_Step's inputs, and give
     back what was written.
 
@@ -1291,7 +1302,9 @@ def write_walls_job(job_folder: Path, scene: str = "textured", *,
       write_index, whose camera is cameras.bin's and whose poses are images.bin's as read_model
       reads them back. Each Depth_Prior's depth is `scale` × the true depth, at `prior_size`
       (w, h), the camera's own size when not given: the Depth_Step's Prior_Size with [depth]'s
-      long_edge of 512, which keeps both scenes' 128 x 96.
+      long_edge of 512, which keeps both scenes' 128 x 96. With a `ripple` above 0, each depth
+      is also × (1 + ripple × walls_ripple(size, i)), a smooth bump that keeps every facet one
+      piece but makes it no longer flat.
     - work/frames/frames.json: a Pick per image, frame i at number i and seconds i × the scene's
       seconds between frames.
 
@@ -1325,7 +1338,8 @@ def write_walls_job(job_folder: Path, scene: str = "textured", *,
         index = names.index(image.name)
         covered = chosen.covered(index, size)
         with np.errstate(invalid="ignore"):   # NaN off the Covered mask
-            inverse = np.where(covered, 1.0 / (scale * chosen.depth(index, size)), 0.0)
+            bump = 1.0 + ripple * walls_ripple(size, index)
+            inverse = np.where(covered, 1.0 / (scale * bump * chosen.depth(index, size)), 0.0)
         prior = Prior(inverse_depth=inverse.astype(np.float32),
                       normal=chosen.normal(index, size).astype(np.float32), mask=covered)
         write_prior(depth_folder / f"{image.name.removesuffix('.jpg')}.npz", prior)

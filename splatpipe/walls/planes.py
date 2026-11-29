@@ -26,10 +26,13 @@ The robust plane fit (Req 13.2, the design's decisions table).
   and one 40 units off doesn't.
 
 The World_Planes (Req 13.1, 13.3, 13.4, D15, A10, C11).
-- world_planes: every Facet of every Trusted_Frame, its pixels with a Fused_Depth finite and above
+- world_planes: every Facet of every frame it's given, its pixels with a depth finite and above
   0 back-projected at that depth with the Prior_Size Normalised_Coordinates and taken to the world
-  with the frame's pose, elementwise (C14). Each Facet's Facet_Plane is robust_plane through its
-  points, and its camera distance is |n·C − δ|, C its frame's Camera_Centre. The Facets are then
+  with the frame's pose, elementwise (C14). The walls step gives it every cut frame's depth
+  prior's depth. The fits use at most `plane_fit_points` of each Facet's points, every k-th in
+  row-major order, so a plane of many large Facets refits quickly each time one joins, and a
+  World_Plane's pixels still count all of its Facets' points. Each Facet's Facet_Plane is
+  robust_plane through its points, and its camera distance is |n·C − δ|, C its frame's Camera_Centre. The Facets are then
   merged largest first, by their number of points, ties to the lower frame name and then the
   lower Facet index, so the order the frames are given in changes nothing. A Facet joins the
   first World_Plane, in the order they were started, whose normal n_w has |n_f·n_w| at least
@@ -131,6 +134,7 @@ class PlaneFitSettings(Protocol):
 class WorldPlaneSettings(PlaneFitSettings, Protocol):
     """The [walls] settings world_planes reads."""
 
+    plane_fit_points: int
     plane_merge_degrees: float
     plane_merge_offset: float
     plane_min_frames: int
@@ -294,20 +298,20 @@ class _Building:
     """A World_Plane while the Facets merge: its plane, its Facets' points in the order they
     joined, and the frames they come from."""
 
-    def __init__(self, normal: np.ndarray, offset: float, points: np.ndarray, frame: str) -> None:
+    def __init__(self, normal: np.ndarray, offset: float, points: np.ndarray, frame: str,
+                 pixels: int) -> None:
         self.normal = normal
         self.offset = offset
         self.points = [points]
         self.frames = {frame}
+        self.count = int(pixels)  # every point of its Facets, not only the fitted ones
 
-    @property
-    def count(self) -> int:
-        return int(sum(part.shape[0] for part in self.points))
-
-    def join(self, points: np.ndarray, frame: str, settings: PlaneFitSettings) -> None:
+    def join(self, points: np.ndarray, frame: str, settings: PlaneFitSettings,
+             pixels: int) -> None:
         """Add a Facet's points and refit through all of them, keeping the normal's sign."""
         self.points.append(points)
         self.frames.add(frame)
+        self.count += int(pixels)
         normal, offset = robust_plane(np.concatenate(self.points, axis=0),
                                       settings.tukey_constant, settings.tukey_iterations)
         if _dot(normal, self.normal) < 0:
@@ -336,26 +340,30 @@ def world_planes(facets: Mapping[str, Sequence[Facet]], fused_depths: Mapping[st
             _, _, points = _facet_points(facet, depth, x, y)
             if points.shape[0] < _PLANE_POINTS:
                 continue
-            world = np.stack(to_world(pose, points[:, 0], points[:, 1], points[:, 2]), axis=-1)
+            # The fits use at most plane_fit_points of the Facet's points, every k-th in its
+            # row-major order, so a plane of many large Facets refits quickly as each joins.
+            step = -(-points.shape[0] // settings.plane_fit_points)
+            sample = points[::step]
+            world = np.stack(to_world(pose, sample[:, 0], sample[:, 1], sample[:, 2]), axis=-1)
             normal, offset = robust_plane(world, settings.tukey_constant,
                                           settings.tukey_iterations)
             distance = abs(_dot(normal, centre) - offset)
-            pieces.append((-world.shape[0], name, index, world, normal, offset, distance))
+            pieces.append((-points.shape[0], name, index, world, normal, offset, distance))
     pieces.sort(key=lambda piece: piece[:3])
 
     cos_limit = math.cos(math.radians(settings.plane_merge_degrees))
     building: list[_Building] = []
-    for _, name, _, world, normal, offset, distance in pieces:
+    for size, name, _, world, normal, offset, distance in pieces:
         for plane in building:
             dot = _dot(normal, plane.normal)
             if abs(dot) < cos_limit:
                 continue
             facing = -1.0 if dot < 0 else 1.0
             if abs(facing * offset - plane.offset) <= settings.plane_merge_offset * distance:
-                plane.join(world, name, settings)
+                plane.join(world, name, settings, -size)
                 break
         else:
-            building.append(_Building(normal, offset, world, name))
+            building.append(_Building(normal, offset, world, name, -size))
 
     enough = [plane for plane in building if len(plane.frames) >= settings.plane_min_frames]
     if not enough:

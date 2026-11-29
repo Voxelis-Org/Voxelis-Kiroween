@@ -743,6 +743,8 @@ min_gpu_memory_gb = 16
 [depth.quality]
 
 [walls]
+# Whether the walls step runs: false skips it with a line in its report, and training uses work/depth/.
+enabled = true
 # Long edge of the size the step scores at, in pixels. A smaller camera isn't scaled up.
 score_long_edge = 640
 # Sigma of the blur the high-pass takes away, in score-size pixels.
@@ -850,13 +852,15 @@ facet_min_z = 3.0
 # A facet isn't refitted when its own best change on the frame's third pass moves it less than this share from the frame's change; 0 refits every facet.
 facet_fit_tolerance = 0.0
 # Facet planes merge when their normals are within this many degrees, at most 90...
-plane_merge_degrees = 3.0
+plane_merge_degrees = 8.0
 # ... and their offsets within this share of the camera distance.
-plane_merge_offset = 0.015
+plane_merge_offset = 0.04
 # Fewest prior frames whose facets make a world plane.
 plane_min_frames = 3
 # Smallest share of the largest world plane's pixels a world plane needs, from 0 to 1.
 plane_min_share = 0.01
+# Most points of each facet the world planes' robust fits use, spread evenly over it.
+plane_fit_points = 1000
 # Most neighbour frames per prior frame.
 neighbour_frames = 12
 # Neighbour frames are within this many pick numbers.

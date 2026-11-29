@@ -59,10 +59,12 @@ ABOVE_0_BELOW_1 = "a number above 0 and below 1"
 ABOVE_1 = "a number above 1"
 ANGLE = "a number of degrees above 0 and at most 90"
 SIGMAS = "a list of 2 or more numbers, the first 0, each above the one before"
+TRUE_OR_FALSE = "true or false"
 
-# The 86 Shared_Settings of the settings table, in its order, each with its value, written with
+# The 88 Shared_Settings of the settings table, in its order, each with its value, written with
 # the TOML type the table writes it with, and its kind.
 SHARED: dict[str, tuple[object, str]] = {
+    "enabled": (True, TRUE_OR_FALSE),
     "score_long_edge": (640, WHOLE_ABOVE_0),
     "high_pass_sigma": (3.0, ABOVE_0),
     "window_size": (31, ODD_3_OR_MORE),
@@ -116,10 +118,11 @@ SHARED: dict[str, tuple[object, str]] = {
     "facet_min_change_ratio": (2.5, ZERO_OR_MORE),
     "facet_min_z": (3.0, NUMBER),
     "facet_fit_tolerance": (0.0, ZERO_OR_MORE),
-    "plane_merge_degrees": (3.0, ANGLE),
-    "plane_merge_offset": (0.015, ABOVE_0),
+    "plane_merge_degrees": (8.0, ANGLE),
+    "plane_merge_offset": (0.04, ABOVE_0),
     "plane_min_frames": (3, WHOLE_ABOVE_0),
     "plane_min_share": (0.01, ZERO_TO_ONE),
+    "plane_fit_points": (1000, WHOLE_ABOVE_0),
     "neighbour_frames": (12, WHOLE_ABOVE_0),
     "neighbour_window": (24, WHOLE_ABOVE_0),
     "fuse_tolerance": (0.1, ABOVE_0),
@@ -160,7 +163,7 @@ REAL_PRESETS: dict[str, dict[str, object]] = {
 }
 PER_PRESET_KINDS = {"max_minutes": ABOVE_0, "train_reserve_minutes": ZERO_OR_MORE}
 
-# Every key, the 86 Shared_Settings and the 2 Preset_Settings, with its kind.
+# Every key, the 88 Shared_Settings and the 2 Preset_Settings, with its kind.
 KINDS = {**{key: kind for key, (_, kind) in SHARED.items()}, **PER_PRESET_KINDS}
 
 # The type each kind's value is kept as: a whole number as an int, a number as a float, and the
@@ -170,6 +173,7 @@ KEPT_AS = {kind: int for kind in (WHOLE_ABOVE_0, WHOLE_0_OR_MORE, WHOLE_2_OR_MOR
 KEPT_AS |= {kind: float for kind in (NUMBER, ABOVE_0, ZERO_OR_MORE, ZERO_TO_ONE,
                                      ABOVE_0_BELOW_1, ABOVE_1, ANGLE)}
 KEPT_AS[SIGMAS] = tuple
+KEPT_AS[TRUE_OR_FALSE] = bool
 
 # Wrong values for each kind, each with how the refusal shows it, as TOML writes it: a bool,
 # which is never a number here, the values just past each end of the kind's range, and a value
@@ -200,6 +204,7 @@ WRONG_VALUES: dict[str, list[tuple[object, str]]] = {
         ([0, "1"], '[0, "1"]'),
         (0, "0"),  # not a list
     ],
+    TRUE_OR_FALSE: [(1, "1"), (0, "0"), ("true", '"true"'), (1.0, "1.0")],
 }
 
 # The values at the edges of each kind's range, which pass, while the values just past them are
@@ -221,6 +226,7 @@ EDGE_VALUES: dict[str, list[object]] = {
     ABOVE_1: [1.000001],
     ANGLE: [1e-06, 90],
     SIGMAS: [[0, 1], [0, 0.5, 100]],
+    TRUE_OR_FALSE: [True, False],
 }
 # The keys whose kind's edge can't pass a cross-check, with their lowest value that passes. Each
 # *_max_scale must be above 1, and max_sources at least min_sources, which is at least 2.
@@ -276,11 +282,11 @@ def test_the_real_walls_section_sits_between_depth_and_train() -> None:
     assert names.index("train") == names.index("walls") + 1
 
 
-def test_the_real_walls_section_has_exactly_the_86_settings_and_the_preset_tables() -> None:
+def test_the_real_walls_section_has_exactly_the_88_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["walls"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
-    assert len(REAL_SHARED) == 86
+    assert len(REAL_SHARED) == 88
     assert typed(shared) == typed(REAL_SHARED)  # Req 3.2
     assert list(shared) == list(REAL_SHARED)  # in the settings table's order
     assert {preset: typed(table) for preset, table in tables.items()} == {
@@ -300,9 +306,9 @@ def test_each_presets_max_minutes_fits_inside_its_cap_minutes(preset: str) -> No
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_walls_section_loads_exactly_the_88_keys_for_each_preset(preset: str) -> None:
+def test_the_real_walls_section_loads_exactly_the_90_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("walls", preset)
-    assert len(settings) == 88
+    assert len(settings) == 90
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     walls = read(settings)  # the real values pass the step's checks
     assert type(walls) is WallsSettings

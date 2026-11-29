@@ -138,6 +138,26 @@ def depth_prior_copy(depth_prior: Prior) -> Prior:
                  mask=np.array(depth_prior.mask, copy=True))
 
 
+def flattened_prior(depth_prior: Prior, flat_depth: np.ndarray, flat_normal: np.ndarray) -> Prior:
+    """The walls prior of a frame the flatten moved: its Depth_Prior_Copy, with each pixel of the
+    mask whose (h, w) `flat_depth` isn't its depth prior's depth given float32(1 / that depth)
+    and its normal from the (h, w, 3) `flat_normal`. Every other pixel is the depth prior's, bit
+    for bit. The flatten only moves a pixel onto a plane depth finite and above 0 and gives it
+    that plane's unit normal, so the prior passes check_prior as the depth prior did."""
+    prior = depth_prior_copy(depth_prior)
+    _check_shapes(depth_prior, flat_depth, flat_normal, depth_prior.mask)
+    mask = np.asarray(depth_prior.mask, dtype=bool)
+    flat = np.asarray(flat_depth, dtype=np.float64)
+    with np.errstate(divide="ignore"):
+        own = np.where(mask, 1.0 / np.where(mask, np.asarray(depth_prior.inverse_depth,
+                                                             dtype=np.float64), 1.0), np.nan)
+    with np.errstate(invalid="ignore"):
+        moved = mask & (flat != own) & np.isfinite(flat) & (flat > 0)
+    prior.inverse_depth[moved] = (1.0 / flat[moved]).astype(np.float32)
+    prior.normal[moved] = np.asarray(flat_normal)[moved].astype(np.float32)
+    return prior
+
+
 def demo_panel(images: Path, name: str, camera: Camera, depth_prior: Prior, walls: Prior,
                x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """One Walls_Demo's panel, (h, 3w, 3) uint8 BGR at the Prior_Size w × h (Req 18.3, A17).
