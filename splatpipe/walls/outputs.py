@@ -102,12 +102,16 @@ def demo_path(out_folder: Path, name: str) -> Path:
 
 def walls_prior(depth_prior: Prior, walls_depth: np.ndarray, walls_normal: np.ndarray,
                 covered: np.ndarray) -> Prior:
-    """The Walls_Prior of a Prior_Frame from its Walls_Depth (Req 17.7, 17.8, D3, D4, A13).
+    """The Walls_Prior of a Prior_Frame from its Walls_Depth (Req 17.7, 17.8, D3, D4, A13, the
+    change of 1 December 2026).
 
     `walls_depth` is (h, w) and `walls_normal` (h, w, 3), at the Prior_Size, any float dtype, NaN
     where there's none. `covered` is the frame's Covered_Pixels, which are its Depth_Prior's
-    `mask` by definition; a different one is a bug and raises ValueError. The mask is kept
-    exactly, so no prior pixel is added or dropped.
+    `mask` by definition; a different one is a bug and raises ValueError. A Covered_Pixel with no
+    walls depth keeps its Depth_Prior's value and normal, so no prior pixel is dropped. A pixel
+    off the mask that the correction gave a depth, from the trusted frames' agreeing depths, is
+    added: the mask grows by it, and it takes the walls normal when that's finite and not 0, and
+    0s otherwise, which the Prior_Format allows and which give the normal terms no pull there.
     """
     mask = np.asarray(depth_prior.mask, dtype=bool)
     _check_shapes(depth_prior, walls_depth, walls_normal, covered)
@@ -115,8 +119,10 @@ def walls_prior(depth_prior: Prior, walls_depth: np.ndarray, walls_normal: np.nd
         raise ValueError("walls_prior: covered isn't the Depth_Prior's mask")
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         inverse = (1.0 / np.asarray(walls_depth, dtype=np.float64)).astype(np.float32)
-    good_depth = mask & np.isfinite(inverse) & (inverse > 0)
+    good_depth = np.isfinite(inverse) & (inverse > 0)
     keep_prior = mask & ~good_depth  # the Depth_Prior's value and normal (D3)
+    marked = mask
+    mask = mask | good_depth  # the pixels the correction filled join the mask
     prior_inverse = np.asarray(depth_prior.inverse_depth, dtype=np.float32)
     prior_normal = np.asarray(depth_prior.normal, dtype=np.float32)
     inverse_depth = np.where(good_depth, inverse, np.float32(0))
@@ -125,7 +131,8 @@ def walls_prior(depth_prior: Prior, walls_depth: np.ndarray, walls_normal: np.nd
         normal = np.asarray(walls_normal, dtype=np.float64).astype(np.float32)  # as written
         length = np.hypot(np.hypot(normal[..., 0], normal[..., 1]), normal[..., 2])
     good_normal = good_depth & np.isfinite(normal).all(axis=-1) & np.isfinite(length) & (length > 0)
-    new_normal = np.where(good_normal[..., np.newaxis], normal, prior_normal)
+    fallback_normal = np.where(marked[..., np.newaxis], prior_normal, np.float32(0))
+    new_normal = np.where(good_normal[..., np.newaxis], normal, fallback_normal)
     new_normal = np.where(mask[..., np.newaxis], new_normal, np.float32(0)).astype(np.float32)
     return Prior(inverse_depth=inverse_depth, normal=new_normal, mask=mask.copy())
 

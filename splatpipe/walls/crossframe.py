@@ -25,21 +25,19 @@ The Neighbour_Frames and the Projected_Values (Req 14.1, 14.2, D14, A11).
 The stages. Each takes the depths from before the stage and gives a new array, so no pixel's
 change within a stage moves another's (Req 16.5), and the caller gives every frame of a stage the
 depths the stage before left, so the order the frames go through it changes nothing (Req 14.4,
-A11). They change depths only, never normals (Req 16.6, A13). A pixel works on only when its own
-depth is finite and above 0, and the Projected_Values are NaN off the Covered_Pixels, so the fuse
-and the correction change Covered_Pixels only.
-The three stages change only pixels inside the frame's own Facets, its planar pieces. Off them a
-pixel keeps the depth of the frame's own change, its Solved_Depth or its Fallback_Depth: the
-other frames' values there, on cloth, at depth edges and behind occluders, disagree pixel by pixel,
-and taking them gave a salt-and-pepper speckle. On a Facet the fuse and the correction never move
-a pixel more than max_move from the depth of the frame's own change.
+A11). They change depths only, never normals (Req 16.6, A13). Since the change of 1 December
+2026 the fuse and the correction work on every pixel, with no facet limit and no max_move: the
+trusted frames' agreeing depths win wherever they exist, so a frame whose own change moved it
+off its neighbours is pulled back onto them. The fuse works on pixels with an own depth; the
+correction also fills a pixel with no depth where the trusted frames agree on one.
 - fuse_frame (Req 14.3, the change of 1 December 2026): at every pixel, its own Solved_Depth z
   and the Projected_Values v from its Neighbour_Frames' Solved_Depths with |v / z − 1| ≤
   fuse_tolerance. When those are at least fuse_min_values values, the own one included, the pixel
   takes exp of the median of their ln, and otherwise keeps z. No facet limit and no max_move.
-- correct_frame (Req 16.1): with M the agreeing_median of the Projected_Values from the
-  Neighbour_Frames' Fused_Depths, a Facet pixel whose depth z has |ln(z / M)| above
-  correction_tolerance takes M when M is within max_move of its own depth.
+- correct_frame (Req 16.1, the change of 1 December 2026): with M the agreeing_median of the
+  Projected_Values from the Neighbour_Frames' Fused_Depths, at every pixel of the frame, a pixel
+  whose depth z has |ln(z / M)| above correction_tolerance takes M, and a pixel with no depth
+  takes M where there is one.
 - despeckle_frame (Req 16.4): for each Covered_Pixel on a Facet, the despeckle_window ×
   despeckle_window window centred on it, cut at the image's border, has as valid pixels its
   Covered_Pixels with a finite depth above 0, the pixel itself included. When there are at least
@@ -103,7 +101,6 @@ class CorrectSettings(Protocol):
     agree_tolerance: float
     agree_min_frames: int
     correction_tolerance: float
-    max_move: float
 
 
 class ChoiceSettings(Protocol):
@@ -193,14 +190,6 @@ def agreeing_median(values: np.ndarray, tolerance: float, min_frames: int) -> np
     return np.where(count >= min_frames, median, np.nan)
 
 
-def within_move(value: np.ndarray, own: np.ndarray, max_move: float) -> np.ndarray:
-    """Where `value` is at most `max_move` (max_move) of the pixel's own depth `own` from it,
-    |value / own − 1| ≤ max_move, both finite and above 0."""
-    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-        return (_has_depth(own) & _has_depth(value)
-                & (np.abs(np.asarray(value) / np.asarray(own) - 1.0) <= max_move))
-
-
 def fuse_frame(own_depth: np.ndarray, projected: np.ndarray, settings: FuseSettings) -> np.ndarray:
     """A Trusted_Frame's Fused_Depth, (h, w) float64 (Req 14.3, the change of 1 December 2026).
 
@@ -223,24 +212,24 @@ def fuse_frame(own_depth: np.ndarray, projected: np.ndarray, settings: FuseSetti
         return np.where(takes, np.exp(median), own)
 
 
-def correct_frame(depth: np.ndarray, projected: np.ndarray, settings: CorrectSettings,
-                  own_depth: np.ndarray, in_facets: np.ndarray) -> np.ndarray:
-    """A Prior_Frame's Walls_Depth after the correction, (h, w) float64 (Req 16.1).
+def correct_frame(depth: np.ndarray, projected: np.ndarray,
+                  settings: CorrectSettings) -> np.ndarray:
+    """A Prior_Frame's Walls_Depth after the correction, (h, w) float64 (Req 16.1, the change of
+    1 December 2026).
 
-    `depth` is its Walls_Depth before the correction, `projected` the (h, w, k) Projected_Values
-    from its Neighbour_Frames' Fused_Depths, `own_depth` the depth of the frame's own change, its
-    Solved_Depth or its Fallback_Depth, and `in_facets` its pixels in one of its Facets. A Facet
-    pixel with a depth z, finite and above 0, and an agreeing_median M of at least
-    agree_min_frames Agreeing_Values takes M when |ln(z / M)| is above correction_tolerance and
-    M is at most max_move from the pixel's own depth, so the fuse and the correction together
-    never move it further than that. Every other pixel keeps its depth.
+    `depth` is its Walls_Depth before the correction and `projected` the (h, w, k)
+    Projected_Values from its Neighbour_Frames' Fused_Depths, at every pixel of the frame. M is
+    the agreeing_median of at least agree_min_frames Agreeing_Values. A pixel with a depth z,
+    finite and above 0, takes M when |ln(z / M)| is above correction_tolerance; a pixel with no
+    depth takes M when there is one. Every other pixel keeps its depth. There is no facet limit
+    and no max_move: the trusted frames' agreeing depth wins wherever it exists.
     """
     depth = np.asarray(depth, dtype=np.float64)
     target = agreeing_median(projected, settings.agree_tolerance, settings.agree_min_frames)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         off = np.abs(np.log(depth / target)) > settings.correction_tolerance
-    takes = (np.asarray(in_facets, dtype=bool) & _has_depth(depth) & off
-             & within_move(target, np.asarray(own_depth, dtype=np.float64), settings.max_move))
+    has = _has_depth(depth)
+    takes = _has_depth(target) & ((has & off) | ~has)
     return np.where(takes, target, depth)
 
 

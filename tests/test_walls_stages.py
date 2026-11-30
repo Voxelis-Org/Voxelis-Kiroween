@@ -91,38 +91,31 @@ def _correct(scratch: Path, trusted: bool, settings: WallsSettings = SETTINGS) -
     return _load(scratch, CORRECTED_DEPTH)
 
 
-def test_the_correct_stage_corrects_only_the_facet_within_max_move(tmp_path: Path) -> None:
-    """Neighbours' fused depths 5% farther, more than correction_tolerance off: the Facet's pixels
-    take them, and the pixels off it keep their fused depth."""
+def test_the_correct_stage_corrects_every_pixel_however_far(tmp_path: Path) -> None:
+    """Neighbours' fused depths 15% farther, more than correction_tolerance off: every pixel, on
+    the Facet and off it, takes them. There is no max_move."""
+    scratch = _scratch(tmp_path, 1.15)
+    _save(scratch, FRAME, FUSED_DEPTH, DEPTH)
+    np.testing.assert_allclose(_correct(scratch, trusted=True), 2.3, rtol=1e-12)
+
+
+def test_the_correct_stage_corrects_a_failed_frames_fallback_depth(tmp_path: Path) -> None:
+    """A Failed_Frame's correction starts from its Fallback_Depth."""
+    scratch = _scratch(tmp_path, 1.15)
+    _save(scratch, FRAME, FALLBACK_DEPTH, DEPTH * 1.08)
+    np.testing.assert_allclose(_correct(scratch, trusted=False), 2.3, rtol=1e-12)
+
+
+def test_the_correct_stage_fills_pixels_off_the_frames_own_mask(tmp_path: Path) -> None:
+    """The neighbours' depths are carried to every pixel of the frame, so a pixel off its
+    Covered_Pixels, with no depth of its own, takes theirs."""
     scratch = _scratch(tmp_path, 1.05)
-    _save(scratch, FRAME, FUSED_DEPTH, DEPTH)
-    corrected = _correct(scratch, trusted=True)
-    np.testing.assert_allclose(corrected[:, :FACET_COLUMNS], 2.1, rtol=1e-12)
-    assert np.array_equal(corrected[:, FACET_COLUMNS:], DEPTH[:, FACET_COLUMNS:])
-
-
-def test_the_correct_stage_never_moves_a_pixel_past_max_move_of_its_own_depth(
-        tmp_path: Path) -> None:
-    """Neighbours 15% farther: no pixel moves, though they agree and the fused depth is off."""
-    scratch = _scratch(tmp_path, 1.15)
-    _save(scratch, FRAME, FUSED_DEPTH, DEPTH)
-    assert np.array_equal(_correct(scratch, trusted=True), DEPTH)
-    # With a max_move of 20%, the Facet's pixels take them.
-    wider = dataclasses.replace(SETTINGS, max_move=0.2)
-    np.testing.assert_allclose(_correct(scratch, True, wider)[:, :FACET_COLUMNS], 2.3, rtol=1e-12)
-
-
-def test_the_correct_stage_measures_a_failed_frames_moves_from_its_fallback_depth(
-        tmp_path: Path) -> None:
-    """A Failed_Frame's own depth is its Fallback_Depth: with it 8% nearer than the neighbours'
-    agreeing 1.15 × DEPTH, their median is 15% from the Solved_Depth but within max_move of the
-    Fallback_Depth, so the Facet's pixels take it."""
-    scratch = _scratch(tmp_path, 1.15)
-    fallback = DEPTH * 1.08
-    _save(scratch, FRAME, FALLBACK_DEPTH, fallback)
-    corrected = _correct(scratch, trusted=False)
-    np.testing.assert_allclose(corrected[:, :FACET_COLUMNS], 2.3, rtol=1e-12)
-    assert np.array_equal(corrected[:, FACET_COLUMNS:], fallback[:, FACET_COLUMNS:])
+    covered = np.ones((HEIGHT, WIDTH), dtype=bool)
+    covered[:, -3:] = False
+    _save(scratch, FRAME, COVERED, covered)
+    fused = np.where(covered, DEPTH, np.nan)
+    _save(scratch, FRAME, FUSED_DEPTH, fused)
+    np.testing.assert_allclose(_correct(scratch, trusted=True), 2.1, rtol=1e-12)
 
 
 def test_the_despeckle_stage_despeckles_only_the_facet(tmp_path: Path) -> None:

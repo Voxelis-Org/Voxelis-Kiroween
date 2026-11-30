@@ -593,18 +593,18 @@ class CorrectTask:
 
 
 def correct_stage(task: CorrectTask) -> str:
-    """Correct the frame's depth on its Facets to its Neighbour_Frames' Fused_Depths where they
-    agree and it is off, within max_move of the depth of its own change, its Solved_Depth or its
-    Fallback_Depth, writing corrected_depth.npy, and give its name (Req 16.1)."""
+    """Correct the frame's depth, its Fused_Depth or its Fallback_Depth, to its Neighbour_Frames'
+    agreeing Fused_Depths at every pixel where it is off or has no depth, writing
+    corrected_depth.npy, and give its name (Req 16.1, the change of 1 December). The neighbours'
+    depths are carried to every pixel of the frame, so a pixel its own depth prior has no depth at
+    gets one where the trusted frames agree."""
     folder = frame_folder(task.scratch, task.name)
     depth_file, _ = _walls_start(task.trusted)
-    own_file = CURRENT_DEPTH if task.trusted else FALLBACK_DEPTH
-    covered = _load(folder, COVERED)
-    projected = _projected(task.scratch, task.world_to_camera, covered, task.neighbours,
+    everywhere = np.ones(np.shape(_load(folder, COVERED)), dtype=bool)
+    projected = _projected(task.scratch, task.world_to_camera, everywhere, task.neighbours,
                            task.neighbour_poses, task.camera, FUSED_DEPTH)
-    _save(folder, CORRECTED_DEPTH,
-          correct_frame(_load(folder, depth_file), projected, task.settings,
-                        _load(folder, own_file), facet_pixels(folder)))
+    _save(folder, CORRECTED_DEPTH, correct_frame(_load(folder, depth_file), projected,
+                                                 task.settings))
     return task.name
 
 

@@ -318,35 +318,36 @@ def test_correct_moves_only_the_pixels_more_than_the_tolerance_off_in_log_depth(
                            [2.04, 2.05],   # M = 2.045, |ln(2 / 2.045)| ≈ 0.022: stays
                            [2.5, NAN],     # one value, under agree_min_frames: stays
                            [2.5, 3.0],     # 3.0 doesn't agree with 2.5, so one value: stays
-                           [2.2, 2.21],    # no own depth: stays NaN
+                           [2.2, 2.21],    # no own depth: takes M
                            [1.8, 1.81]]])  # M = 1.805, |ln(2 / 1.805)| ≈ 0.103: moves down
     before = own.copy()
-    got = correct_frame(own, projected, SETTINGS, own, everywhere(own.shape))
+    got = correct_frame(own, projected, SETTINGS)
     assert abs(math.log(2.0 / statistics.median([2.15, 2.16]))) > SETTINGS.correction_tolerance
     assert abs(math.log(2.0 / statistics.median([2.04, 2.05]))) < SETTINGS.correction_tolerance
-    expected = [statistics.median([2.15, 2.16]), 2.0, 2.0, 2.0, NAN,
+    expected = [statistics.median([2.15, 2.16]), 2.0, 2.0, 2.0, statistics.median([2.2, 2.21]),
                 statistics.median([1.8, 1.81])]
     assert same_bits(got[0], np.array(expected))
     assert same_bits(own, before)
 
 
-def test_correct_changes_only_facet_pixels_within_max_move_of_their_own_depth() -> None:
-    """Off the Facets a pixel keeps its depth; on them it takes M only when M is within max_move
-    of the depth of the frame's own change, which may differ from its fused depth, so the fuse
-    and the correction together never move it further than max_move."""
-    depth = np.array([[2.0, 2.0, 2.1, 2.1, 2.0]])     # the fused depth
-    own = np.array([[2.0, 2.0, 2.0, 2.0, 2.0]])       # the frame's own change's depth
-    projected = np.array([[[2.15, 2.16],   # on a Facet, within max_move: moves
-                           [2.15, 2.16],   # off the Facets: stays
-                           [2.25, 2.26],   # 12.5% from its own depth, 7% from its fused: stays
-                           [1.92, 1.93],   # 3.75% below its own depth, 8.6% below its fused: moves
-                           [2.3, 2.31]]])  # 15% off: stays
-    on_facet = np.array([[True, False, True, True, True]])
-    got = correct_frame(depth, projected, SETTINGS, own, on_facet)
-    expected = [statistics.median([2.15, 2.16]), 2.0, 2.1, statistics.median([1.92, 1.93]), 2.0]
+def test_correct_has_no_max_move_and_no_facet_limit() -> None:
+    """Every pixel with an agreeing M more than correction_tolerance off takes it, however far:
+    15% and 40% off both move."""
+    depth = np.array([[2.0, 2.0, 2.0]])
+    projected = np.array([[[2.3, 2.31], [2.8, 2.81], [NAN, NAN]]])
+    got = correct_frame(depth, projected, SETTINGS)
+    expected = [statistics.median([2.3, 2.31]), statistics.median([2.8, 2.81]), 2.0]
     assert same_bits(got[0], np.array(expected))
-    with np.errstate(divide="ignore"):
-        assert np.all(np.abs(got / own - 1.0) <= SETTINGS.max_move)
+
+
+def test_correct_fills_a_pixel_with_no_depth_only_where_the_trusted_frames_agree() -> None:
+    depth = np.array([[NAN, NAN, 0.0]])
+    projected = np.array([[[2.3, 2.31],    # two agreeing: filled
+                           [2.3, NAN],     # one value, under agree_min_frames: stays NaN
+                           [1.5, 1.51]]])  # a depth of 0 is no depth: filled
+    got = correct_frame(depth, projected, SETTINGS)
+    assert got[0, 0] == statistics.median([2.3, 2.31]) and math.isnan(got[0, 1])
+    assert got[0, 2] == statistics.median([1.5, 1.51])
 
 
 # ---------------------------------------------------------------------------------------------
@@ -504,8 +505,7 @@ def _stages(frames: dict[str, dict], order: list[str]) -> list[dict[str, np.ndar
     fused = {name: fuse_frame(solved[name], _projected(frames, name, solved), SETTINGS)
              for name in order}
     walls = {name: _ripple(frames[name]["pick"] + 1, fused[name], 0.1) for name in order}
-    corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS,
-                                     solved[name], everywhere(walls[name].shape))
+    corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS)
                  for name in order}
     despeckled = {name: _despeckle(corrected[name], frames[name]["covered"]) for name in order}
     return [fused, corrected, despeckled]

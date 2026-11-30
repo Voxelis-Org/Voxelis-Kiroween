@@ -53,8 +53,8 @@ The Fallback_Depths of a Failed_Frame (Req 15.1–15.4, D1, D14, A12).
   fit.tukey_change of the Start_Depth to the medians in inverse depth, with `tukey_constant` and
   `tukey_iterations` and no fit_bound (A12). Every Covered_Pixel takes the fitted change's depth,
   the frame's own change, and its Changed_Normal of its Start_Depth's normal (the Depth_Prior's).
-  The medians pixel by pixel are left to the correction, which takes them only on the frame's
-  Facets and only within max_move, as it does for a Trusted_Frame. None below the share.
+  The medians pixel by pixel are left to the correction, which takes them at every pixel, as
+  it does for a Trusted_Frame. None below the share.
 - plane_registration (Req 15.3, 15.4): `register_passes` passes, pass i of P with the tolerance
   start × (end / start)^(i / (P − 1)), start and end being `register_start_tolerance` and
   `register_end_tolerance`, so it falls geometrically from the first to the last, and start

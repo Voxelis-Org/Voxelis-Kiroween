@@ -77,14 +77,14 @@ def small_prior() -> Prior:
     return Prior(inverse_depth=inverse, normal=normal.astype(np.float32), mask=mask)
 
 
-def test_walls_prior_keeps_the_mask_and_takes_the_prior_where_the_new_values_fail() -> None:
+def test_walls_prior_grows_the_mask_and_takes_the_prior_where_the_new_values_fail() -> None:
     prior = small_prior()
     depth = np.full((3, 4), 2.0)
     depth[0, 1] = 1e300     # 1 / depth rounds to 0 in float32
     depth[0, 2] = 1e-300    # 1 / depth overflows float32
     depth[0, 3] = np.nan    # no Walls_Depth
     depth[1, 0] = -2.0      # an inverse depth below 0
-    depth[2, 3] = 3.0       # unmarked: never used
+    depth[2, 3] = 3.0       # unmarked, but the correction gave it a depth: it joins the mask
     normal = np.zeros((3, 4, 3))
     normal[...] = (0.6, -0.8, 0.0)   # the change chain's unit normal, unlike any of the prior's
     normal[1, 1] = np.nan   # no normal
@@ -93,7 +93,9 @@ def test_walls_prior_keeps_the_mask_and_takes_the_prior_where_the_new_values_fai
     normal[2, 3] = (0.0, 0.0, -1.0)
     made = walls_prior(prior, depth, normal, prior.mask.copy())
 
-    assert made.mask.dtype == np.bool_ and np.array_equal(made.mask, prior.mask)
+    grown = prior.mask.copy()
+    grown[2, 3] = True
+    assert made.mask.dtype == np.bool_ and np.array_equal(made.mask, grown)
     assert made.inverse_depth.dtype == np.float32 and made.normal.dtype == np.float32
     from_prior = [(0, 1), (0, 2), (0, 3), (1, 0)]
     for pixel in from_prior:
@@ -105,9 +107,28 @@ def test_walls_prior_keeps_the_mask_and_takes_the_prior_where_the_new_values_fai
     for pixel in [(0, 0), (1, 3), (2, 1), (2, 2)]:
         assert made.inverse_depth[pixel] == np.float32(0.5)
         assert np.array_equal(made.normal[pixel], np.float32([0.6, -0.8, 0.0]))
-    assert made.inverse_depth[2, 3] == 0.0
-    assert np.array_equal(made.normal[2, 3], np.zeros(3, dtype=np.float32))
+    assert made.inverse_depth[2, 3] == np.float32(1.0 / 3.0)
+    assert np.array_equal(made.normal[2, 3], np.float32([0.0, 0.0, -1.0]))
     check_prior(Path("walls.npz"), made, 4, 3)
+
+
+def test_walls_prior_gives_an_added_pixel_0s_where_its_normal_fails() -> None:
+    prior = small_prior()
+    depth = np.full((3, 4), 2.0)
+    depth[2, 3] = 4.0
+    normal = np.zeros((3, 4, 3))
+    normal[...] = (0.6, -0.8, 0.0)
+    normal[2, 3] = np.nan
+    made = walls_prior(prior, depth, normal, prior.mask.copy())
+    assert made.mask[2, 3] and made.inverse_depth[2, 3] == np.float32(0.25)
+    assert np.array_equal(made.normal[2, 3], np.zeros(3, dtype=np.float32))
+    unfilled = depth.copy()
+    unfilled[2, 3] = np.nan
+    kept = walls_prior(prior, unfilled, normal, prior.mask.copy())
+    assert not kept.mask[2, 3] and kept.inverse_depth[2, 3] == 0.0
+    assert np.array_equal(kept.normal[2, 3], np.zeros(3, dtype=np.float32))
+    check_prior(Path("walls.npz"), made, 4, 3)
+    check_prior(Path("walls.npz"), kept, 4, 3)
 
 
 def test_walls_prior_refuses_covered_pixels_that_arent_the_mask() -> None:
@@ -443,29 +464,34 @@ def walls_cases(draw: st.DrawFn) -> tuple[Prior, np.ndarray, np.ndarray]:
     return depth_prior, depth, normal
 
 
-def expected_walls_prior(depth_prior: Prior, depth: np.ndarray,
-                         normal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The oracle of Req 17.7, 17.8, D3 and D4, pixel by pixel: the inverse depth and normal a
-    Walls_Prior holds. At a marked pixel, float32(1 / depth) and the normal as float32 when it's
-    finite and not of length 0, else the Depth_Prior's normal; the Depth_Prior's inverse depth
-    and normal where float32(1 / depth) isn't finite and above 0; 0s off the mask."""
+def expected_walls_prior(depth_prior: Prior, depth: np.ndarray, normal: np.ndarray
+                         ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The oracle of Req 17.7, 17.8, D3, D4 and the change of 1 December 2026, pixel by pixel:
+    the inverse depth, normal and mask a Walls_Prior holds. Where float32(1 / depth) is finite and
+    above 0, that value, the mask set, and the normal as float32 when it's finite and not of
+    length 0, else the Depth_Prior's normal at a marked pixel and 0s at an added one. Elsewhere
+    the Depth_Prior's inverse depth, normal and mask, which are 0s off its mask."""
     height, width = depth_prior.mask.shape
     inverse = np.zeros((height, width), dtype=np.float32)
     normals = np.zeros((height, width, 3), dtype=np.float32)
+    mask = np.zeros((height, width), dtype=bool)
     with np.errstate(all="ignore"):
         for pixel in np.ndindex(height, width):
-            if not depth_prior.mask[pixel]:
-                continue
+            marked = bool(depth_prior.mask[pixel])
             value = np.float32(np.float64(1.0) / np.float64(depth[pixel]))
             new_normal = np.asarray(normal[pixel], dtype=np.float64).astype(np.float32)
             if not (np.isfinite(value) and value > 0):
-                inverse[pixel] = depth_prior.inverse_depth[pixel]
-                normals[pixel] = depth_prior.normal[pixel]
+                if marked:
+                    inverse[pixel] = depth_prior.inverse_depth[pixel]
+                    normals[pixel] = depth_prior.normal[pixel]
+                    mask[pixel] = True
                 continue
             inverse[pixel] = value
+            mask[pixel] = True
             usable = bool(np.isfinite(new_normal).all() and (new_normal != 0).any())
-            normals[pixel] = new_normal if usable else depth_prior.normal[pixel]
-    return inverse, normals
+            fallback = depth_prior.normal[pixel] if marked else np.zeros(3, dtype=np.float32)
+            normals[pixel] = new_normal if usable else fallback
+    return inverse, normals, mask
 
 
 def one_image_model(width: int, height: int) -> tuple[SparseModel, PriorIndex]:
@@ -517,28 +543,29 @@ def assert_same_bits(read: Prior, inverse: np.ndarray, normal: np.ndarray,
 
 @settings(max_examples=100, deadline=None)
 @given(walls_cases())
-def test_walls_prior_round_trips_and_keeps_the_mask(
+def test_walls_prior_round_trips_and_grows_the_mask_only_by_the_filled_pixels(
         case: tuple[Prior, np.ndarray, np.ndarray]) -> None:
-    """Feature: walls, Property 7: A Walls_Prior round-trips through the Prior_Format and keeps
-    the mask.
+    """Feature: walls, Property 7: A Walls_Prior round-trips through the Prior_Format, keeps
+    every pixel of the mask and adds only the pixels the correction gave a depth.
 
     **Validates: Requirements 17.6, 17.7, 18.9**
     """
     depth_prior, depth, normal = case
     height, width = depth_prior.mask.shape
-    expected_inverse, expected_normal = expected_walls_prior(depth_prior, depth, normal)
+    expected_inverse, expected_normal, expected_mask = expected_walls_prior(depth_prior, depth,
+                                                                            normal)
     made = walls_prior(depth_prior, depth, normal, depth_prior.mask.copy())
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         read = round_trip(folder / "walls", made)
         copy = round_trip(folder / "copy", depth_prior_copy(depth_prior))
 
-        assert np.array_equal(read.mask.view(np.uint8), depth_prior.mask.view(np.uint8))
+        assert not (depth_prior.mask & ~read.mask).any()
         marked = read.mask
         assert np.isfinite(read.inverse_depth).all()
         assert (read.inverse_depth[marked] > 0).all()
         assert (read.inverse_depth[~marked] == 0).all()
         check_prior(prior_path(folder / "walls", PROPERTY_NAME), read, width, height)
         assert_same_bits(read, made.inverse_depth, made.normal, made.mask)
-        assert_same_bits(read, expected_inverse, expected_normal, depth_prior.mask)
+        assert_same_bits(read, expected_inverse, expected_normal, expected_mask)
         assert_same_bits(copy, depth_prior.inverse_depth, depth_prior.normal, depth_prior.mask)
