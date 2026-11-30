@@ -1427,6 +1427,7 @@ A frame that timed out has `null` for every field from `sources` to `applied_fac
 
 | Key | Table | Value | What it is |
 |---|---|---|---|
+| `enabled` | `[walls]` | `true` | Whether the walls step runs. False skips it with one line in its report, "The walls step is turned off: enabled is false in [walls] in config.toml, so it wrote no walls priors and the train step trains on the depth priors in work/depth/.", and the train step trains on `work/depth/`. |
 | `score_long_edge` | `[walls]` | `640` | The longest edge of the score size, in pixels. A smaller camera isn't scaled up. |
 | `high_pass_sigma` | `[walls]` | `3.0` | The sigma of the blur the high pass takes away, in score-size pixels. |
 | `window_size` | `[walls]` | `31` | The side of a score window, in score-size pixels. |
@@ -1519,7 +1520,7 @@ The real `config.toml` has a comment on the line directly above every key.
 
 ### Step report fields
 
-- `settings`: the 86 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
+- `settings`: the 87 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
 - `counts.images`: the prior frames.
 - `counts.solved_images`: the prior frames whose solve ended, passed or failed.
 - `counts.passed_images`: the trusted frames, which passed their self-check.

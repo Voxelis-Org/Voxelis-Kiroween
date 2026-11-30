@@ -1,4 +1,4 @@
-"""The Walls_Step's settings: the 86 Shared_Settings of [walls] and the Preset's two, checked.
+"""The Walls_Step's settings: the 87 Shared_Settings of [walls] and the Preset's two, checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [walls], [walls.<preset>] and the key (Req 3.6). Each kind of value
@@ -36,9 +36,12 @@ from splatpipe.errors import ExpectedFailure
 class WallsSettings:
     """The checked settings of [walls] and its Preset table. Each field is named after its key.
 
-    Whole numbers are ints, other numbers floats, and band_sigmas a tuple of floats.
+    Whole numbers are ints, other numbers floats, band_sigmas a tuple of floats and enabled a
+    bool.
     """
 
+    # Whether the step runs at all.
+    enabled: bool
     # The score images and the windows.
     score_long_edge: int
     high_pass_sigma: float
@@ -187,6 +190,7 @@ _ZERO_TO_ONE = _number("a number from 0 to 1", lambda v: 0 <= v <= 1)
 _ABOVE_ZERO_BELOW_ONE = _number("a number above 0 and below 1", lambda v: 0 < v < 1)
 _ABOVE_ONE = _number("a number above 1", lambda v: v > 1)
 _ANGLE = _number("a number of degrees above 0 and at most 90", lambda v: 0 < v <= 90)
+_TRUE_OR_FALSE = _Kind("true or false", (bool,), lambda v: True, bool)
 _LIST_OF_NUMBERS = _Kind("a list of 2 or more numbers, the first 0, each above the one before",
                          (list,), _rising_from_zero, lambda v: tuple(float(item) for item in v))
 
@@ -194,6 +198,7 @@ _LIST_OF_NUMBERS = _Kind("a list of 2 or more numbers, the first 0, each above t
 # the order they're checked in. The rules that tie a setting to another, or a scale to 1, are the
 # cross-checks of Req 3.5, made once every kind passes.
 _SHARED: dict[str, _Kind] = {
+    "enabled": _TRUE_OR_FALSE,
     "score_long_edge": _WHOLE_ABOVE_ZERO,
     "high_pass_sigma": _NUMBER_ABOVE_ZERO,
     "window_size": _ODD_AT_LEAST_THREE,

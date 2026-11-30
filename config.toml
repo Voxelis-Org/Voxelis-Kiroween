@@ -743,6 +743,8 @@ min_gpu_memory_gb = 16
 [depth.quality]
 
 [walls]
+# Whether the walls step runs: false skips it with a line in its report, and training uses work/depth/.
+enabled = true
 # Long edge of the size the step scores at, in pixels. A smaller camera isn't scaled up.
 score_long_edge = 640
 # Sigma of the blur the high-pass takes away, in score-size pixels.

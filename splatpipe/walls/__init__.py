@@ -15,7 +15,8 @@ splatpipe.walls --job <id> [--preset <name>]` (Req 1.2).
 `work` goes in the order of Req 1.4 (D15):
 
 1. remove_demos: out/walls/, first of all, so no Walls_Demo of an earlier run is left (Req 1.10).
-2. The settings, every one checked (Req 3.4, 3.5).
+2. The settings, every one checked (Req 3.4, 3.5). With `enabled = false` the step adds one line
+   to its report and returns, done, having written nothing, so the Train_Step reads work/depth/.
 3. The Cap_Deadline, with the Train_Step's read_cap_deadline (Req 4.1). The clock is read once,
    through the hook utc_now: the step's start, from which walls_times gives the Walls_Stop_Time
    and which limit set it, and solve_cutoff the Solve_Cutoff (Req 4.2, 4.3, 4.10).
@@ -96,7 +97,7 @@ from splatpipe.walls.outputs import (demo_panel, demo_path, depth_prior_copy, ma
 from splatpipe.walls.planes import WorldPlane
 from splatpipe.walls.pool import Pool, open_pool, worker_count
 from splatpipe.walls.report import (Counts, Timings, no_trusted_failure, not_all_passed_warning,
-                                    timed_out_warning)
+                                    timed_out_warning, turned_off_warning)
 from splatpipe.walls.settings import WallsSettings, read_settings
 from splatpipe.walls.solve import (ChoiceResult, ChoiceTask, CorrectTask, DespeckleTask,
                                    FallbackResult, FallbackTask, FlattenTask, FrameSolve,
@@ -175,6 +176,9 @@ def work(step: StepContext) -> None:
     """The walls step's own code. The Step_Runner turns what it raises into a failed report."""
     remove_demos(step.out_folder)  # first of all (Req 1.10)
     cfg = read_settings(step.settings, step.name, step.preset)  # Req 3.4, 3.5
+    if not cfg.enabled:
+        step.add_warning(turned_off_warning())
+        return
     cap_deadline = deadline.read_cap_deadline(os.environ)  # Req 4.1
     clock = utc_now  # read now, so a test's monkeypatch is seen (C8)
     started = clock()  # the step's start, read once (Req 4.2)

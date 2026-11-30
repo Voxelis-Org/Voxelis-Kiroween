@@ -12,7 +12,8 @@ no-trusted-frame failure (walls spec, Req 18.8, 19, D21).
   StepContext.add_timing when its block ends.
 - timed_out_warning is the Req 19.5 warning, for a run with Timed_Out_Frames, and
   not_all_passed_warning the Req 19.6 warning, for a run in which fewer than every Prior_Frame
-  passed its Self_Check.
+  passed its Self_Check, and turned_off_warning the one line a run with `enabled = false`
+  reports.
 - no_trusted_failure is the Req 18.8 failure, for a run in which no Prior_Frame passed (A15).
 
 This module reads no file and holds no setting. From splatpipe, it imports only
@@ -112,6 +113,12 @@ def not_all_passed_warning(passed: int, fallback: int, depth_prior: int, images:
             f"{_were(passed)} corrected from their own solve. Of the others, {fallback} got a "
             f"walls prior from a fallback depth and {depth_prior} kept their depth prior "
             "unchanged.")
+
+
+def turned_off_warning() -> str:
+    """The one line a run with `enabled = false` adds to its report."""
+    return ("The walls step is turned off: enabled is false in [walls] in config.toml, so it "
+            "wrote no walls priors and the train step trains on the depth priors in work/depth/.")
 
 
 def no_trusted_failure(images: int, timed_out: int, failed: int,

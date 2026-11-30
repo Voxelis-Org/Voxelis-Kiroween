@@ -360,6 +360,34 @@ def test_a_run_removes_a_walls_demo_an_earlier_run_left_even_when_it_fails(
     assert not (job.folder / "out" / "walls").exists()
 
 
+# Turned off
+
+def test_a_run_with_enabled_false_skips_itself_with_one_line_and_writes_nothing(
+        new_job: Callable[..., str], walls_pool: list[int], set_walls: Callable[..., None],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """With enabled = false the step is done, says so in one warning, writes nothing to
+    work/walls/, opens no Worker_Pool and makes no scratch folder, before it reads the Cap_Deadline
+    or checks its inputs."""
+    job_id, job = walls_job(new_job)
+    stale = job.folder / STALE_DEMO
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"a demo from an earlier run")
+    set_walls(enabled=False)
+    monkeypatch.setenv(CAP_DEADLINE_ENV, "soon")  # malformed, but never read
+    (job.folder / "work" / "frames" / "frames.json").unlink()  # missing, but never checked
+    made, _ = spy_scratch(monkeypatch)
+    report = walls.run(job_id)
+    assert report["outcome"] == "done", report["error"]
+    assert report["warnings"] == [
+        "The walls step is turned off: enabled is false in [walls] in config.toml, so it wrote "
+        "no walls priors and the train step trains on the depth priors in work/depth/."]
+    assert (report["counts"], report["timings"]) == ({}, {})
+    assert report["settings"]["enabled"] is False
+    assert list((job.folder / "work" / "walls").iterdir()) == []
+    assert not (job.folder / "out" / "walls").exists()
+    assert made == [] and walls_pool == []
+
+
 # The failures before any Frame_Solve (Req 1.7, 2.2 to 2.8, 3.4, 4.1, 19.3, 22.7)
 
 def check_early_failure(report: dict[str, Any]) -> str:
