@@ -51,8 +51,12 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon"}
-OPEN_STATIC = ("/static/style.css", "/favicon.ico")
+                ".ico": "image/x-icon", ".svg": "image/svg+xml"}
+OPEN_STATIC = {
+    "/static/style.css": "style.css",
+    "/favicon.ico": "favicon.ico",
+    "/voxelis.svg": "voxelis.svg",
+}
 VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js", "controls.js",
                 "tour.js", "haunt.js", "loading.js", "vendor/playcanvas.min.mjs",
                 "vendor/PLAYCANVAS-LICENSE.txt")
@@ -534,8 +538,7 @@ _TOKEN = r"(?P<token>[^/]+)"
 ROUTES: tuple[Route, ...] = (
     _route("GET", r"/signin", "open", signin_get),
     _route("POST", r"/signin", "open", signin_post),
-    _route("GET", r"/static/style\.css", "open", open_static),
-    _route("GET", r"/favicon\.ico", "open", open_static),
+    *(_route("GET", re.escape(path), "open", open_static) for path in OPEN_STATIC),
     _route("GET", rf"/shared/{_TOKEN}", "shared", shared_page),
     _route("GET", rf"/shared/{_TOKEN}/viewer/(?P<file>[A-Za-z0-9_./-]+)", "shared", shared_static),
     _route("GET", r"/", "page", home),
@@ -563,9 +566,8 @@ def load_static(root: Path) -> dict[str, bytes]:
     """The website's static files from a bundle or repo root, by URL path. A missing file is left
     out, so its route answers 404."""
     base = Path(root) / "app"
-    files = {"/static/style.css": base / "static" / "style.css",
-             "/favicon.ico": base / "static" / "favicon.ico",
-             "/static/app.js": base / "static" / "app.js"}
+    files = {url: base / "static" / name for url, name in OPEN_STATIC.items()}
+    files["/static/app.js"] = base / "static" / "app.js"
     files.update({f"/viewer/{name}": base / "viewer" / name for name in VIEWER_FILES})
     return {url: path.read_bytes() for url, path in files.items() if path.is_file()}
 
