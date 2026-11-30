@@ -143,10 +143,10 @@ test('looking around while playing turns away from the path, then eases back, an
     for (let i = 0; i < 60; i++) {
         tour.step(1 / 60, view);
     }
-    // A drag by half the screen's height turns by half the field of view, 30 degrees.
+    // Dragging left turns left by half the field of view, 30 degrees.
     tour.look(-500, 0, 1000, 60);
     tour.step(1 / 60, view);
-    assert.ok(Math.abs(angleDelta(sampleTour(path, tour.time).yaw, view.yaw) + 30) < 0.5, `yaw ${view.yaw}`);
+    assert.ok(Math.abs(angleDelta(sampleTour(path, tour.time).yaw, view.yaw) - 30) < 0.5, `yaw ${view.yaw}`);
     for (let i = 0; i < 5 * 60; i++) {
         tour.step(1 / 60, view);
     }

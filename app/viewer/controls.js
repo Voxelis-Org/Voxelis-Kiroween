@@ -13,11 +13,11 @@ const WHEEL_STEP = 0.08;
 // How far a pinch moves, in scene lengths per screen height of change in the fingers' spread.
 const PINCH_SPEED = 1.5;
 
-// Turning: the picture follows the finger or the mouse, so dragging by a screen height turns by
-// the field of view.
+// A drag by one screen height turns by one field of view. Positive yaw looks left, so a
+// rightward drag subtracts yaw to turn the camera toward the pointer.
 export function turn(view, dx, dy, screenHeight) {
     const degreesPerPixel = view.fov / Math.max(screenHeight, 1);
-    view.yaw = (view.yaw + dx * degreesPerPixel) % 360;
+    view.yaw = (view.yaw - dx * degreesPerPixel) % 360;
     view.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, view.pitch + dy * degreesPerPixel));
 }
 
