@@ -80,18 +80,12 @@ a:hover { color: var(--accent-hover); }
   border: 0;
 }
 
-/* The brand mark: a small isometric-looking cube, drawn with gradients. */
 .brand-mark {
   display: inline-block;
   flex: none;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.35), transparent 55%),
-    linear-gradient(315deg, #b8520a, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), 0 4px 14px rgba(245, 138, 31, 0.35);
-  transform: rotate(45deg) scale(0.82);
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
 }
 
 /* The header: sticky, compact, blurred over what scrolls under it. */
@@ -889,7 +883,7 @@ main[data-job-id] #viewer-slot:not(:has(.splat-viewer))::after {
   font-weight: 600;
   white-space: nowrap;
 }
-.made-with .brand-mark { width: 14px; height: 14px; border-radius: 4px; }
+.made-with .brand-mark { width: 18px; height: 18px; }
 
 /* Message pages: a centred card. */
 .page-message main {

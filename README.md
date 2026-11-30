@@ -1,67 +1,53 @@
-# Voxelis-Kiroween
+# Voxelis · Kiroween
 
-A pipeline that turns a phone video into a 3D Gaussian splat, built for Kiroween. Someone films a place, uploads the video and gets back a clean splat, plus a small copy for the web viewer. The app around the pipeline comes later.
+<img src="app/static/voxelis.svg" width="72" height="72" alt="Voxelis E2 logo">
 
-The heavy work runs on a GPU machine in AWS, one machine per job. On a laptop you only run small CPU tests.
+Voxelis turns a phone walkthrough into a 3D Gaussian splat you can explore, download, and share. It picks sharp frames, solves camera poses with COLMAP, estimates depth with MoGe, and trains the splat with gsplat on AWS.
+
+**[Explore the live demo →](https://kiroween.voxelis.in/)** · [Project status](docs/status.md) · [AWS setup](docs/aws-setup.md)
+
+The public demo opens a fictional Lantern Room in the same PlayCanvas viewer used by the app. Drag to look around, scroll or pinch to zoom, and press **Tour** to follow its authored camera path. The sample was generated for the demo. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
+
+## What works
+
+- **Film and reconstruct.** The pipeline picks frames, solves cameras, optionally estimates depth, trains a splat, then optionally cleans and compresses it. Job reports record timing and warnings for each stage.
+- **Run and monitor jobs.** The web app uploads video directly to S3, starts a per-job GPU worker within configured limits, and displays upload progress and job status.
+- **Explore, download, and share.** The browser viewer opens cleaned SOG files or falls back to the training PLY. Finished tours can be downloaded, added to a signed-in showcase, or shared through a revocable link.
+- **Work in progress.** Better wall depth priors ([#22](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/22)) and orbit/walk controls plus Pumpkin Smash ([#24](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/24)) are tracked separately. See [project status](docs/status.md) for what remains to verify.
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/). From the repo root:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Node 22 or later. Run these commands from the repo root.
 
-```
+```sh
 uv sync
-mkdir data
-```
-
-`uv sync` sets up `.venv/` with Python 3.11, pytest and Hypothesis. If you don't have Python 3.11, uv downloads it.
-
-The clean step also needs Node 22 or newer. From the repo root:
-
-```
 npm ci
-```
-
-`npm ci` installs splat-transform 3.8.0 into `node_modules/`. The tests that run splat-transform are skipped until you've installed Node and run `npm ci`.
-
-`data/` holds every video, frame, splat and weight. Git ignores it, so none of that ends up in the repo.
-
-The laptop install leaves out the GPU packages (torch, gsplat and the depth model). Those only go in the cloud machine image.
-
-## Run the tests
-
-```
 uv run pytest
 ```
 
-## AWS setup
+Python and Node tests cover the pipeline, cloud orchestration, app, and viewer. Laptop installs use CPU-friendly dependencies. The AWS image supplies CUDA, PyTorch, gsplat and the depth model. Local inputs and results go under the git-ignored `data/` directory.
 
-To run jobs in your own AWS account, follow [docs/aws-setup.md](docs/aws-setup.md). The account owner deploys one CloudFormation stack from `cloud/aws-setup.yaml`, and each person who runs jobs sets up two AWS CLI profiles.
-
-The stack also holds the website in `app/`: judges sign in, upload a video, start a job within a daily and total limit, and see its status, its 3D viewer and one download, and a job's owner can share one finished result by a secret link. The setup guide's "The website" section documents its deploy. Only the account owner runs the deploy, account and showcase commands, in AWS CloudShell.
+For laptop viewer setup, see the [viewer guide](app/viewer/README.md#on-a-laptop). To build or publish the public demo, see the [demo deployment guide](docs/public-demo.md).
 
 ## Run your own copy
 
-To run jobs in your own AWS account you need:
+Follow the [AWS setup guide](docs/aws-setup.md) to deploy the CloudFormation stack and configure the runner and read profiles in `us-east-1`. Your account needs a GPU quota and a project machine image. Budget about $3 and 75 min for one image build as an estimate, and check the current configuration before launching it.
 
-- an AWS account with GPU quota (G instances in us-east-1; a new account starts at 0 and has to ask AWS to raise it);
-- the CloudFormation stack from the aws-setup spec deployed and the two AWS CLI profiles set up, per [docs/aws-setup.md](docs/aws-setup.md);
-- the machine image built once. That's a paid run of about $3 and about 75 minutes, on a g5.8xlarge, or on a g5.4xlarge when AWS has no g5.8xlarge to give.
-
-Then, from the repo root, in order:
-
-```
-# Build the machine image once (paid, ~$3, ~75 min).
+```sh
 uv run python -m cloud.image
-
-# Prove the fresh image works before any long job (paid).
 uv run python -m cloud.smoke
-
-# Start a job from a video (paid). Prints the job id and the machine it launched.
-uv run python -m cloud.start path/to/video.mov --preset fast
-
-# Check progress and fetch the results (free).
+uv run python -m cloud.start path/to/walkthrough.mov --preset fast
 uv run python -m cloud.status <job-id>
 uv run python -m cloud.download <job-id>
 ```
 
-The paid commands (`cloud.image`, `cloud.smoke`, `cloud.start`) print the machine, the expected time and the rough cost first and start nothing unless `APPROVED_SPEND=1` is set on that one command. The $3 and 75 minutes are estimates; check them against the prices and times in `[cloud]` in `config.toml`. [docs/pipeline.md](docs/pipeline.md) describes the cloud run and all the commands.
+The first three commands print an estimate and require `APPROVED_SPEND=1` on the individual command before they launch a paid AWS instance. Check the configured prices and times in [`config.toml`](config.toml). The [pipeline reference](docs/pipeline.md) describes stages, presets, outputs, and CLI options.
+
+## Project docs
+
+- [Project status](docs/status.md) and [development log](docs/devlog.md)
+- [Public demo and Cloudflare deployment](docs/public-demo.md)
+- [AWS and signed-in app operations](docs/aws-setup.md)
+- [Kiro usage](docs/kiro-usage.md), [specs](.kiro/specs), and [third-party licences](docs/third-party-licences.md)
+
+Voxelis is released under the [MIT License](LICENSE).
