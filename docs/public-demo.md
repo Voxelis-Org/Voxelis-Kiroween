@@ -8,7 +8,17 @@ Select **Explore the demo** to open the Lantern Room. Drag to turn, scroll or pi
 
 Video upload, job history, downloads, the curated showcase, and share links run in the [signed-in AWS app](aws-setup.md#the-website).
 
-## Build and deploy
+## Contribute and deploy
+
+Edit `site/` for the public pages, `app/viewer/` for the shared viewer, or `scripts/build_demo_scene.py` for the Lantern Room. Open a pull request to `main` and check the **Public demo** workflow. It tests the viewer and builds the Cloudflare bundle. Once the change is merged, the same workflow publishes the tested commit to [kiroween.voxelis.in](https://kiroween.voxelis.in/).
+
+The [Actions tab](https://github.com/Voxelis-Org/Voxelis-Kiroween/actions/workflows/public-demo.yml) shows deploy status. To redeploy the current `main` without a code change, select **Run workflow** and choose `main`.
+
+### Deployment credentials
+
+The `kiroween-production` GitHub environment is restricted to `main`. Set `CLOUDFLARE_ACCOUNT_ID` as an environment variable and `CLOUDFLARE_API_TOKEN` as an environment secret. Use an account-owned token with Workers Editor access scoped to the existing `kiroween` Worker. The workflow uploads a version and sends all traffic to it. The custom domain continues to point to that Worker. See [Cloudflare's Workers permissions guide](https://developers.cloudflare.com/workers/authorization/).
+
+## Build and deploy locally
 
 These commands require Python 3.11+, Node.js 22+, and access to the Cloudflare account that manages `voxelis.in`.
 
