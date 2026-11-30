@@ -61,7 +61,7 @@ ANGLE = "a number of degrees above 0 and at most 90"
 SIGMAS = "a list of 2 or more numbers, the first 0, each above the one before"
 TRUE_OR_FALSE = "true or false"
 
-# The 89 Shared_Settings of the settings table, in its order, each with its value, written with
+# The 91 Shared_Settings of the settings table, in its order, each with its value, written with
 # the TOML type the table writes it with, and its kind.
 SHARED: dict[str, tuple[object, str]] = {
     "enabled": (True, TRUE_OR_FALSE),
@@ -147,6 +147,8 @@ SHARED: dict[str, tuple[object, str]] = {
     "despeckle_min_valid": (9, WHOLE_ABOVE_0),
     "despeckle_tolerance": (0.03, ZERO_OR_MORE),
     "fallback_max_sparse_error": (0.1, ABOVE_0),
+    "point_max_offset": (0.03, ZERO_OR_MORE),
+    "point_min_points": (10, WHOLE_ABOVE_0),
     "finish_minutes": (3, ZERO_OR_MORE),
     "workers": (0, WHOLE_0_OR_MORE),
     "demo_frames": (3, WHOLE_0_OR_MORE),
@@ -164,7 +166,7 @@ REAL_PRESETS: dict[str, dict[str, object]] = {
 }
 PER_PRESET_KINDS = {"max_minutes": ABOVE_0, "train_reserve_minutes": ZERO_OR_MORE}
 
-# Every key, the 89 Shared_Settings and the 2 Preset_Settings, with its kind.
+# Every key, the 91 Shared_Settings and the 2 Preset_Settings, with its kind.
 KINDS = {**{key: kind for key, (_, kind) in SHARED.items()}, **PER_PRESET_KINDS}
 
 # The type each kind's value is kept as: a whole number as an int, a number as a float, and the
@@ -287,7 +289,7 @@ def test_the_real_walls_section_has_exactly_the_89_settings_and_the_preset_table
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["walls"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
-    assert len(REAL_SHARED) == 89
+    assert len(REAL_SHARED) == 91
     assert typed(shared) == typed(REAL_SHARED)  # Req 3.2
     assert list(shared) == list(REAL_SHARED)  # in the settings table's order
     assert {preset: typed(table) for preset, table in tables.items()} == {
@@ -309,7 +311,7 @@ def test_each_presets_max_minutes_fits_inside_its_cap_minutes(preset: str) -> No
 @pytest.mark.parametrize("preset", PRESET_NAMES)
 def test_the_real_walls_section_loads_exactly_the_91_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("walls", preset)
-    assert len(settings) == 91
+    assert len(settings) == 93
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     walls = read(settings)  # the real values pass the step's checks
     assert type(walls) is WallsSettings

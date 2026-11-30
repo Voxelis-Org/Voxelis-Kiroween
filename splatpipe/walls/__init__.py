@@ -88,7 +88,7 @@ from splatpipe.train.files import CAMERAS, IMAGES
 from splatpipe.train.priors import Prior, PriorSet
 from splatpipe.train.scene import world_to_camera
 from splatpipe.walls.budget import solve_cutoff, solve_order, walls_times
-from splatpipe.walls.crossframe import DEPTH_PRIOR, FALLBACK, neighbours
+from splatpipe.walls.crossframe import DEPTH_PRIOR, FALLBACK, PASSED, neighbours
 from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.inputs import FrameInput, Prepared, check_inputs, prepare_frame, read_inputs
 from splatpipe.walls.outputs import (demo_panel, demo_path, depth_prior_copy, make_scratch,
@@ -339,14 +339,17 @@ def _choice_task(walls: _Run, frame: FrameInput) -> ChoiceTask:
 
 
 def _count_outcomes(walls: _Run) -> None:
-    """Add fallback_images and depth_prior_images from the per-frame choice, and the Req 19.6
-    warning when fewer than every Prior_Frame passed (Req 19.1, 19.6)."""
+    """Set passed_images again, to the Trusted_Frames that kept a Walls_Prior after the
+    Point_Offset check, add fallback_images and depth_prior_images from the per-frame choice,
+    and the Req 19.6 warning when fewer than every Prior_Frame passed (Req 19.1, 19.6)."""
     outcomes = [walls.choices[frame.name].outcome for frame in walls.frames]
+    passed = outcomes.count(PASSED)
     fallback = outcomes.count(FALLBACK)
     depth_prior = outcomes.count(DEPTH_PRIOR)
+    walls.counts.add(walls.step, "passed_images", passed)
     walls.counts.add(walls.step, "fallback_images", fallback)
     walls.counts.add(walls.step, "depth_prior_images", depth_prior)
-    passed, images = len(walls.trusted), len(walls.frames)
+    images = len(walls.frames)
     if passed < images:
         walls.step.add_warning(not_all_passed_warning(passed, fallback, depth_prior, images))
 
@@ -462,7 +465,9 @@ def _frame_record(walls: _Run, frame: FrameInput) -> dict[str, Any]:
     record.update(_solve_record(solved, prepared))
     record.update(_fallback_record(walls.fallbacks.get(frame.name)))
     record.update({"outcome": choice.outcome, "reason": choice.reason,
-                   "sparse_error": _number(choice.sparse_error)})
+                   "sparse_error": _number(choice.sparse_error),
+                   "point_offset": _number(choice.point_offset),
+                   "offset_points": choice.offset_points})
     return record
 
 

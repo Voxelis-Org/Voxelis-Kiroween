@@ -51,7 +51,7 @@ class Counts:
 
     images: int | None = None  # the Prior_Frames
     solved_images: int | None = None  # the Prior_Frames whose Frame_Solve ended
-    passed_images: int | None = None  # the Trusted_Frames
+    passed_images: int | None = None  # the Trusted_Frames, then those still passed after the choice
     fallback_images: int | None = None  # the Failed_Frames with a Walls_Prior from a Fallback_Depth
     depth_prior_images: int | None = None  # the Depth_Prior_Copies
     timed_out_images: int | None = None  # the Timed_Out_Frames
@@ -107,9 +107,9 @@ def timed_out_warning(timed_out: int, images: int, stop_time: datetime, stop_lim
 
 
 def not_all_passed_warning(passed: int, fallback: int, depth_prior: int, images: int) -> str:
-    """The Req 19.6 warning: the Trusted_Frames, the Prior_Frames with a Walls_Prior from a
-    Fallback_Depth and the Depth_Prior_Copies, out of the Prior_Frames."""
-    return (f"{passed} of {_frames(images)} passed the walls step's self-check and "
+    """The Req 19.6 warning: the Trusted_Frames that kept a Walls_Prior, the Prior_Frames with
+    a Walls_Prior from a Fallback_Depth and the Depth_Prior_Copies, out of the Prior_Frames."""
+    return (f"{passed} of {_frames(images)} passed the walls step's checks and "
             f"{_were(passed)} corrected from their own solve. Of the others, {fallback} got a "
             f"walls prior from a fallback depth and {depth_prior} kept their depth prior "
             "unchanged.")

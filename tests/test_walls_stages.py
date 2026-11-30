@@ -1,7 +1,7 @@
 """Tests for the walls step's cross-frame stage tasks in splatpipe/walls/solve.py: the fuse, the
-correction and the despeckle change only the pixels on a frame's Facets, which they read from its
-facets.npy, and the correction never moves a pixel more than max_move from the depth of the
-frame's own change, its current_depth.npy or its fallback_depth.npy.
+correction and the despeckle work on every pixel of a frame, on its Facets and off them, with no
+max_move, the fallback finds a Failed_Frame's depth, and the choice checks a frame's Walls_Depth
+against its own Scale_Points.
 
 The scene is tiny and made up here: a 16 x 12 camera and Prior_Size, a frame and two
 Neighbour_Frames with one pose, so each neighbour's pixel lands on the same pixel of the frame,
@@ -20,11 +20,13 @@ from splatpipe.train.colmap import Camera
 from splatpipe.walls.facets import Facet
 from splatpipe.walls.inputs import (CORRECTED_DEPTH, COVERED, CURRENT_DEPTH, FALLBACK_DEPTH,
                                     FALLBACK_NORMAL, FLAT_DEPTH, FUSED_DEPTH, NUMBERS,
-                                    PRIOR_NORMAL, START_DEPTH, WALLS_DEPTH, frame_folder)
+                                    PRIOR_NORMAL, SCALE_POINTS, START_DEPTH, WALLS_DEPTH,
+                                    frame_folder)
 from splatpipe.walls.settings import WallsSettings, read_settings
-from splatpipe.walls.solve import (LOW_COVERAGE, PROJECTION, CorrectTask, DespeckleTask,
-                                   FallbackTask, FuseTask, correct_stage, despeckle_stage,
-                                   fallback_stage, fuse_stage, save_facets)
+from splatpipe.walls.solve import (LOW_COVERAGE, PROJECTION, ChoiceResult, ChoiceTask,
+                                   CorrectTask, DespeckleTask, FallbackTask, FuseTask,
+                                   choice_stage, correct_stage, despeckle_stage, fallback_stage,
+                                   fuse_stage, save_facets)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_WALLS = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["walls"]
@@ -124,6 +126,48 @@ def test_the_despeckle_stage_despeckles_the_whole_frame(tmp_path: Path) -> None:
     despeckle_stage(DespeckleTask(name=FRAME, scratch=scratch, settings=SETTINGS))
     walls = _load(scratch, WALLS_DEPTH)
     assert walls[5, 3] == 2.0 and walls[5, 12] == 2.0 and walls[5, WIDTH - 2] == 2.0
+
+
+# The choice stage's point check (the change of 1 December 2026)
+
+def _choice(tmp_path: Path, walls_factor: float, points: int, trusted: bool = True) -> ChoiceResult:
+    """A frame whose Walls_Depth is `walls_factor` x DEPTH and whose `points` Scale_Points, as
+    (row, column, z), sit at DEPTH, and its choice."""
+    scratch = _scratch(tmp_path, 1.0)
+    _save(scratch, FRAME, WALLS_DEPTH, DEPTH * walls_factor)
+    rows = np.arange(points) % HEIGHT
+    columns = np.arange(points) // HEIGHT
+    _save(scratch, FRAME, SCALE_POINTS,
+          np.stack([rows, columns, np.full(points, 2.0)], axis=-1).astype(np.float64))
+    return choice_stage(ChoiceTask(name=FRAME, scratch=scratch, trusted=trusted,
+                                   timed_out=False, has_fallback=not trusted,
+                                   scale_points=points, settings=SETTINGS))
+
+
+def test_the_choice_stage_keeps_the_depth_prior_of_a_passed_frame_off_its_points(
+        tmp_path: Path) -> None:
+    """A passed frame whose whole Walls_Depth sits 13.7% nearer than its points, like 000000 in
+    job 6acab6, keeps its Depth_Prior."""
+    got = _choice(tmp_path, 0.863, SETTINGS.point_min_points)
+    assert (got.outcome, got.reason) == ("depth_prior", "point_offset")
+    assert got.point_offset == np.log(0.863) and got.offset_points == SETTINGS.point_min_points
+
+
+def test_the_choice_stage_keeps_a_passed_frame_close_to_its_points(tmp_path: Path) -> None:
+    got = _choice(tmp_path, 1.02, SETTINGS.point_min_points)
+    assert (got.outcome, got.reason) == ("passed", None)
+    assert abs(got.point_offset - np.log(1.02)) < 1e-12
+
+
+def test_the_choice_stage_checks_a_fallback_frame_too(tmp_path: Path) -> None:
+    got = _choice(tmp_path, 1.06, SETTINGS.point_min_points, trusted=False)
+    assert (got.outcome, got.reason) == ("depth_prior", "point_offset")
+
+
+def test_the_choice_stage_skips_the_check_with_too_few_points(tmp_path: Path) -> None:
+    got = _choice(tmp_path, 0.863, SETTINGS.point_min_points - 1)
+    assert (got.outcome, got.reason) == ("passed", None)
+    assert got.offset_points == SETTINGS.point_min_points - 1
 
 
 # The fallback stage (the change of 1 December 2026)

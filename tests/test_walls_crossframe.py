@@ -37,10 +37,10 @@ from hypothesis import given, settings, strategies as st
 from hypothesis.extra.numpy import arrays
 
 from splatpipe.train.colmap import Camera
-from splatpipe.walls.crossframe import (DEPTH_PRIOR, FALLBACK, NO_FALLBACK, PASSED, SPARSE_ERROR,
-                                        TIMED_OUT, agreeing, agreeing_median, correct_frame,
-                                        despeckle_frame, frame_choice, fuse_frame, neighbours,
-                                        projected_values, sparse_error)
+from splatpipe.walls.crossframe import (DEPTH_PRIOR, FALLBACK, NO_FALLBACK, PASSED, POINT_OFFSET,
+                                        SPARSE_ERROR, TIMED_OUT, agreeing, agreeing_median,
+                                        correct_frame, despeckle_frame, frame_choice, fuse_frame,
+                                        neighbours, point_offset, projected_values, sparse_error)
 from splatpipe.walls.settings import WallsSettings, read_settings
 
 from camera_files import box_camera, box_covered, box_depth, box_pose
@@ -517,6 +517,7 @@ def test_the_order_the_frames_go_through_a_stage_changes_nothing() -> None:
 
 def test_the_real_choice_settings_are_the_decided_ones() -> None:
     assert (SETTINGS.scale_min_points, SETTINGS.fallback_max_sparse_error) == (10, 0.1)
+    assert (SETTINGS.point_max_offset, SETTINGS.point_min_points) == (0.03, 10)
 
 
 ENOUGH = SETTINGS.scale_min_points
@@ -549,12 +550,60 @@ BAD = SETTINGS.fallback_max_sparse_error * 2
 def test_frame_choice_follows_the_table(trusted: bool, timed_out: bool, has_fallback: bool,
                                         error: float | None, points: int,
                                         expected: tuple[str, str | None]) -> None:
-    assert frame_choice(trusted, timed_out, has_fallback, error, points, SETTINGS) == expected
+    assert frame_choice(trusted, timed_out, has_fallback, error, points, SETTINGS,
+                        offset=None) == expected
+
+
+OFF = SETTINGS.point_max_offset
+
+
+@pytest.mark.parametrize(
+    ("trusted", "has_fallback", "error", "offset", "expected"),
+    [
+        pytest.param(True, False, None, OFF * 0.9, (PASSED, None), id="passed-close"),
+        pytest.param(True, False, None, -OFF * 0.9, (PASSED, None), id="passed-close-nearer"),
+        pytest.param(True, False, None, OFF, (PASSED, None), id="passed-at-the-limit"),
+        pytest.param(True, False, None, OFF * 1.1, (DEPTH_PRIOR, POINT_OFFSET), id="passed-far"),
+        pytest.param(True, False, None, -0.137, (DEPTH_PRIOR, POINT_OFFSET),
+                     id="passed-whole-frame-nearer"),
+        pytest.param(True, False, None, NAN, (PASSED, None), id="passed-nan-offset"),
+        pytest.param(False, True, GOOD, OFF * 0.5, (FALLBACK, None), id="fallback-close"),
+        pytest.param(False, True, GOOD, -OFF * 2, (DEPTH_PRIOR, POINT_OFFSET), id="fallback-far"),
+        pytest.param(False, True, BAD, 0.0, (DEPTH_PRIOR, SPARSE_ERROR),
+                     id="fallback-bad-error-first"),
+        pytest.param(False, False, None, OFF * 2, (DEPTH_PRIOR, NO_FALLBACK), id="no-fallback"),
+    ],
+)
+def test_frame_choice_checks_every_walls_prior_against_its_points(
+        trusted: bool, has_fallback: bool, error: float | None, offset: float,
+        expected: tuple[str, str | None]) -> None:
+    """Rule 6: a passed or fallback frame more than point_max_offset off its own points, either
+    way, keeps its Depth_Prior; a frame already kept keeps its first reason."""
+    assert frame_choice(trusted, False, has_fallback, error, ENOUGH, SETTINGS,
+                        offset=offset) == expected
 
 
 def test_frame_choice_refuses_a_timed_out_trusted_frame() -> None:
     with pytest.raises(ValueError):
-        frame_choice(True, True, False, None, 0, SETTINGS)
+        frame_choice(True, True, False, None, 0, SETTINGS, offset=None)
+
+
+def test_point_offset_is_the_signed_median_log_ratio_over_the_points_with_depths() -> None:
+    point_z = np.array([1.0, 2.0, 4.0, NAN, 3.0, 5.0, -1.0])
+    walls_z = np.array([0.9, 1.8, 2.0, 3.0, 0.0, 5.0, 1.0])
+    # The 4th point has no z, the 5th no Walls_Depth and the 7th a z behind the camera.
+    expected = statistics.median([math.log(0.9), math.log(0.9), math.log(0.5), 0.0])
+    offset, count = point_offset(point_z, walls_z)
+    assert count == 4 and offset == pytest.approx(expected, rel=1e-15) and offset < 0
+    assert point_offset(np.array([1.0, 2.0]), np.array([1.1, 2.2]))[0] == pytest.approx(
+        math.log(1.1), rel=1e-12)
+
+
+def test_point_offset_is_nan_with_no_point_and_refuses_mismatched_points() -> None:
+    offset, count = point_offset(np.array([NAN, 2.0]), np.array([1.0, NAN]))
+    assert math.isnan(offset) and count == 0
+    with pytest.raises(ValueError):
+        point_offset(np.array([1.0, 2.0]), np.array([1.0]))
 
 
 def test_sparse_error_is_the_median_log_ratio_over_the_points_with_depths() -> None:

@@ -63,6 +63,12 @@ The per-frame choice (Req 17.1–17.5, D1, A14, C5).
   Walls_Prior (`fallback`); and every other one keeps its Depth_Prior (`depth_prior`,
   `sparse_error`). A Sparse_Error that is None or NaN, with enough Scale_Points, isn't at most
   the limit, so the frame keeps its Depth_Prior.
+- point_offset (the change of 1 December 2026): the signed median over the Scale_Points of
+  ln(z / z_point), over the same points as sparse_error, and how many there are. It says how far
+  the whole Walls_Depth sits nearer (below 0) or farther (above 0) than the camera solve's points.
+- frame_choice then sends any frame it would give a Walls_Prior, `passed` or `fallback`, whose
+  Point_Offset was worked out, over at least point_min_points points, and is more than
+  point_max_offset from 0, to its Depth_Prior (`depth_prior`, `point_offset`).
 
 The only reductions over many pixels are np.sort, np.min and np.count_nonzero, numpy's own loops,
 and every pose is applied elementwise, so no BLAS call sees the pixels and the bits don't depend
@@ -87,6 +93,7 @@ DEPTH_PRIOR = "depth_prior"
 TIMED_OUT = "timed_out"
 NO_FALLBACK = "no_fallback"
 SPARSE_ERROR = "sparse_error"
+POINT_OFFSET = "point_offset"
 
 
 class FuseSettings(Protocol):
@@ -109,6 +116,7 @@ class ChoiceSettings(Protocol):
 
     scale_min_points: int
     fallback_max_sparse_error: float
+    point_max_offset: float
 
 
 def neighbours(frame: str, pick_number: int, trusted: Mapping[str, int], window: int,
@@ -308,22 +316,65 @@ def sparse_error(scale_points_z: np.ndarray, walls_depth_at_points: np.ndarray) 
     walls_z = np.asarray(walls_depth_at_points, dtype=np.float64).reshape(-1)
     if point_z.shape != walls_z.shape:
         raise ValueError("sparse_error: one Walls_Depth per Scale_Point")
-    counts = _has_depth(point_z) & _has_depth(walls_z)
+    counts = _counted_points(point_z, walls_z)
     if not counts.any():
         return math.nan
     return float(np.median(np.abs(np.log(walls_z[counts] / point_z[counts]))))
 
 
+def point_offset(scale_points_z: np.ndarray, walls_depth_at_points: np.ndarray
+                 ) -> tuple[float, int]:
+    """The Point_Offset, the signed median over the Scale_Points of ln(z / z_point), and the
+    number of points it is over, with z the Walls_Depth at each point's pixel,
+    `walls_depth_at_points`, and z_point its camera-space z, `scale_points_z`, both (n,) (the
+    change of 1 December 2026).
+
+    The points are sparse_error's: those whose z and z_point are finite and above 0. Below 0 the
+    Walls_Depth sits nearer than the points, above 0 farther. (NaN, 0) when no point counts.
+    """
+    point_z = np.asarray(scale_points_z, dtype=np.float64).reshape(-1)
+    walls_z = np.asarray(walls_depth_at_points, dtype=np.float64).reshape(-1)
+    if point_z.shape != walls_z.shape:
+        raise ValueError("point_offset: one Walls_Depth per Scale_Point")
+    counts = _counted_points(point_z, walls_z)
+    if not counts.any():
+        return math.nan, 0
+    return (float(np.median(np.log(walls_z[counts] / point_z[counts]))),
+            int(np.count_nonzero(counts)))
+
+
+def _counted_points(point_z: np.ndarray, walls_z: np.ndarray) -> np.ndarray:
+    """The Scale_Points whose z and Walls_Depth are both finite and above 0."""
+    return _has_depth(point_z) & _has_depth(walls_z)
+
+
 def frame_choice(trusted: bool, timed_out: bool, has_fallback: bool,
                  sparse_error: float | None, scale_points: int,
-                 settings: ChoiceSettings) -> tuple[str, str | None]:
-    """A Prior_Frame's outcome and, for `depth_prior`, its reason (Req 17.2–17.5, D1, A14, C5).
+                 settings: ChoiceSettings, *, offset: float | None) -> tuple[str, str | None]:
+    """A Prior_Frame's outcome and, for `depth_prior`, its reason (Req 17.2–17.5, D1, A14, C5,
+    the change of 1 December 2026).
 
     `trusted` is whether its Frame_Solve passed its Self_Check, `timed_out` whether it is a
     Timed_Out_Frame, `has_fallback` whether it got a Fallback_Depth, `sparse_error` its
-    Sparse_Error or None, and `scale_points` its number of Scale_Points. Gives (`passed`, None),
-    (`fallback`, None) or (`depth_prior`, `timed_out` | `no_fallback` | `sparse_error`).
+    Sparse_Error or None, `scale_points` its number of Scale_Points, and `offset` its
+    Point_Offset, or None when it has none over at least point_min_points points. Gives
+    (`passed`, None), (`fallback`, None) or (`depth_prior`, `timed_out` | `no_fallback` |
+    `sparse_error` | `point_offset`). A frame the rest would give a Walls_Prior keeps its
+    Depth_Prior when |offset| is above point_max_offset.
     """
+    outcome, reason = _first_choice(trusted, timed_out, has_fallback, sparse_error, scale_points,
+                                    settings)
+    if outcome == DEPTH_PRIOR or offset is None or not math.isfinite(offset):
+        return outcome, reason
+    if abs(offset) > settings.point_max_offset:
+        return DEPTH_PRIOR, POINT_OFFSET
+    return outcome, reason
+
+
+def _first_choice(trusted: bool, timed_out: bool, has_fallback: bool,
+                  sparse_error: float | None, scale_points: int,
+                  settings: ChoiceSettings) -> tuple[str, str | None]:
+    """frame_choice before the Point_Offset check (Req 17.2–17.5, D1, A14, C5)."""
     if trusted and timed_out:
         raise ValueError("frame_choice: a Timed_Out_Frame can't be a Trusted_Frame")
     if timed_out:

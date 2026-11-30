@@ -1343,6 +1343,7 @@ at each pixel, where (x, y) are the pixel's normalised coordinates, ((u − cx) 
 - A trusted frame gets a walls prior from its walls depth.
 - A failed frame with a fallback depth gets a walls prior from it when its sparse error, the median over its scale points of |ln(walls depth / the point's camera z)|, is at most `fallback_max_sparse_error` (0.1), or when it has fewer than `scale_min_points` scale points.
 - A failed frame with a fallback depth whose sparse error is above `fallback_max_sparse_error`, a failed frame with no fallback depth, and a frame that timed out get a depth prior copy.
+- Then every frame the rules above give a walls prior, passed or fallback, is checked against its own camera-solve points: its point offset is the signed median over its scale points of ln(walls depth / the point's camera z), over the points where both are finite and above 0. When there are at least `point_min_points` (10) such points and the point offset is more than `point_max_offset` (3 %) from 0, the whole walls depth sits nearer or farther than the camera solve puts the frame, and the frame gets a depth prior copy instead.
 
 **Time and workers.** The step's stop time is the earlier of its start plus its preset's `max_minutes` and the cap deadline minus its preset's `train_reserve_minutes`, or its start plus `max_minutes` with no cap deadline. The solve cutoff is `finish_minutes` (3) before it. The frames are solved in the solve order, first, last, middle, then the quarters and so on, so a run that's cut off still covers the whole video. No frame's solve starts at or after the solve cutoff, and the solves still running then are ended, and their frames time out. A frame that timed out still serves as a source of the frames still solving. The cross-frame stages and the writes run after the solves, with no cutoff of their own: `finish_minutes` is the time they're meant to fit in. The worker pool has `workers` processes, or one per vCPU the process may use when `workers` is 0, never more than the prior frames. The workers are started with `spawn`, so none inherits the depth step's GPU state, and each runs numpy and OpenCV on one thread, so the workers don't fight over the vCPUs. The same inputs give the same walls priors, bit for bit, whatever the number of workers, when no frame times out.
 
@@ -1377,7 +1378,7 @@ out/
 The walls prior files and the walls index are exactly the prior format of "Step: depth", at the depth step's prior size, written with the format's own writers, `write_prior` and `write_index`, so the train step reads them with `read_prior_set(work/walls, model)` and no new code, and the format gains no field. The walls index is the depth index, `work/depth/depth.json`, copied unchanged: its camera, its prior size, its `metres_per_unit` and every entry with its pose and fit fields, in its order. Every prior frame gets exactly one walls prior file, so the index lists exactly the files there are.
 
 - A walls prior made from a walls depth keeps every pixel of its depth prior's `mask`, and adds each pixel off it that the correction gave a depth, so no prior pixel is dropped. Its `inverse_depth` is the float32 of 1 / the walls depth at each marked pixel, and 0 at every other. Its `normal` is the unit normal facing the camera that the change, the facet's change, the fallback or the flatten gave the pixel. A pixel of the depth prior's mask whose new inverse depth isn't finite and above 0 keeps its depth prior's `inverse_depth` and `normal`, and one whose new normal isn't finite or has a length of 0 keeps its depth prior's `normal`. An added pixel whose new normal isn't finite or has a length of 0 gets 0s, which the prior format allows and which give the normal terms no pull there.
-- A depth prior copy holds its depth prior's `inverse_depth`, `normal` and `mask`, each unchanged, bit for bit. A frame gets one when it timed out, when it failed its self-check and got no fallback depth, and when it has at least `scale_min_points` scale points and its fallback depth is off them by a sparse error above `fallback_max_sparse_error`, as the per-frame choice above says.
+- A depth prior copy holds its depth prior's `inverse_depth`, `normal` and `mask`, each unchanged, bit for bit. A frame gets one when it timed out, when it failed its self-check and got no fallback depth, when it has at least `scale_min_points` scale points and its fallback depth is off them by a sparse error above `fallback_max_sparse_error`, and when its walls depth's point offset is more than `point_max_offset` from 0, as the per-frame choice above says.
 
 The step writes the walls prior files first, then removes the scratch folder and writes the walls record, then the demo images, and the walls index last of all, through `depth.json.tmp` and one rename, as the depth step does. So a reader that finds `work/walls/depth.json` finds every walls prior file, and a run that fails, at any point, leaves no `work/walls/depth.json`, so the train step reads `work/depth/`. The step runner empties `work/walls/` before the step runs, so no file from an earlier run is left.
 
@@ -1419,8 +1420,10 @@ Each object in `frames` holds:
 | `fallback_change` | The change (a, b, c, d) of the start depth the frame keeps: the fallback's fitted one, or its own solved change when it kept its own solve. |
 | `fallback_own_solve` | Whether the failed frame kept its own solve, because it lay within `own_solve_tolerance` of the fallback's evidence; `null` for a frame with no fallback stage. |
 | `outcome` | `"passed"`, `"fallback"` or `"depth_prior"`, the per-frame choice. |
-| `reason` | For `"depth_prior"`, why: `"timed_out"`, `"no_fallback"` or `"sparse_error"`, and `null` otherwise. |
+| `reason` | For `"depth_prior"`, why: `"timed_out"`, `"no_fallback"`, `"sparse_error"` or `"point_offset"`, and `null` otherwise. |
 | `sparse_error` | The sparse error of the frame's walls depth, `null` when it has no walls depth, fewer than `scale_min_points` scale points, or no scale point where the walls depth has a depth. |
+| `point_offset` | The signed median over the scale points of ln(walls depth / the point's camera z), below 0 when the walls depth sits nearer than the points; `null` when the frame has no walls depth or no scale point where the walls depth has a depth. |
+| `offset_points` | The number of scale points `point_offset` is over, `null` when the frame has no walls depth. |
 
 A frame that timed out has `null` for every field from `sources` to `applied_facets`, but its `m`. A frame with too few sources has its `sources`, `source_frames`, `source_seconds`, `passed`, `facets`, `facet_changes` and an empty `applied_facets`, and `null` for the passes' fields, from `first_scale` to `tile_high_count`.
 
@@ -1503,6 +1506,8 @@ A frame that timed out has `null` for every field from `sources` to `applied_fac
 | `despeckle_min_valid` | `[walls]` | `9` | The fewest valid pixels the despeckle's window needs. |
 | `despeckle_tolerance` | `[walls]` | `0.03` | A pixel more than this share off its window's median takes the median. |
 | `fallback_max_sparse_error` | `[walls]` | `0.1` | A fallback depth whose sparse error is above this drops to a depth prior copy. |
+| `point_max_offset` | `[walls]` | `0.03` | A passed or fallback frame whose point offset is more than this from 0 drops to a depth prior copy. |
+| `point_min_points` | `[walls]` | `10` | The fewest scale points with a walls depth the point offset check needs; a frame with fewer isn't checked. |
 | `finish_minutes` | `[walls]` | `3` | The solve cutoff comes this many minutes before the stop time, left for the cross-frame stages and the writes. |
 | `workers` | `[walls]` | `0` | The worker processes. 0 means one per vCPU the process may use. Untested on real footage. |
 | `demo_frames` | `[walls]` | `3` | The demo images written. 0 writes none. Untested on real footage. |
@@ -1523,10 +1528,10 @@ The real `config.toml` has a comment on the line directly above every key.
 
 ### Step report fields
 
-- `settings`: the 89 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
+- `settings`: the 91 settings in `[walls]` and the preset's `max_minutes` and `train_reserve_minutes`.
 - `counts.images`: the prior frames.
 - `counts.solved_images`: the prior frames whose solve ended, passed or failed.
-- `counts.passed_images`: the trusted frames, which passed their self-check.
+- `counts.passed_images`: the trusted frames, which passed their self-check, that also passed the point offset check and kept their walls prior. Until the per-frame choice it counts every trusted frame.
 - `counts.fallback_images`: the failed frames whose walls prior was made from a fallback depth.
 - `counts.depth_prior_images`: the depth prior copies.
 - `counts.timed_out_images`: the frames that timed out.

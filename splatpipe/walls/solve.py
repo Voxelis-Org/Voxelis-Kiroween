@@ -66,7 +66,7 @@ Task 9 writes the other half, what a worker runs (C4, Req 4.8, 5.2, 5.3, 14.4):
                        -> flat_depth.npy, walls_normal.npy
       despeckle_stage  flat_depth.npy -> walls_depth.npy
       choice_stage     every Prior_Frame: walls_depth.npy and scale_points.npy -> its outcome,
-                       reason and Sparse_Error, given back, not written
+                       reason, Sparse_Error and Point_Offset, given back, not written
 
   A Timed_Out_Frame gets no stage task after the solve, but keeps its scratch arrays, so it
   stayed a Source_Frame for the frames still solving (Req 4.7, 4.8). Small results, the
@@ -93,6 +93,7 @@ from splatpipe.train.colmap import Camera
 from splatpipe.train.scene import scaled_intrinsics
 from splatpipe.walls.crossframe import (ChoiceSettings, CorrectSettings, FuseSettings,
                                         correct_frame, despeckle_frame, frame_choice, fuse_frame,
+                         point_offset,
                                         projected_values, sparse_error)
 from splatpipe.walls.facets import (Facet, FacetChange, FacetSettings, apply_facet_change,
                                     cut_facets, own_change_gap, refit_facet)
@@ -665,25 +666,35 @@ class ChoiceTask:
 
 @dataclass(frozen=True)
 class ChoiceResult:
-    """A Prior_Frame's outcome, reason and Sparse_Error, for the Walls_Record (Req 17.10)."""
+    """A Prior_Frame's outcome, reason, Sparse_Error and Point_Offset, for the Walls_Record
+    (Req 17.10, the change of 1 December 2026)."""
     name: str
     outcome: str                    # passed, fallback or depth_prior
-    reason: str | None              # timed_out, no_fallback or sparse_error for depth_prior
+    reason: str | None              # timed_out, no_fallback, sparse_error or point_offset
     sparse_error: float | None      # None with no Walls_Depth or too few Scale_Points
+    point_offset: float | None = None  # None with no Walls_Depth or no point that counts
+    offset_points: int | None = None   # the points the Point_Offset is over
 
 
 def choice_stage(task: ChoiceTask) -> ChoiceResult:
     """The frame's Sparse_Error, from its walls_depth.npy at its Scale_Points when it has a
-    Walls_Depth and at least scale_min_points of them, and its outcome (Req 17, A14, C5)."""
-    error = None
-    if task.has_walls_depth and task.scale_points >= task.settings.scale_min_points:
+    Walls_Depth and at least scale_min_points of them, its Point_Offset when it has a
+    Walls_Depth, and its outcome, in which a Point_Offset over at least point_min_points points
+    counts (Req 17, A14, C5, the change of 1 December 2026)."""
+    error, offset, count = None, None, None
+    if task.has_walls_depth:
         folder = frame_folder(task.scratch, task.name)
-        points = np.asarray(_load(folder, SCALE_POINTS))
+        points = np.asarray(_load(folder, SCALE_POINTS)).reshape(-1, 3)
         rows, columns = points[:, 0].astype(np.int64), points[:, 1].astype(np.int64)
-        error = sparse_error(points[:, 2], np.asarray(_load(folder, WALLS_DEPTH))[rows, columns])
+        at_points = np.asarray(_load(folder, WALLS_DEPTH))[rows, columns]
+        if task.scale_points >= task.settings.scale_min_points:
+            error = sparse_error(points[:, 2], at_points)
+        found, count = point_offset(points[:, 2], at_points)
+        offset = found if count > 0 else None
+    checked = offset if count is not None and count >= task.settings.point_min_points else None
     outcome, reason = frame_choice(task.trusted, task.timed_out, task.has_fallback, error,
-                                   task.scale_points, task.settings)
-    return ChoiceResult(task.name, outcome, reason, error)
+                                   task.scale_points, task.settings, offset=checked)
+    return ChoiceResult(task.name, outcome, reason, error, offset, count)
 
 
 def load_walls(scratch: Path, name: str) -> tuple[np.ndarray, np.ndarray]:

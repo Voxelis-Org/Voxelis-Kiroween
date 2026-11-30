@@ -60,7 +60,8 @@ FRAME_FIELDS = {"name", "pick_number", "scene_scale", "scale_points", "sources",
                 "first_scale", "change", "m", "band_weights", "halves_difference", "tile_low",
                 "tile_high", "tile_low_count", "tile_high_count", "passed", "facets",
                 "facet_changes", "applied_facets", "fallback", "fallback_coverage",
-                "fallback_change", "fallback_own_solve", "outcome", "reason", "sparse_error", "source_frames"}
+                "fallback_change", "fallback_own_solve", "outcome", "reason", "sparse_error",
+                "point_offset", "offset_points", "source_frames"}
 PRIOR_ARRAYS = ("inverse_depth", "normal", "mask")
 CAP_DEADLINE_ENV = "SPLATPIPE_CAP_DEADLINE"
 STALE_DEMO = "out/walls/stale.jpg"  # a Walls_Demo an earlier run left
@@ -566,7 +567,7 @@ def test_a_run_cut_off_after_two_solves_copies_the_depth_priors_of_its_timed_out
         "The walls step ran out of time for 10 of 12 frames: it had to stop solving frames in "
         f"time to be done by {stop.strftime('%Y-%m-%d %H:%M:%S')} UTC, which the train step's "
         "train_reserve_minutes before the cap deadline set. Those frames keep their depth prior.",
-        "2 of 12 frames passed the walls step's self-check and were corrected from their own "
+        "2 of 12 frames passed the walls step's checks and were corrected from their own "
         "solve. Of the others, 0 got a walls prior from a fallback depth and 10 kept their "
         "depth prior unchanged."]
 

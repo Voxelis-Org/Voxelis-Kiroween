@@ -1,4 +1,4 @@
-"""The Walls_Step's settings: the 89 Shared_Settings of [walls] and the Preset's two, checked.
+"""The Walls_Step's settings: the 91 Shared_Settings of [walls] and the Preset's two, checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [walls], [walls.<preset>] and the key (Req 3.6). Each kind of value
@@ -135,6 +135,8 @@ class WallsSettings:
     despeckle_min_valid: int
     despeckle_tolerance: float
     fallback_max_sparse_error: float
+    point_max_offset: float
+    point_min_points: int
     # The time budget, the workers and the demos.
     finish_minutes: float
     workers: int
@@ -284,6 +286,8 @@ _SHARED: dict[str, _Kind] = {
     "despeckle_min_valid": _WHOLE_ABOVE_ZERO,  # at most despeckle_window², a cross-check
     "despeckle_tolerance": _ZERO_OR_MORE,
     "fallback_max_sparse_error": _NUMBER_ABOVE_ZERO,
+    "point_max_offset": _ZERO_OR_MORE,
+    "point_min_points": _WHOLE_ABOVE_ZERO,
     "finish_minutes": _ZERO_OR_MORE,  # below the Preset's max_minutes, a cross-check
     "workers": _WHOLE_ZERO_OR_MORE,
     "demo_frames": _WHOLE_ZERO_OR_MORE,

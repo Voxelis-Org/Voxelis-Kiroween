@@ -909,6 +909,10 @@ despeckle_min_valid = 9
 despeckle_tolerance = 0.03
 # A fallback depth whose sparse error is above this drops to the depth prior.
 fallback_max_sparse_error = 0.1
+# A passed or fallback frame whose walls depth sits more than this off its own camera-solve points, as the signed median of ln(depth / point z), keeps its depth prior.
+point_max_offset = 0.03
+# Fewest of its own points that check needs; with fewer the frame isn't checked.
+point_min_points = 10
 # The solve cutoff comes this many minutes before the step's stop time, below every preset's max_minutes.
 finish_minutes = 3
 # Worker processes; 0 means every vCPU. Default untested on real footage.
