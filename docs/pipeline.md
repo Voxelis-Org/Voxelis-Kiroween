@@ -319,7 +319,7 @@ The laptop commands, each run as `uv run python -m cloud.<name>`:
 
 | Command | What it does |
 |---|---|
-| `cloud.start <video> [--start S] [--end E] [--preset P]` | Makes the job, checks the repo is committed and the machine image is current, quotes the machine, the expected time and the rough cost, and after the yes uploads the video, the code and the job record and launches one machine. Paid; uses the runner profile. |
+| `cloud.start <video> [--start S] [--end E] [--preset P] [--from-job ID]` | Makes the job, checks the repo is committed and the machine image is current, quotes the machine, the expected time and the rough cost, and after the yes uploads the video, the code and the job record and launches one machine. With `--from-job`, it first checks that job ID has frames, cameras and depth reports in the bucket, and uploads `input/from_job.json` naming it; on the machine, the runner copies that job's `work/frames`, `work/cameras`, `work/depth`, their reports with the new job's id, and `out/cameras.json` into the new job, so `run_job` skips those steps and runs only the ones after them. Paid; uses the runner profile. |
 | `cloud.status <job-id>` | Reads the job summary and reports from the bucket and reports the job's progress. Free; read profile. |
 | `cloud.download <job-id>` | Fetches the job's `out/` and reports into `data/jobs/<job-id>/out/`. Free; read profile. |
 | `cloud.list` | Lists our machines that aren't terminated, with each one's type, state and launch time. Free; read profile. |
