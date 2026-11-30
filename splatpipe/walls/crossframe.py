@@ -38,9 +38,10 @@ correction also fills a pixel with no depth where the trusted frames agree on on
   Projected_Values from the Neighbour_Frames' Fused_Depths, at every pixel of the frame, a pixel
   whose depth z has |ln(z / M)| above correction_tolerance takes M, and a pixel with no depth
   takes M where there is one.
-- despeckle_frame (Req 16.4): for each Covered_Pixel on a Facet, the despeckle_window ×
-  despeckle_window window centred on it, cut at the image's border, has as valid pixels its
-  Covered_Pixels with a finite depth above 0, the pixel itself included. When there are at least
+- despeckle_frame (Req 16.4, the change of 1 December 2026): for each pixel of the whole frame
+  with a finite depth above 0, the despeckle_window × despeckle_window window centred on it, cut
+  at the image's border, has as valid pixels its pixels with a finite depth above 0, the pixel
+  itself included, the ones the correction filled too. When there are at least
   despeckle_min_valid and the pixel's depth z has |z / M − 1| above despeckle_tolerance, M the
   valid pixels' median, the pixel takes M. The window is gathered one offset at a time, each
   offset vectorised over every pixel, and the median is exact, so a pixel left alone keeps its
@@ -233,28 +234,26 @@ def correct_frame(depth: np.ndarray, projected: np.ndarray,
     return np.where(takes, target, depth)
 
 
-def despeckle_frame(depth: np.ndarray, covered: np.ndarray, window: int, min_valid: int,
-                    tolerance: float, in_facets: np.ndarray) -> np.ndarray:
-    """A Prior_Frame's Walls_Depth after the despeckle, (h, w) float64 (Req 16.4).
+def despeckle_frame(depth: np.ndarray, window: int, min_valid: int,
+                    tolerance: float) -> np.ndarray:
+    """A Prior_Frame's Walls_Depth after the despeckle, (h, w) float64 (Req 16.4, the change of
+    1 December 2026).
 
-    For each Covered_Pixel of `covered` in one of the frame's Facets, `in_facets`, the `window` ×
-    `window` (despeckle_window) window centred on it, cut at the border, has as valid pixels its
-    Covered_Pixels with a finite depth above 0, the pixel itself included. When there are at
-    least `min_valid` (despeckle_min_valid) and the pixel's depth z has |z / M − 1| above
-    `tolerance` (despeckle_tolerance), M the valid pixels' exact median, the pixel takes M. Every
-    other pixel keeps its depth, bit for bit, so a pixel off the Facets keeps the frame's own
-    change.
+    For each pixel of the whole frame with a finite depth above 0, the `window` × `window`
+    (despeckle_window) window centred on it, cut at the border, has as valid pixels its pixels
+    with a finite depth above 0, the pixel itself included. When there are at least `min_valid`
+    (despeckle_min_valid) and the pixel's depth z has |z / M − 1| above `tolerance`
+    (despeckle_tolerance), M the valid pixels' exact median, the pixel takes M. Every other pixel
+    keeps its depth, bit for bit, and a pixel with no depth gets none.
     """
     depth = np.asarray(depth, dtype=np.float64)
-    covered = np.asarray(covered, dtype=bool)
     if window < 1 or window % 2 == 0:
         raise ValueError("despeckle_frame: the window must be an odd whole number")
-    median, count = _median_last(_window_stack(np.where(covered & _has_depth(depth), depth,
-                                                        np.nan), window))
+    has = _has_depth(depth)
+    median, count = _median_last(_window_stack(np.where(has, depth, np.nan), window))
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         off = np.abs(depth / median - 1.0) > tolerance
-    movable = covered & np.asarray(in_facets, dtype=bool)
-    return np.where(movable & (count >= min_valid) & off, median, depth)
+    return np.where(has & (count >= min_valid) & off, median, depth)
 
 
 def _window_stack(valid_depth: np.ndarray, window: int) -> np.ndarray:

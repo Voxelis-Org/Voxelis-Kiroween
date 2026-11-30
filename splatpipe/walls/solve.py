@@ -55,17 +55,16 @@ Task 9 writes the other half, what a worker runs (C4, Req 4.8, 5.2, 5.3, 14.4):
   frame overwrites what another frame of the same stage still reads, and the order the workers
   take the frames in changes nothing (Req 14.4, A11):
 
-      fuse_stage       Trusted_Frames: current_depth.npy, its neighbours' too, facets.npy
+      fuse_stage       Trusted_Frames: current_depth.npy, its neighbours' too
                        -> fused_depth.npy
       (world planes)   once, on the main process, from the Facets and fused_depth.npy (D15)
       fallback_stage   Failed_Frames: start_depth.npy, prior_normal.npy, its neighbours'
                        fused_depth.npy -> fallback_depth.npy, fallback_normal.npy, when it has one
-      correct_stage    frames with a Walls_Depth: fused_depth.npy and current_depth.npy, or
-                       fallback_depth.npy, its neighbours' fused_depth.npy, facets.npy
-                       -> corrected_depth.npy
+      correct_stage    frames with a Walls_Depth: fused_depth.npy or fallback_depth.npy, its
+                       neighbours' fused_depth.npy -> corrected_depth.npy
       flatten_stage    corrected_depth.npy, current_normal.npy or fallback_normal.npy, the Facets
                        -> flat_depth.npy, walls_normal.npy
-      despeckle_stage  flat_depth.npy, facets.npy -> walls_depth.npy
+      despeckle_stage  flat_depth.npy -> walls_depth.npy
       choice_stage     every Prior_Frame: walls_depth.npy and scale_points.npy -> its outcome,
                        reason and Sparse_Error, given back, not written
 
@@ -468,11 +467,6 @@ class FuseTask:
     settings: FuseSettings
 
 
-def facet_pixels(folder: Path) -> np.ndarray:
-    """The Prior_Frame's pixels in one of its Facets, (ph, pw) bool, from facets.npy."""
-    return np.asarray(_load(folder, FACETS)) != _NO_FACET
-
-
 def fuse_stage(task: FuseTask) -> str:
     """Fuse the Trusted_Frame's Solved_Depth with its Neighbour_Frames' Solved_Depths at every
     pixel, writing fused_depth.npy, and give its name (Req 14.3)."""
@@ -642,14 +636,13 @@ class DespeckleTask:
 
 
 def despeckle_stage(task: DespeckleTask) -> str:
-    """Despeckle the frame's flattened depth, writing walls_depth.npy, its Walls_Depth, and give
-    its name (Req 16.4)."""
+    """Despeckle the frame's flattened depth over the whole frame, writing walls_depth.npy, its
+    Walls_Depth, and give its name (Req 16.4, the change of 1 December 2026)."""
     folder = frame_folder(task.scratch, task.name)
     settings = task.settings
     _save(folder, WALLS_DEPTH,
-          despeckle_frame(_load(folder, FLAT_DEPTH), _load(folder, COVERED),
-                          settings.despeckle_window, settings.despeckle_min_valid,
-                          settings.despeckle_tolerance, facet_pixels(folder)))
+          despeckle_frame(_load(folder, FLAT_DEPTH), settings.despeckle_window,
+                          settings.despeckle_min_valid, settings.despeckle_tolerance))
     return task.name
 
 

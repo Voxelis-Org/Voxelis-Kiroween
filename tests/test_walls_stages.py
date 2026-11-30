@@ -24,7 +24,7 @@ from splatpipe.walls.inputs import (CORRECTED_DEPTH, COVERED, CURRENT_DEPTH, FAL
 from splatpipe.walls.settings import WallsSettings, read_settings
 from splatpipe.walls.solve import (LOW_COVERAGE, PROJECTION, CorrectTask, DespeckleTask,
                                    FallbackTask, FuseTask, correct_stage, despeckle_stage,
-                                   facet_pixels, fallback_stage, fuse_stage, save_facets)
+                                   fallback_stage, fuse_stage, save_facets)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_WALLS = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["walls"]
@@ -66,13 +66,6 @@ def _scratch(tmp_path: Path, neighbour_factor: float) -> Path:
 
 def _load(scratch: Path, file_name: str) -> np.ndarray:
     return np.load(frame_folder(scratch, FRAME) / file_name)
-
-
-def test_facet_pixels_are_the_facets_from_facets_npy(tmp_path: Path) -> None:
-    scratch = _scratch(tmp_path, 1.05)
-    on = facet_pixels(frame_folder(scratch, FRAME))
-    assert on.shape == (HEIGHT, WIDTH)
-    assert on[:, :FACET_COLUMNS].all() and not on[:, FACET_COLUMNS:].any()
 
 
 def test_the_fuse_stage_fuses_every_pixel(tmp_path: Path) -> None:
@@ -118,14 +111,19 @@ def test_the_correct_stage_fills_pixels_off_the_frames_own_mask(tmp_path: Path) 
     np.testing.assert_allclose(_correct(scratch, trusted=True), 2.1, rtol=1e-12)
 
 
-def test_the_despeckle_stage_despeckles_only_the_facet(tmp_path: Path) -> None:
+def test_the_despeckle_stage_despeckles_the_whole_frame(tmp_path: Path) -> None:
+    """A spike on the Facet and one off it both take their window's median, and so does a spike
+    on a pixel off the Covered_Pixels that the correction filled."""
     scratch = _scratch(tmp_path, 1.0)
+    covered = np.ones((HEIGHT, WIDTH), dtype=bool)
+    covered[:, -3:] = False
+    _save(scratch, FRAME, COVERED, covered)
     flat = DEPTH.copy()
-    flat[5, 3], flat[5, 12] = 3.0, 3.0   # a spike on the Facet and one off it
+    flat[5, 3], flat[5, 12], flat[5, WIDTH - 2] = 3.0, 3.0, 3.0
     _save(scratch, FRAME, FLAT_DEPTH, flat)
     despeckle_stage(DespeckleTask(name=FRAME, scratch=scratch, settings=SETTINGS))
     walls = _load(scratch, WALLS_DEPTH)
-    assert walls[5, 3] == 2.0 and walls[5, 12] == 3.0
+    assert walls[5, 3] == 2.0 and walls[5, 12] == 2.0 and walls[5, WIDTH - 2] == 2.0
 
 
 # The fallback stage (the change of 1 December 2026)

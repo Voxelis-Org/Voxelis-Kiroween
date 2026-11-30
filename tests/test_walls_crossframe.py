@@ -246,11 +246,6 @@ def test_the_real_fuse_settings_are_the_decided_ones() -> None:
     assert (SETTINGS.fuse_tolerance, SETTINGS.fuse_min_values) == (0.1, 3)
 
 
-def everywhere(shape: tuple[int, ...]) -> np.ndarray:
-    """Every pixel in a Facet."""
-    return np.ones(shape, dtype=bool)
-
-
 def log_median(values: list[float]) -> float:
     """exp of the median of the values' ln, as the fuse takes it."""
     return math.exp(statistics.median([math.log(value) for value in values]))
@@ -359,23 +354,21 @@ def test_the_real_despeckle_settings_are_the_decided_ones() -> None:
             SETTINGS.despeckle_tolerance) == (5, 9, 0.03)
 
 
-def _despeckle_oracle(depth: np.ndarray, covered: np.ndarray, window: int, min_valid: int,
-                      tolerance: float, in_facets: np.ndarray | None = None) -> np.ndarray:
-    """Req 16.4 with plain loops, every window read from `depth` as it came in, moving only the
-    pixels in `in_facets`, every pixel when it's None."""
+def _despeckle_oracle(depth: np.ndarray, window: int, min_valid: int,
+                      tolerance: float) -> np.ndarray:
+    """Req 16.4 with plain loops over the whole frame, every window read from `depth` as it came
+    in, moving only pixels with a finite depth above 0."""
     height, width = depth.shape
     half = window // 2
     out = depth.copy()
     for row in range(height):
         for column in range(width):
-            if not covered[row, column]:
-                continue
-            if in_facets is not None and not in_facets[row, column]:
+            if not (math.isfinite(depth[row, column]) and depth[row, column] > 0):
                 continue
             valid = [float(depth[r, c])
                      for r in range(max(row - half, 0), min(row + half + 1, height))
                      for c in range(max(column - half, 0), min(column + half + 1, width))
-                     if covered[r, c] and math.isfinite(depth[r, c]) and depth[r, c] > 0]
+                     if math.isfinite(depth[r, c]) and depth[r, c] > 0]
             if len(valid) < min_valid:
                 continue
             median = statistics.median(valid)
@@ -384,49 +377,41 @@ def _despeckle_oracle(depth: np.ndarray, covered: np.ndarray, window: int, min_v
     return out
 
 
-def _despeckle(depth: np.ndarray, covered: np.ndarray,
-               in_facets: np.ndarray | None = None) -> np.ndarray:
-    return despeckle_frame(depth, covered, SETTINGS.despeckle_window,
-                           SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance,
-                           everywhere(depth.shape) if in_facets is None else in_facets)
+def _despeckle(depth: np.ndarray) -> np.ndarray:
+    return despeckle_frame(depth, SETTINGS.despeckle_window, SETTINGS.despeckle_min_valid,
+                           SETTINGS.despeckle_tolerance)
 
 
-def test_despeckle_leaves_a_spike_off_the_facets() -> None:
-    """A spike off the frame's Facets keeps its depth, bit for bit, and the same spike on a
-    Facet moves to its window's median, which reads the pixels off the Facets too."""
+def test_despeckle_moves_every_spike_in_the_frame() -> None:
+    """Two spikes anywhere in the frame both move to their window's median: there is no facet
+    limit."""
     depth = np.full((7, 7), 2.0)
     depth[3, 3], depth[1, 1] = 3.0, 3.5
-    covered = np.ones((7, 7), dtype=bool)
-    on_facet = np.zeros((7, 7), dtype=bool)
-    on_facet[2:5, 2:5] = True    # the spike at (3, 3) is on it, the one at (1, 1) isn't
-    got = _despeckle(depth, covered, on_facet)
-    assert got[3, 3] == 2.0 and got[1, 1] == 3.5
-    expected = _despeckle_oracle(depth, covered, SETTINGS.despeckle_window,
-                                 SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance,
-                                 on_facet)
+    got = _despeckle(depth)
+    assert got[3, 3] == 2.0 and got[1, 1] == 2.0
+    expected = _despeckle_oracle(depth, SETTINGS.despeckle_window,
+                                 SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance)
     assert same_bits(got, expected)
 
 
 def test_despeckle_moves_a_lone_spike_to_its_windows_median() -> None:
     depth = np.full((7, 7), 2.0)
     depth[3, 3] = 3.0
-    covered = np.ones((7, 7), dtype=bool)
     before = depth.copy()
-    got = _despeckle(depth, covered)
+    got = _despeckle(depth)
     assert same_bits(got, np.full((7, 7), 2.0))
     assert same_bits(depth, before)
 
 
 def test_despeckle_reads_every_window_from_before_the_stage() -> None:
-    # Two spikes side by side, and a few uncovered pixels, so a change made in place would move
-    # its neighbours' medians.
+    # Two spikes side by side, and a few pixels with no depth, so a change made in place would
+    # move its neighbours' medians.
     rows, columns = np.mgrid[0:7, 0:7]
     depth = 2.0 + 0.004 * rows + 0.003 * columns
     depth[3, 3], depth[3, 4], depth[5, 1] = 3.0, 2.9, 1.5
-    covered = np.ones((7, 7), dtype=bool)
-    covered[0, 6] = covered[6, 0] = False
-    got = _despeckle(depth, covered)
-    expected = _despeckle_oracle(depth, covered, SETTINGS.despeckle_window,
+    depth[0, 6] = depth[6, 0] = NAN
+    got = _despeckle(depth)
+    expected = _despeckle_oracle(depth, SETTINGS.despeckle_window,
                                  SETTINGS.despeckle_min_valid, SETTINGS.despeckle_tolerance)
     assert not same_bits(expected, depth)   # the case does move pixels
     assert same_bits(got, expected)
@@ -436,8 +421,7 @@ def test_despeckle_cuts_the_window_at_the_border() -> None:
     rows, columns = np.mgrid[0:6, 0:6]
     depth = 2.0 + 0.01 * (rows + columns)
     depth[0, 0] = 5.0
-    covered = np.ones((6, 6), dtype=bool)
-    got = _despeckle(depth, covered)
+    got = _despeckle(depth)
     # The corner's window is cut to rows 0 to 2 and columns 0 to 2: 9 valid pixels, as many as
     # despeckle_min_valid, whose r + c are 1, 1, 2, 2, 2, 3, 3, 4 and the spike, so its median,
     # the 5th, has r + c = 2.
@@ -449,20 +433,18 @@ def test_despeckle_leaves_a_pixel_whose_window_has_too_few_valid_pixels() -> Non
     rows, columns = np.mgrid[0:6, 0:6]
     depth = 2.0 + 0.01 * (rows + columns)
     depth[0, 0] = 5.0
-    covered = np.ones((6, 6), dtype=bool)
-    covered[2, 2] = False   # the corner's cut window now has 8 valid pixels, under 9
-    got = _despeckle(depth, covered)
+    depth[2, 2] = NAN   # the corner's cut window now has 8 valid pixels, under 9
+    got = _despeckle(depth)
     assert got[0, 0] == 5.0
-    # An uncovered pixel never moves, NaN or not.
-    depth[4, 4] = NAN
-    covered[4, 4] = False
-    assert math.isnan(_despeckle(depth, covered)[4, 4])
+    # A pixel with no depth gets none, whatever its window holds.
+    assert math.isnan(got[2, 2])
+    depth[4, 4] = 0.0
+    assert _despeckle(depth)[4, 4] == 0.0
 
 
 def test_despeckle_refuses_an_even_window() -> None:
     with pytest.raises(ValueError):
-        despeckle_frame(np.ones((4, 4)), np.ones((4, 4), dtype=bool), 4, 1, 0.03,
-                        everywhere((4, 4)))
+        despeckle_frame(np.ones((4, 4)), 4, 1, 0.03)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -507,7 +489,7 @@ def _stages(frames: dict[str, dict], order: list[str]) -> list[dict[str, np.ndar
     walls = {name: _ripple(frames[name]["pick"] + 1, fused[name], 0.1) for name in order}
     corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS)
                  for name in order}
-    despeckled = {name: _despeckle(corrected[name], frames[name]["covered"]) for name in order}
+    despeckled = {name: _despeckle(corrected[name]) for name in order}
     return [fused, corrected, despeckled]
 
 
@@ -599,10 +581,10 @@ def _bits(value: float) -> bytes:
 
 
 @st.composite
-def _despeckle_cases(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray, int, int, float]:
-    """A depth map 3 to 20 pixels wide and high of finite depths above 0, a random Covered mask,
-    an odd despeckle_window from 3 to 7, a despeckle_min_valid from 1 to its area and a
-    despeckle_tolerance from 0 to 1, sometimes the real one (0.03).
+def _despeckle_cases(draw: st.DrawFn) -> tuple[np.ndarray, int, int, float]:
+    """A depth map 3 to 20 pixels wide and high of finite depths above 0, with NaN, 0 or -1 at
+    random pixels that have no depth, an odd despeckle_window from 3 to 7, a despeckle_min_valid
+    from 1 to its area and a despeckle_tolerance from 0 to 1, sometimes the real one (0.03).
 
     The depths are a base times a factor per pixel, the factor mostly near 1 or exactly 1 so many
     pixels sit close to their window's median, and sometimes far from it so others don't."""
@@ -612,56 +594,54 @@ def _despeckle_cases(draw: st.DrawFn) -> tuple[np.ndarray, np.ndarray, int, int,
     factors = draw(arrays(np.float64, (height, width),
                           elements=st.one_of(st.just(1.0), st.floats(0.97, 1.03),
                                              st.floats(0.2, 5.0))))
-    covered = draw(arrays(np.bool_, (height, width)))
-    in_facets = draw(arrays(np.bool_, (height, width)))
+    has_depth = draw(arrays(np.bool_, (height, width)))
+    none = draw(st.sampled_from([NAN, 0.0, -1.0]))
     window = draw(st.sampled_from([3, 5, 7]))
     min_valid = draw(st.integers(1, window * window))
     tolerance = draw(st.one_of(st.just(SETTINGS.despeckle_tolerance), st.floats(0.0, 1.0)))
-    return base * factors, covered, in_facets, window, min_valid, tolerance
+    return np.where(has_depth, base * factors, none), window, min_valid, tolerance
 
 
-def _window_valid(depth: np.ndarray, covered: np.ndarray, row: int, column: int,
-                  window: int) -> list[float]:
+def _window_valid(depth: np.ndarray, row: int, column: int, window: int) -> list[float]:
     """The valid pixels of the window centred on (row, column), cut at the border, with loops."""
     height, width = depth.shape
     half = window // 2
     return [float(depth[r, c])
             for r in range(max(row - half, 0), min(row + half + 1, height))
             for c in range(max(column - half, 0), min(column + half + 1, width))
-            if covered[r, c] and math.isfinite(depth[r, c]) and depth[r, c] > 0]
+            if math.isfinite(depth[r, c]) and depth[r, c] > 0]
 
 
 @settings(max_examples=100, deadline=None)
 @given(_despeckle_cases())
 def test_property_6_the_despeckle_never_moves_a_steady_pixel(
-        case: tuple[np.ndarray, np.ndarray, np.ndarray, int, int, float]) -> None:
+        case: tuple[np.ndarray, int, int, float]) -> None:
     """Feature: walls, Property 6: The despeckle never moves a steady pixel.
 
     **Validates: Requirements 16.7**
 
-    Every uncovered pixel, every pixel off the frame's Facets, every Covered_Pixel whose window
-    has fewer than despeckle_min_valid valid pixels, and every Covered_Pixel whose depth z has
-    |z / M − 1| ≤ despeckle_tolerance, M its window's median by statistics.median, comes back bit
-    for bit.
+    Every pixel with no depth, every pixel whose window has fewer than despeckle_min_valid valid
+    pixels, and every pixel whose depth z has |z / M − 1| ≤ despeckle_tolerance, M its window's
+    median by statistics.median, comes back bit for bit, anywhere in the frame.
 
     No pixel near the tolerance's edge is left out: statistics.median's even-count median is
     (lo + hi) / 2 in float64, and |z / M − 1| here is the same float64 division, subtraction and
     abs that Req 16.4 states, so the oracle's edge is the requirement's to the last bit, with no
     rounding gap for a near-tie to fall in.
     """
-    depth, covered, in_facets, window, min_valid, tolerance = case
+    depth, window, min_valid, tolerance = case
     before = depth.copy()
-    got = despeckle_frame(depth, covered, window, min_valid, tolerance, in_facets)
+    got = despeckle_frame(depth, window, min_valid, tolerance)
     assert got.shape == depth.shape
     assert same_bits(depth, before)   # the stage writes a new array
     height, width = depth.shape
     for row in range(height):
         for column in range(width):
             z = float(before[row, column])
-            if not covered[row, column] or not in_facets[row, column]:
+            if not (math.isfinite(z) and z > 0):
                 steady = True
             else:
-                valid = _window_valid(before, covered, row, column, window)
+                valid = _window_valid(before, row, column, window)
                 steady = (len(valid) < min_valid
                           or abs(z / statistics.median(valid) - 1.0) <= tolerance)
             if steady:
