@@ -75,8 +75,8 @@ def stopped_message(frame: str | None) -> str:
     """Req 5.7's Readable_Error for a worker process that ended without its result, naming the
     Prior_Frame `frame` it had taken when that's known."""
     where = "its frames" if frame is None else f"the frame {frame!r}"
-    return (f"A worker process stopped while the walls step worked on {where}. The machine may "
-            "have run out of memory. The job goes on and trains on the depth priors.")
+    return (f"A worker process stopped while the walls step solved {where}. The machine may have "
+            "run out of memory. The job goes on and trains on the depth priors.")
 
 
 class WorkerStopped(ExpectedFailure):

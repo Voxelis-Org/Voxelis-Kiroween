@@ -743,8 +743,6 @@ min_gpu_memory_gb = 16
 [depth.quality]
 
 [walls]
-# Whether the walls step runs: false skips it with a line in its report, and training uses work/depth/.
-enabled = true
 # Long edge of the size the step scores at, in pixels. A smaller camera isn't scaled up.
 score_long_edge = 640
 # Sigma of the blur the high-pass takes away, in score-size pixels.
@@ -852,15 +850,13 @@ facet_min_z = 3.0
 # A facet isn't refitted when its own best change on the frame's third pass moves it less than this share from the frame's change; 0 refits every facet.
 facet_fit_tolerance = 0.0
 # Facet planes merge when their normals are within this many degrees, at most 90...
-plane_merge_degrees = 8.0
+plane_merge_degrees = 3.0
 # ... and their offsets within this share of the camera distance.
-plane_merge_offset = 0.04
+plane_merge_offset = 0.015
 # Fewest prior frames whose facets make a world plane.
 plane_min_frames = 3
 # Smallest share of the largest world plane's pixels a world plane needs, from 0 to 1.
 plane_min_share = 0.01
-# Most points of each facet the world planes' robust fits use, spread evenly over it.
-plane_fit_points = 1000
 # Most neighbour frames per prior frame.
 neighbour_frames = 12
 # Neighbour frames are within this many pick numbers.
@@ -907,56 +903,6 @@ despeckle_min_valid = 9
 despeckle_tolerance = 0.03
 # A fallback depth whose sparse error is above this drops to the depth prior.
 fallback_max_sparse_error = 0.1
-# The anchored planes. Facet normals within this many degrees make one direction, at most 90.
-anchor_degrees = 12.0
-# The camera solve's points on one direction's facets group by their offset along it, with this kernel width in cm.
-anchor_bandwidth_cm = 3.0
-# Fewest camera solve points of an anchored plane.
-anchor_min_points = 12
-# Fewest frames whose facets observed an anchored plane's points.
-anchor_min_frames = 3
-# An anchored plane is fitted through its group's points within this many cm of the group's offset...
-anchor_inlier_cm = 4.5
-# ... and those must sit within this many cm of it, as their median absolute deviation.
-anchor_max_spread_cm = 1.5
-# The points tilt the plane off their facets' direction only when they spread at least this many metres across it...
-anchor_tilt_spread_m = 0.3
-# ... and by at most this many degrees, at most 90.
-anchor_max_tilt_degrees = 5.0
-# A facet's own points: the points its frame observes inside it grown by this many prior pixels.
-own_grow_pixels = 2
-# A facet seeds a plane when at least this many own points...
-seed_min_points = 4
-# ... lie a median of at most this share off the plane's depth...
-seed_tolerance = 0.015
-# ... and at least this share of them within twice that, from 0 to 1.
-seed_share = 0.7
-# Side of the cells of a plane's region, the part of it its snapped facets cover, in cm.
-region_cell_cm = 5.0
-# A facet joins a plane when at least this share of its footprint on it falls in the region or next to it, from 0 to 1.
-region_overlap = 0.3
-# Passes of the growth; 0 snaps only the seeds.
-grow_passes = 3
-# A joining facet snaps only when at least this many camera solve points inside it lie within front_cm of the plane...
-grow_min_points = 3
-# ... and its depth prior lies a median of at most this share off the plane.
-grow_window = 0.08
-# A joining facet further off than grow_window, up to this share, loses its depth prior, at least grow_window.
-drop_window = 0.15
-# Camera solve points more than this many cm in front of the plane...
-front_cm = 8.0
-# ... inside the facet shrunk by this many prior pixels...
-front_shrink_pixels = 3
-# ... refuse the plane for the facet when there are more than this many...
-front_min_points = 3
-# ... and more than this share of the points within front_cm of it.
-front_share = 0.1
-# A facet moves only when none of its pixels would move more than this share of its depth.
-snap_max_move = 0.12
-# Only facets with at least this share of plain pixels change, from 0 to 1.
-plain_min_share = 0.8
-# A pixel is plain when its brightness gradient is below this. It matches [train]'s plain_gradient.
-plain_gradient = 0.02
 # The solve cutoff comes this many minutes before the step's stop time, below every preset's max_minutes.
 finish_minutes = 3
 # Worker processes; 0 means every vCPU. Default untested on real footage.

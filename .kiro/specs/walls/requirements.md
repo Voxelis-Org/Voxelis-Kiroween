@@ -1,19 +1,5 @@
 # Requirements Document
 
-## Change of 29 November 2026: flatten only
-
-Three real jobs on the same 60-second video showed that the step as specified below ruins objects: with walls priors on 31 or on all 139 frames, the splat had two switch boards, a see-through copy of the bed running into the wall and a smeared laptop, which the job without the walls step didn't. The frames whose walls prior put a surface on the most ghost splats were all walls frames, at pixels the walls prior had moved 7 to 14 % from the depth prior; neighbouring frames shared those moves, so the trainer followed them into second surfaces. These requirements replace the step's flow, and win over every requirement below that they contradict:
-
-1. THE Walls_Step SHALL keep every pixel of a walls prior that the flatten doesn't move, objects and edges included, at its depth prior's `inverse_depth` and `normal`, bit for bit, and its `mask` exactly.
-2. THE Walls_Step SHALL cut every Prior_Frame's depth prior into Facets (Requirement 12, criteria 1 to 3), in the Solve_Order until the cutoff, and SHALL build the World_Planes (Requirement 13) from every cut frame's Facets at its depth prior's depth, fitting each on at most `plane_fit_points` of a Facet's points.
-3. THE Walls_Step SHALL flatten each Facet onto the nearest World_Plane within `flatten_degrees` of its robust normal, only when it has at least `facet_min_pixels` pixels with a depth and at least `flatten_min_share` of them lie within `flatten_tolerance` of the plane, moving only those pixels, and SHALL leave every other Facet as it is.
-4. THE Walls_Step SHALL NOT run the bas-relief solve, the Facet refits, the fuse, the fallback, the correction or the despeckle. Their modules and settings stay, and the settings are still checked.
-5. WHEN `enabled` is false in `[walls]`, THE Walls_Step SHALL add one warning saying so and stop, done, having written nothing, so the Train_Step reads `work/depth/`.
-6. WHEN no frame has a pixel the flatten moved, THE Walls_Step SHALL fail with an Expected_Failure before it writes anything.
-7. THE Walls_Record SHALL be format 2, with each World_Plane and, per frame, its facets, flattened facets, moved pixels, largest move, outcome (`flattened` or `depth_prior`) and reason (`timed_out` or `nothing_flattened`); THE Walls_Report SHALL hold the counts `images`, `timed_out_images`, `flattened_images` and `depth_prior_images` and the timings `read`, `facets`, `planes`, `flatten`, `write` and `demo`.
-
-`plane_merge_degrees` is 8.0 and `plane_merge_offset` 0.04, looser than the table below, because the same wall's facets in different frames' depth priors differ by several degrees and a few per cent. `docs/pipeline.md` describes the step as it runs now.
-
 ## Introduction
 
 This spec builds the Walls_Step and changes the Train_Step so it can use what the Walls_Step writes. Plain walls have almost no texture, so COLMAP finds few points on them, and MoGe-2's depth there is only roughly right, so the splat comes out bumpy. The Walls_Step corrects each frame's depth prior with Kriegman and Belhumeur's perspective bas-relief family (ECCV 1998): the changes 1/z′ = a/z + b·x + c·y + d, with x and y the normalised image coordinates. Every change of that family keeps each pixel on its own ray and keeps every plane flat, so per frame the step only searches four numbers. It scores each guess with the faint texture a wall still has, like paint stipple or weave. In one window that texture is far below the noise, but summed over a whole frame and many other frames it decides.

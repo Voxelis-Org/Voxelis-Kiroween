@@ -117,7 +117,6 @@ CORRECTED_DEPTH = "corrected_depth.npy"
 FLAT_DEPTH = "flat_depth.npy"
 WALLS_NORMAL = "walls_normal.npy"
 WALLS_DEPTH = "walls_depth.npy"
-WALLS_DROPPED = "walls_dropped.npy"
 
 _FRAMES_AGAIN = "Run the frames step on this job again."
 _RUN = "uv run python -m splatpipe.run --job"  # the Job's command, for the --fresh message

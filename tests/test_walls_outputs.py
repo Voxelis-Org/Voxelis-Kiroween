@@ -38,11 +38,10 @@ from splatpipe.train.priors import (Prior, PriorEntry, PriorIndex, check_prior, 
                                     prior_path, read_prior_set, write_index, write_prior)
 from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.outputs import (DEMOS, RECORD, SCRATCH_PREFIX, demo_panel, demo_path,
-                                     depth_prior_copy, flattened_prior, make_scratch,
-                                     remove_demos, remove_scratch, walls_prior, write_demo,
-                                     write_prior_file, write_record)
-from splatpipe.walls.report import (nothing_flattened_failure, timed_out_warning,
-                                    turned_off_warning)
+                                     depth_prior_copy, make_scratch, remove_demos,
+                                     remove_scratch, walls_prior, write_demo, write_prior_file,
+                                     write_record)
+from splatpipe.walls.report import no_trusted_failure, not_all_passed_warning, timed_out_warning
 
 from camera_files import (BOX_BACK, BOX_CAMERA, BOX_IMAGES, box_camera, box_covered, box_depth,
                           box_frame, box_normal, box_surface)
@@ -353,7 +352,6 @@ def test_timed_out_warning_gives_its_counts_the_stop_time_and_what_set_it() -> N
     assert "for 3 of 20 frames" in warning
     assert "2026-11-19 14:25:31 UTC" in warning
     assert "max_minutes" in warning and "keep their depth prior" in warning
-    assert "stop cutting frames into facets" in warning
     reserve = timed_out_warning(1, 1, stop, "train_reserve_minutes")
     assert "for 1 of 1 frame:" in reserve
     assert "train_reserve_minutes" in reserve and "cap deadline" in reserve
@@ -363,50 +361,23 @@ def test_timed_out_warning_gives_its_counts_the_stop_time_and_what_set_it() -> N
         timed_out_warning(3, 20, datetime(2026, 11, 19, 14, 25, 31), "max_minutes")
 
 
-def test_turned_off_warning_says_what_turned_it_off_and_what_training_uses() -> None:
-    warning = turned_off_warning()
-    assert "enabled is false in [walls] in config.toml" in warning
-    assert "trains on the depth priors in work/depth/" in warning
+def test_not_all_passed_warning_gives_its_counts() -> None:
+    warning = not_all_passed_warning(12, 5, 3, 20)
+    assert warning.startswith("12 of 20 frames passed")
+    assert "5 got a walls prior from a fallback depth" in warning
+    assert "3 kept their depth prior unchanged" in warning
+    assert "Traceback" not in warning
 
 
-def test_nothing_flattened_failure_gives_its_counts() -> None:
-    failure = nothing_flattened_failure(20, 4)
+def test_no_trusted_failure_gives_its_counts() -> None:
+    failure = no_trusted_failure(20, 4, 16, 6)
     assert isinstance(failure, ExpectedFailure)
     message = str(failure)
-    assert message.startswith("None of the 20 frames had a plain surface")
-    assert "(4 ran out of time" in message
+    assert "None of the 20 frames passed" in message
+    assert "4 ran out of time" in message
+    assert "16 failed their self-check, 6 of them because they had too few" in message
     assert "trains on the depth priors" in message
     assert "Traceback" not in message
-
-
-def test_flattened_prior_changes_only_the_flattened_pixels_and_keeps_the_rest_bit_for_bit(
-        ) -> None:
-    """A flattened frame's walls prior is its depth prior with each pixel whose flat depth
-    differs given float32(1 / that depth) and its flat normal; every other pixel, the unmasked
-    ones included, keeps its inverse depth and normal bit for bit."""
-    rng = np.random.default_rng(3)
-    mask = np.ones((6, 8), dtype=bool)
-    mask[0, :3] = False
-    inverse = np.where(mask, rng.uniform(0.2, 0.5, mask.shape), 0.0).astype(np.float32)
-    normal = np.where(mask[..., None], [0.0, 0.0, -1.0], 0.0).astype(np.float32)
-    depth_prior = Prior(inverse_depth=inverse, normal=normal, mask=mask)
-    with np.errstate(divide="ignore"):
-        flat = np.where(mask, 1.0 / np.where(mask, inverse.astype(np.float64), 1.0), np.nan)
-    flat_normal = normal.astype(np.float64)
-    moved = np.zeros(mask.shape, dtype=bool)
-    moved[3:5, 2:6] = True
-    flat[moved] *= 1.02
-    flat_normal[moved] = [0.0, 0.6, -0.8]
-    prior = flattened_prior(depth_prior, flat, flat_normal)
-    check_prior(Path("walls.npz"), prior, 8, 6)
-    assert np.array_equal(prior.mask, mask)
-    keep = ~moved
-    assert prior.inverse_depth[keep].tobytes() == inverse[keep].tobytes()
-    assert prior.normal[keep].tobytes() == normal[keep].tobytes()
-    assert np.array_equal(prior.inverse_depth[moved],
-                          (1.0 / flat[moved]).astype(np.float32))
-    assert np.allclose(prior.normal[moved], [0.0, 0.6, -0.8])
-    assert depth_prior.inverse_depth.tobytes() == inverse.tobytes()  # a new array came back
 
 
 # ---------------------------------------------------------------------------------------------

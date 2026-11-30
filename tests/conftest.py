@@ -23,7 +23,7 @@ spec, Req 3.10; training spec, Req 9.15).
 Its [cameras] is the real config's, read once, with min_placed_frames at 1 and every
 *_timeout_seconds at 60 on top (cameras spec, C5). set_cameras changes any of its keys, or leaves
 one out when given MISSING. [depth] holds DEPTH, the 8 real settings, and depth_text writes it
-with its three empty Preset tables. [walls] holds WALLS, the 88 real Shared_Settings, and its
+with its three empty Preset tables. [walls] holds WALLS, the 86 real Shared_Settings, and its
 three Preset tables hold WALLS_PRESETS, the real max_minutes and train_reserve_minutes of each
 Preset. walls_text writes them, and set_walls changes any of their keys, or leaves one out when
 given MISSING. It has [clean] and its three Preset tables too, from CLEAN_SHARED and
@@ -242,12 +242,11 @@ DEPTH = {
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 88 [walls] Shared_Settings: the real values, in the order of the walls
+# The test config's 86 [walls] Shared_Settings: the real values, in the order of the walls
 # spec's settings table (walls spec, Req 3.2). Each value has the TOML type it has in the real
 # config, so a whole number stays an int, a number with a point stays a float, and band_sigmas is
 # a list of ints.
 WALLS: dict[str, object] = {
-    "enabled": True,
     "score_long_edge": 640,
     "high_pass_sigma": 3.0,
     "window_size": 31,
@@ -301,11 +300,10 @@ WALLS: dict[str, object] = {
     "facet_min_change_ratio": 2.5,
     "facet_min_z": 3.0,
     "facet_fit_tolerance": 0.0,
-    "plane_merge_degrees": 8.0,
-    "plane_merge_offset": 0.04,
+    "plane_merge_degrees": 3.0,
+    "plane_merge_offset": 0.015,
     "plane_min_frames": 3,
     "plane_min_share": 0.01,
-    "plane_fit_points": 1000,
     "neighbour_frames": 12,
     "neighbour_window": 24,
     "fuse_tolerance": 0.1,
@@ -329,31 +327,6 @@ WALLS: dict[str, object] = {
     "despeckle_min_valid": 9,
     "despeckle_tolerance": 0.03,
     "fallback_max_sparse_error": 0.1,
-    "anchor_degrees": 12.0,
-    "anchor_bandwidth_cm": 3.0,
-    "anchor_min_points": 12,
-    "anchor_min_frames": 3,
-    "anchor_inlier_cm": 4.5,
-    "anchor_max_spread_cm": 1.5,
-    "anchor_tilt_spread_m": 0.3,
-    "anchor_max_tilt_degrees": 5.0,
-    "own_grow_pixels": 2,
-    "seed_min_points": 4,
-    "seed_tolerance": 0.015,
-    "seed_share": 0.7,
-    "region_cell_cm": 5.0,
-    "region_overlap": 0.3,
-    "grow_passes": 3,
-    "grow_min_points": 3,
-    "grow_window": 0.08,
-    "drop_window": 0.15,
-    "front_cm": 8.0,
-    "front_shrink_pixels": 3,
-    "front_min_points": 3,
-    "front_share": 0.1,
-    "snap_max_move": 0.12,
-    "plain_min_share": 0.8,
-    "plain_gradient": 0.02,
     "finish_minutes": 3,
     "workers": 0,
     "demo_frames": 3,

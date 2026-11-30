@@ -1,4 +1,4 @@
-"""The Walls_Step's settings: the 88 Shared_Settings of [walls] and the Preset's two, checked.
+"""The Walls_Step's settings: the 86 Shared_Settings of [walls] and the Preset's two, checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [walls], [walls.<preset>] and the key (Req 3.6). Each kind of value
@@ -36,12 +36,9 @@ from splatpipe.errors import ExpectedFailure
 class WallsSettings:
     """The checked settings of [walls] and its Preset table. Each field is named after its key.
 
-    Whole numbers are ints, other numbers floats, band_sigmas a tuple of floats and enabled a
-    bool.
+    Whole numbers are ints, other numbers floats, and band_sigmas a tuple of floats.
     """
 
-    # Whether the step runs at all.
-    enabled: bool
     # The score images and the windows.
     score_long_edge: int
     high_pass_sigma: float
@@ -108,7 +105,6 @@ class WallsSettings:
     plane_merge_offset: float
     plane_min_frames: int
     plane_min_share: float
-    plane_fit_points: int
     # The Neighbour_Frames, the fuse and the fallback.
     neighbour_frames: int
     neighbour_window: int
@@ -134,32 +130,6 @@ class WallsSettings:
     despeckle_min_valid: int
     despeckle_tolerance: float
     fallback_max_sparse_error: float
-    # The anchored planes and which facets go on them (the change of 30 November 2026).
-    anchor_degrees: float
-    anchor_bandwidth_cm: float
-    anchor_min_points: int
-    anchor_min_frames: int
-    anchor_inlier_cm: float
-    anchor_max_spread_cm: float
-    anchor_tilt_spread_m: float
-    anchor_max_tilt_degrees: float
-    own_grow_pixels: int
-    seed_min_points: int
-    seed_tolerance: float
-    seed_share: float
-    region_cell_cm: float
-    region_overlap: float
-    grow_passes: int
-    grow_min_points: int
-    grow_window: float
-    drop_window: float
-    front_cm: float
-    front_shrink_pixels: int
-    front_min_points: int
-    front_share: float
-    snap_max_move: float
-    plain_min_share: float
-    plain_gradient: float
     # The time budget, the workers and the demos.
     finish_minutes: float
     workers: int
@@ -217,7 +187,6 @@ _ZERO_TO_ONE = _number("a number from 0 to 1", lambda v: 0 <= v <= 1)
 _ABOVE_ZERO_BELOW_ONE = _number("a number above 0 and below 1", lambda v: 0 < v < 1)
 _ABOVE_ONE = _number("a number above 1", lambda v: v > 1)
 _ANGLE = _number("a number of degrees above 0 and at most 90", lambda v: 0 < v <= 90)
-_TRUE_OR_FALSE = _Kind("true or false", (bool,), lambda v: True, bool)
 _LIST_OF_NUMBERS = _Kind("a list of 2 or more numbers, the first 0, each above the one before",
                          (list,), _rising_from_zero, lambda v: tuple(float(item) for item in v))
 
@@ -225,7 +194,6 @@ _LIST_OF_NUMBERS = _Kind("a list of 2 or more numbers, the first 0, each above t
 # the order they're checked in. The rules that tie a setting to another, or a scale to 1, are the
 # cross-checks of Req 3.5, made once every kind passes.
 _SHARED: dict[str, _Kind] = {
-    "enabled": _TRUE_OR_FALSE,
     "score_long_edge": _WHOLE_ABOVE_ZERO,
     "high_pass_sigma": _NUMBER_ABOVE_ZERO,
     "window_size": _ODD_AT_LEAST_THREE,
@@ -284,7 +252,6 @@ _SHARED: dict[str, _Kind] = {
     "plane_merge_offset": _NUMBER_ABOVE_ZERO,
     "plane_min_frames": _WHOLE_ABOVE_ZERO,
     "plane_min_share": _ZERO_TO_ONE,
-    "plane_fit_points": _WHOLE_ABOVE_ZERO,
     "neighbour_frames": _WHOLE_ABOVE_ZERO,
     "neighbour_window": _WHOLE_ABOVE_ZERO,
     "fuse_tolerance": _NUMBER_ABOVE_ZERO,
@@ -308,31 +275,6 @@ _SHARED: dict[str, _Kind] = {
     "despeckle_min_valid": _WHOLE_ABOVE_ZERO,  # at most despeckle_window², a cross-check
     "despeckle_tolerance": _ZERO_OR_MORE,
     "fallback_max_sparse_error": _NUMBER_ABOVE_ZERO,
-    "anchor_degrees": _ANGLE,
-    "anchor_bandwidth_cm": _NUMBER_ABOVE_ZERO,
-    "anchor_min_points": _WHOLE_ABOVE_ZERO,
-    "anchor_min_frames": _WHOLE_ABOVE_ZERO,
-    "anchor_inlier_cm": _NUMBER_ABOVE_ZERO,
-    "anchor_max_spread_cm": _ZERO_OR_MORE,
-    "anchor_tilt_spread_m": _ZERO_OR_MORE,
-    "anchor_max_tilt_degrees": _ANGLE,
-    "own_grow_pixels": _WHOLE_ZERO_OR_MORE,
-    "seed_min_points": _WHOLE_ABOVE_ZERO,
-    "seed_tolerance": _NUMBER_ABOVE_ZERO,
-    "seed_share": _ZERO_TO_ONE,
-    "region_cell_cm": _NUMBER_ABOVE_ZERO,
-    "region_overlap": _ZERO_TO_ONE,
-    "grow_passes": _WHOLE_ZERO_OR_MORE,
-    "grow_min_points": _WHOLE_ZERO_OR_MORE,
-    "grow_window": _ZERO_OR_MORE,
-    "drop_window": _ZERO_OR_MORE,  # at least grow_window, a cross-check
-    "front_cm": _NUMBER_ABOVE_ZERO,
-    "front_shrink_pixels": _WHOLE_ZERO_OR_MORE,
-    "front_min_points": _WHOLE_ZERO_OR_MORE,
-    "front_share": _ZERO_OR_MORE,
-    "snap_max_move": _ZERO_OR_MORE,
-    "plain_min_share": _ZERO_TO_ONE,
-    "plain_gradient": _NUMBER_ABOVE_ZERO,
     "finish_minutes": _ZERO_OR_MORE,  # below the Preset's max_minutes, a cross-check
     "workers": _WHOLE_ZERO_OR_MORE,
     "demo_frames": _WHOLE_ZERO_OR_MORE,
@@ -392,7 +334,6 @@ def _cross_check(raw: Mapping[str, Any], values: Mapping[str, Any],
     _check_at_most("source_fallback_seconds", "source_min_seconds", raw, values, tables)
     _check_at_most("min_sources", "max_sources", raw, values, tables)
     _check_at_most("register_end_tolerance", "register_start_tolerance", raw, values, tables)
-    _check_at_most("grow_window", "drop_window", raw, values, tables)
     _check_despeckle(raw, values, tables)
     if values["finish_minutes"] >= values["max_minutes"]:
         _refuse("finish_minutes", "max_minutes", raw, tables,
