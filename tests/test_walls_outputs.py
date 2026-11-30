@@ -12,8 +12,8 @@ worked out here and calls nothing it checks.
 
 Property 7 (sub-task 9.7, Req 17.6, 17.7, 18.9) draws a Depth_Prior at a Prior_Size up to 8 x 8,
 a Walls_Depth with a few broken pixels and normals with a few broken ones, writes the Walls_Prior
-and the Depth_Prior_Copy with write_prior and write_index, and reads them back with
-read_prior_set against a one-image Sparse_Model.
+with write_prior and write_index, and reads it back with read_prior_set against a one-image
+Sparse_Model.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from splatpipe.train.priors import (Prior, PriorEntry, PriorIndex, check_prior, 
                                     prior_path, read_prior_set, write_index, write_prior)
 from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.outputs import (DEMOS, RECORD, SCRATCH_PREFIX, demo_panel, demo_path,
-                                     depth_prior_copy, make_scratch, remove_demos,
+                                     copy_prior_file, make_scratch, remove_demos,
                                      remove_scratch, walls_prior, write_demo, write_prior_file,
                                      write_record)
 from splatpipe.walls.report import no_trusted_failure, not_all_passed_warning, timed_out_warning
@@ -61,7 +61,7 @@ NO_SPACE = OSError(errno.ENOSPC, "No space left on device")
 
 
 # ---------------------------------------------------------------------------------------------
-# walls_prior and depth_prior_copy (Req 17.6 to 17.9, D2, D3, D4, A13)
+# walls_prior and copy_prior_file (Req 17.6 to 17.9, D2, D3, D4, A13)
 
 
 def small_prior() -> Prior:
@@ -139,17 +139,30 @@ def test_walls_prior_refuses_covered_pixels_that_arent_the_mask() -> None:
         walls_prior(prior, np.full((3, 4), 2.0), np.zeros((3, 4, 3)), covered)
 
 
-def test_depth_prior_copy_is_bit_for_bit() -> None:
-    prior = small_prior()
-    nan_bits = np.array(prior.normal, copy=True)
-    nan_bits.view(np.uint32)[0, 0, 0] = 0x7FC01234   # a NaN with its own payload
-    prior = Prior(inverse_depth=prior.inverse_depth, normal=nan_bits, mask=prior.mask)
-    copy = depth_prior_copy(prior)
-    for name in ("inverse_depth", "normal", "mask"):
-        original, copied = getattr(prior, name), getattr(copy, name)
-        assert copied.dtype == original.dtype and copied.shape == original.shape
-        assert copied.tobytes() == original.tobytes()
-        assert not np.shares_memory(copied, original)
+def test_copy_prior_file_copies_the_depth_prior_file_byte_for_byte(tmp_path: Path) -> None:
+    depth, walls = tmp_path / "depth", tmp_path / "walls"
+    depth.mkdir()
+    walls.mkdir()
+    write_prior(prior_path(depth, "000004.jpg"), small_prior())
+    copy_prior_file(depth, walls, "000004.jpg")
+    assert (prior_path(walls, "000004.jpg").read_bytes()
+            == prior_path(depth, "000004.jpg").read_bytes())
+
+
+def test_copy_prior_file_names_the_file_when_the_disk_is_full(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    depth, walls = tmp_path / "depth", tmp_path / "walls"
+    depth.mkdir()
+    walls.mkdir()
+    write_prior(prior_path(depth, "000004.jpg"), small_prior())
+
+    def full(source: object, target: object, *args: object, **kwargs: object) -> object:
+        raise NO_SPACE
+
+    monkeypatch.setattr("splatpipe.walls.outputs.shutil.copyfile", full)
+    with pytest.raises(ExpectedFailure) as caught:
+        copy_prior_file(depth, walls, "000004.jpg")
+    assert_names_file(caught.value, prior_path(walls, "000004.jpg"))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -558,7 +571,6 @@ def test_walls_prior_round_trips_and_grows_the_mask_only_by_the_filled_pixels(
     with tempfile.TemporaryDirectory() as temporary:
         folder = Path(temporary)
         read = round_trip(folder / "walls", made)
-        copy = round_trip(folder / "copy", depth_prior_copy(depth_prior))
 
         assert not (depth_prior.mask & ~read.mask).any()
         marked = read.mask
@@ -568,4 +580,3 @@ def test_walls_prior_round_trips_and_grows_the_mask_only_by_the_filled_pixels(
         check_prior(prior_path(folder / "walls", PROPERTY_NAME), read, width, height)
         assert_same_bits(read, made.inverse_depth, made.normal, made.mask)
         assert_same_bits(read, expected_inverse, expected_normal, expected_mask)
-        assert_same_bits(copy, depth_prior.inverse_depth, depth_prior.normal, depth_prior.mask)

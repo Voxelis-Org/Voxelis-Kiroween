@@ -11,14 +11,17 @@ temp folder outside the Job_Folder, from make_scratch, so the Cloud_Runner's upl
 copies the Job's work/ to the job bucket while the steps run, never sees it. It is removed
 before the step returns.
 
-- walls_prior (Req 17.7, 17.8, D3, D4, A13): a Prior_Frame's Walls_Prior from its Walls_Depth and
-  the normals its change chain gave it. The `mask` is the Depth_Prior's exactly. `inverse_depth`
-  is float32(1 / the Walls_Depth) where the mask marks and 0 elsewhere, and a marked pixel whose
-  float32 value isn't finite and above 0 takes the Depth_Prior's `inverse_depth` and `normal`.
-  `normal` is the change chain's normal, the Depth_Prior's where that isn't finite or has a length
-  of 0, and (0, 0, 0) at every unmarked pixel. The Depth_Prior passed check_prior when the step
-  read it, so every Walls_Prior passes check_prior at the Prior_Size too (Req 17.9).
-- depth_prior_copy (Req 17.6, D2): the Depth_Prior's three arrays, copied unchanged, bit for bit.
+- walls_prior (Req 17.7, 17.8, D3, D4, A13, the change of 1 December 2026): a Prior_Frame's
+  Walls_Prior from its Walls_Depth and the normals its change chain gave it. The `mask` is the
+  Depth_Prior's, grown by every pixel off it that the correction gave a depth. `inverse_depth`
+  is float32(1 / the Walls_Depth) where the mask marks and 0 elsewhere, and a pixel of the
+  Depth_Prior's mask whose float32 value isn't finite and above 0 takes the Depth_Prior's
+  `inverse_depth` and `normal`. `normal` is the change chain's normal, else the Depth_Prior's at
+  a pixel of its mask and (0, 0, 0) at an added one, and (0, 0, 0) at every unmarked pixel. The
+  Depth_Prior passed check_prior when the step read it, so every Walls_Prior passes check_prior
+  at the Prior_Size too (Req 17.9).
+- copy_prior_file (Req 17.6, D2, the change of 1 December 2026): a Depth_Prior_Copy is the
+  Depth_Prior's file in work/depth/, copied byte for byte.
 - demo_panel (Req 18.3, D4, A17): side by side at the Prior_Size, the Frame, decoded again with
   the Train_Step's read_training_image and scaled_down, the normals of the Depth_Prior's depth and
   the normals of the Walls_Prior's depth. Those normals are for display only: each comes from
@@ -137,14 +140,6 @@ def walls_prior(depth_prior: Prior, walls_depth: np.ndarray, walls_normal: np.nd
     return Prior(inverse_depth=inverse_depth, normal=new_normal, mask=mask.copy())
 
 
-def depth_prior_copy(depth_prior: Prior) -> Prior:
-    """The Depth_Prior_Copy: the Depth_Prior's three arrays, copied unchanged, bit for bit
-    (Req 17.6, D2)."""
-    return Prior(inverse_depth=np.array(depth_prior.inverse_depth, copy=True),
-                 normal=np.array(depth_prior.normal, copy=True),
-                 mask=np.array(depth_prior.mask, copy=True))
-
-
 def demo_panel(images: Path, name: str, camera: Camera, depth_prior: Prior, walls: Prior,
                x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """One Walls_Demo's panel, (h, 3w, 3) uint8 BGR at the Prior_Size w × h (Req 18.3, A17).
@@ -202,6 +197,18 @@ def display_normals(inverse_depth: np.ndarray, mask: np.ndarray, x: np.ndarray,
     normals[1:-1, 1:-1] = np.where(inner[..., np.newaxis], unit * facing[..., np.newaxis],
                                    _NO_NORMAL)
     return normals
+
+
+def copy_prior_file(depth_folder: Path, folder: Path, name: str) -> None:
+    """Copy the image `name`'s Depth_Prior file from `depth_folder`, work/depth/, to its
+    Walls_Prior_File in `folder`, work/walls/, byte for byte, so a Depth_Prior_Copy is its
+    Depth_Prior's file exactly (the change of 1 December 2026). An OSError becomes the Req 18.6
+    failure."""
+    path = prior_path(folder, name)
+    try:
+        shutil.copyfile(prior_path(depth_folder, name), path)
+    except OSError as error:
+        raise _not_written(path, error) from error
 
 
 def write_prior_file(folder: Path, name: str, prior: Prior) -> None:

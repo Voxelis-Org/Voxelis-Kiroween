@@ -85,13 +85,13 @@ from splatpipe.step import Config, StepContext, run_step
 from splatpipe.train import deadline
 from splatpipe.train.colmap import Camera
 from splatpipe.train.files import CAMERAS, IMAGES
-from splatpipe.train.priors import Prior, PriorSet
+from splatpipe.train.priors import PRIOR_FOLDER, Prior, PriorSet
 from splatpipe.train.scene import world_to_camera
 from splatpipe.walls.budget import solve_cutoff, solve_order, walls_times
 from splatpipe.walls.crossframe import DEPTH_PRIOR, FALLBACK, PASSED, neighbours
 from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.inputs import FrameInput, Prepared, check_inputs, prepare_frame, read_inputs
-from splatpipe.walls.outputs import (demo_panel, demo_path, depth_prior_copy, make_scratch,
+from splatpipe.walls.outputs import (copy_prior_file, demo_panel, demo_path, make_scratch,
                                      remove_demos, remove_scratch, walls_prior, write_demo,
                                      write_prior_file, write_record, write_walls_index)
 from splatpipe.walls.planes import WorldPlane
@@ -392,16 +392,18 @@ class _Stopwatch:
 
 def _write_priors(walls: _Run, demos: frozenset[str]) -> dict[str, Prior]:
     """Write every Prior_Frame's Walls_Prior, in Pick_Number order: from its Walls_Depth when its
-    outcome isn't depth_prior, else its Depth_Prior_Copy (Req 17, 18.1). Gives the Walls_Priors
-    of the demo frames `demos`, the only ones kept in memory."""
+    outcome isn't depth_prior, else its Depth_Prior_Copy, its Depth_Prior's file copied byte for
+    byte (Req 17, 18.1, the change of 1 December 2026). Gives the Walls_Priors of the demo
+    frames `demos`, the only ones kept in memory; a Depth_Prior_Copy is never a demo frame."""
     kept: dict[str, Prior] = {}
+    depth_folder = walls.step.job.folder / "work" / PRIOR_FOLDER
     for frame in walls.frames:
-        depth_prior = walls.priors.priors[frame.name]
         if walls.choices[frame.name].outcome == DEPTH_PRIOR:
-            prior = depth_prior_copy(depth_prior)
-        else:
-            depth, normal = load_walls(walls.scratch, frame.name)
-            prior = walls_prior(depth_prior, depth, normal, depth_prior.mask)
+            copy_prior_file(depth_folder, walls.step.work_folder, frame.name)
+            continue
+        depth_prior = walls.priors.priors[frame.name]
+        depth, normal = load_walls(walls.scratch, frame.name)
+        prior = walls_prior(depth_prior, depth, normal, depth_prior.mask)
         write_prior_file(walls.step.work_folder, frame.name, prior)
         if frame.name in demos:
             kept[frame.name] = prior

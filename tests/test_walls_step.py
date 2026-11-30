@@ -31,7 +31,7 @@ from splatpipe import walls
 from splatpipe.config import load_config
 from splatpipe.jsonio import read_json
 from splatpipe.run import StepEntry, run_job
-from splatpipe.train.priors import Prior, read_prior_set
+from splatpipe.train.priors import Prior, prior_path, read_prior_set
 from splatpipe.walls.__main__ import main as walls_main
 
 from camera_files import WallsJob, write_walls_job
@@ -554,6 +554,10 @@ def test_a_run_cut_off_after_two_solves_copies_the_depth_priors_of_its_timed_out
     # Each Timed_Out_Frame's Walls_Prior is its Depth_Prior, bit for bit (Req 4.7, 17.5, 17.6).
     priors = read_walls(job)
     assert all(same_bits(priors.priors[name], job.priors[name]) for name in timed_out)
+    # And its file is its Depth_Prior's file, byte for byte (the change of 1 December 2026).
+    for name in timed_out:
+        assert (prior_path(job.folder / "work" / "walls", name).read_bytes()
+                == prior_path(job.folder / "work" / "depth", name).read_bytes())
     # The solved frames passed and used Timed_Out_Frames as Source_Frames (Req 4.8).
     for name in solved:
         assert frames[name]["outcome"] == "passed"
