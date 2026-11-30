@@ -148,6 +148,8 @@ class FallbackSettings(PlaneFitSettings, Protocol):
     register_end_tolerance: float
     register_passes: int
     register_min_pixels: int
+    register_min_share: float
+    own_solve_tolerance: float
 
 
 class FlattenSettings(PlaneFitSettings, Protocol):
@@ -402,20 +404,49 @@ def _fallback(start_depth: np.ndarray, start_normal: np.ndarray, covered: np.nda
     return depth, normal
 
 
+def own_solve(start_depth: np.ndarray, start_normal: np.ndarray, covered: np.ndarray,
+              change: FourNumbers, m: float, camera: Camera) -> FallbackDepth:
+    """A Failed_Frame's own solve: its Start_Depth and the Depth_Prior's normals through its own
+    Solved_Change `change`, relative to `m`, on its Covered_Pixels and NaN elsewhere, as a
+    FallbackDepth the fallback stage can keep in place of the evidence it found."""
+    start = np.asarray(start_depth, dtype=np.float64)
+    height, width = start.shape
+    x, y = normalised_coords(camera, width, height)
+    depth, normal = _fallback(start, start_normal, np.asarray(covered, dtype=bool), change, m,
+                              x, y)
+    return FallbackDepth(depth=depth, normal=normal.astype(np.float32),
+                         change=tuple(float(number) for number in change), m=float(m))
+
+
+def depth_gap(depth: np.ndarray, other: np.ndarray) -> float:
+    """The median of |ln(depth / other)| over the pixels where both are finite and above 0, or
+    infinity where there's none."""
+    first = np.asarray(depth, dtype=np.float64)
+    second = np.asarray(other, dtype=np.float64)
+    both = _has_depth(first) & _has_depth(second)
+    if not both.any():
+        return math.inf
+    return float(np.median(np.abs(np.log(first[both] / second[both]))))
+
+
 def projection_fallback(medians: np.ndarray, start_depth: np.ndarray, start_normal: np.ndarray,
                         covered: np.ndarray, m: float, camera: Camera,
-                        settings: FallbackSettings) -> FallbackDepth | None:
+                        settings: FallbackSettings,
+                        min_coverage: float | None = None) -> FallbackDepth | None:
     """A Failed_Frame's Fallback_Depth by the Projection_Fallback, or None when fewer than
-    projection_min_coverage of its Covered_Pixels have a median (Req 15.2, D1, D14, A12).
+    `min_coverage`, projection_min_coverage when it's None, of its Covered_Pixels have a median,
+    or none has (Req 15.2, D1, D14, A12).
 
     `medians` is fallback_medians' (h, w) answer, `start_depth` and `start_normal` the frame's
     Start_Depth and the Depth_Prior's normal at the Prior_Size, `covered` its Covered_Pixels and
-    `m` the Start_Depth's Median_Inverse_Depth.
+    `m` the Start_Depth's Median_Inverse_Depth. The fallback stage passes a `min_coverage` of 0
+    for the low-coverage carried depth, when the Plane_Registration gives none either.
     """
     covered = np.asarray(covered, dtype=bool)
     start = np.asarray(start_depth, dtype=np.float64)
     medians = np.asarray(medians, dtype=np.float64)
-    if median_coverage(medians, covered) < settings.projection_min_coverage:
+    floor = settings.projection_min_coverage if min_coverage is None else float(min_coverage)
+    if median_coverage(medians, covered) < floor:
         return None
     height, width = start.shape
     x, y = normalised_coords(camera, width, height)
@@ -464,7 +495,8 @@ def plane_registration(planes: Sequence[WorldPlane], start_depth: np.ndarray,
                        world_to_camera: np.ndarray, camera: Camera,
                        settings: FallbackSettings) -> FallbackDepth | None:
     """A Failed_Frame's Fallback_Depth by the Plane_Registration, or None when there's no
-    World_Plane or a pass matches fewer than register_min_pixels pixels (Req 15.3, 15.4, A12).
+    World_Plane or a pass matches fewer than register_min_pixels pixels, or fewer than
+    register_min_share of the Covered_Pixels (Req 15.3, 15.4, A12, the change of 1 December).
 
     `start_depth` and `start_normal` are the frame's Start_Depth and the Depth_Prior's normal at
     the Prior_Size, `covered` its Covered_Pixels, `m` the Start_Depth's Median_Inverse_Depth and
@@ -485,12 +517,14 @@ def plane_registration(planes: Sequence[WorldPlane], start_depth: np.ndarray,
     depth = np.where(usable, start, np.nan)
     normal = first_normal
     result = None
+    least = max(settings.register_min_pixels,
+                settings.register_min_share * int(np.count_nonzero(covered)))
     for tolerance in register_tolerances(settings.register_start_tolerance,
                                          settings.register_end_tolerance,
                                          settings.register_passes):
         matched = _match_planes(depth, normal, plane_depths, plane_normals, cos_limit, tolerance)
         matches = usable & _has_depth(matched)
-        if int(np.count_nonzero(matches)) < settings.register_min_pixels:
+        if int(np.count_nonzero(matches)) < least:
             return None
         change = tukey_change(1.0 / start[matches], 1.0 / matched[matches], m, x[matches],
                               y[matches], settings.tukey_constant, settings.tukey_iterations)

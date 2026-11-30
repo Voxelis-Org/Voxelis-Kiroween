@@ -60,7 +60,7 @@ FRAME_FIELDS = {"name", "pick_number", "scene_scale", "scale_points", "sources",
                 "first_scale", "change", "m", "band_weights", "halves_difference", "tile_low",
                 "tile_high", "tile_low_count", "tile_high_count", "passed", "facets",
                 "facet_changes", "applied_facets", "fallback", "fallback_coverage",
-                "fallback_change", "outcome", "reason", "sparse_error", "source_frames"}
+                "fallback_change", "fallback_own_solve", "outcome", "reason", "sparse_error", "source_frames"}
 PRIOR_ARRAYS = ("inverse_depth", "normal", "mask")
 CAP_DEADLINE_ENV = "SPLATPIPE_CAP_DEADLINE"
 STALE_DEMO = "out/walls/stale.jpg"  # a Walls_Demo an earlier run left
@@ -273,8 +273,8 @@ def test_a_done_run_writes_a_walls_record_with_the_designs_fields(done_run: Done
     for frame in record["frames"]:
         assert set(frame) == FRAME_FIELDS
         assert (frame["passed"], frame["outcome"], frame["reason"]) == (True, "passed", None)
-        assert (frame["fallback"], frame["fallback_coverage"], frame["fallback_change"]) == (
-            None, None, None)
+        assert (frame["fallback"], frame["fallback_coverage"], frame["fallback_change"],
+                frame["fallback_own_solve"]) == (None, None, None, None)
         assert len(frame["change"]) == 4
         assert frame["sources"] == len(frame["source_frames"]) >= WALLS["min_sources"]
         assert frame["name"] not in frame["source_frames"]

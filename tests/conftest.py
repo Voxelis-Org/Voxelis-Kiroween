@@ -23,7 +23,7 @@ spec, Req 3.10; training spec, Req 9.15).
 Its [cameras] is the real config's, read once, with min_placed_frames at 1 and every
 *_timeout_seconds at 60 on top (cameras spec, C5). set_cameras changes any of its keys, or leaves
 one out when given MISSING. [depth] holds DEPTH, the 8 real settings, and depth_text writes it
-with its three empty Preset tables. [walls] holds WALLS, the 87 real Shared_Settings, and its
+with its three empty Preset tables. [walls] holds WALLS, the 89 real Shared_Settings, and its
 three Preset tables hold WALLS_PRESETS, the real max_minutes and train_reserve_minutes of each
 Preset. walls_text writes them, and set_walls changes any of their keys, or leaves one out when
 given MISSING. It has [clean] and its three Preset tables too, from CLEAN_SHARED and
@@ -242,7 +242,7 @@ DEPTH = {
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 87 [walls] Shared_Settings: the real values, in the order of the walls
+# The test config's 89 [walls] Shared_Settings: the real values, in the order of the walls
 # spec's settings table (walls spec, Req 3.2). Each value has the TOML type it has in the real
 # config, so a whole number stays an int, a number with a point stays a float, and band_sigmas is
 # a list of ints.
@@ -311,12 +311,14 @@ WALLS: dict[str, object] = {
     "fuse_min_values": 3,
     "agree_tolerance": 0.03,
     "agree_min_frames": 2,
-    "projection_min_coverage": 0.3,
+    "projection_min_coverage": 0.5,
     "register_max_degrees": 45.0,
     "register_start_tolerance": 0.5,
     "register_end_tolerance": 0.03,
     "register_passes": 5,
     "register_min_pixels": 1000,
+    "register_min_share": 0.3,
+    "own_solve_tolerance": 0.05,
     "tukey_constant": 4.685,
     "tukey_iterations": 10,
     "correction_tolerance": 0.03,

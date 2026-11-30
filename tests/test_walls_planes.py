@@ -726,3 +726,17 @@ def test_flatten_leaves_pixels_off_every_facet_as_they_were() -> None:
     assert np.array_equal(new_depth[keep], depth[keep])
     assert np.array_equal(new_normal[keep], normal[keep])
     assert np.any(new_depth[~keep] != depth[~keep])
+
+
+def test_plane_registration_needs_register_min_share_of_the_covered_pixels() -> None:
+    """Every Covered_Pixel matches in the first pass, so a register_min_share of 1 still
+    registers, and one just above the share every pass matches refuses."""
+    _, _, start, _, covered, start_normal32, m = registration_start()
+    everything = dataclasses.replace(SETTINGS, register_min_pixels=1, register_min_share=1.0)
+    assert plane_registration(true_planes(), start, start_normal32, covered, m,
+                              box_pose(FALLBACK_FRAME), box_camera(), everything) is not None
+    matched = int(np.count_nonzero(covered))
+    short = dataclasses.replace(SETTINGS, register_min_pixels=1,
+                                register_min_share=(matched + 1) / matched)
+    assert plane_registration(true_planes(), start, start_normal32, covered, m,
+                              box_pose(FALLBACK_FRAME), box_camera(), short) is None

@@ -19,10 +19,12 @@ import numpy as np
 from splatpipe.train.colmap import Camera
 from splatpipe.walls.facets import Facet
 from splatpipe.walls.inputs import (CORRECTED_DEPTH, COVERED, CURRENT_DEPTH, FALLBACK_DEPTH,
-                                    FLAT_DEPTH, FUSED_DEPTH, WALLS_DEPTH, frame_folder)
+                                    FALLBACK_NORMAL, FLAT_DEPTH, FUSED_DEPTH, NUMBERS,
+                                    PRIOR_NORMAL, START_DEPTH, WALLS_DEPTH, frame_folder)
 from splatpipe.walls.settings import WallsSettings, read_settings
-from splatpipe.walls.solve import (CorrectTask, DespeckleTask, FuseTask, correct_stage,
-                                   despeckle_stage, facet_pixels, fuse_stage, save_facets)
+from splatpipe.walls.solve import (LOW_COVERAGE, PROJECTION, CorrectTask, DespeckleTask,
+                                   FallbackTask, FuseTask, correct_stage, despeckle_stage,
+                                   facet_pixels, fallback_stage, fuse_stage, save_facets)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_WALLS = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["walls"]
@@ -131,3 +133,78 @@ def test_the_despeckle_stage_despeckles_only_the_facet(tmp_path: Path) -> None:
     despeckle_stage(DespeckleTask(name=FRAME, scratch=scratch, settings=SETTINGS))
     walls = _load(scratch, WALLS_DEPTH)
     assert walls[5, 3] == 2.0 and walls[5, 12] == 3.0
+
+
+# The fallback stage (the change of 1 December 2026)
+
+def _failed_frame(tmp_path: Path, neighbour_factor: float, covered_columns: int) -> Path:
+    """A Failed_Frame with DEPTH as its Start_Depth, facing normals, and two neighbours whose
+    fused depths are `neighbour_factor` x DEPTH on its first `covered_columns` columns and none
+    elsewhere."""
+    scratch = _scratch(tmp_path, neighbour_factor)
+    normal = np.zeros((HEIGHT, WIDTH, 3), dtype=np.float32)
+    normal[..., 2] = -1.0
+    _save(scratch, FRAME, START_DEPTH, DEPTH)
+    _save(scratch, FRAME, PRIOR_NORMAL, normal)
+    _save(scratch, FRAME, NUMBERS, np.array([1.0, 0.5, 0.0]))
+    fused = np.full((HEIGHT, WIDTH), np.nan)
+    fused[:, :covered_columns] = DEPTH[:, :covered_columns] * neighbour_factor
+    for name in NEIGHBOURS:
+        _save(scratch, name, FUSED_DEPTH, fused)
+    return scratch
+
+
+def _fallback(scratch: Path, own_change=None) -> object:
+    return fallback_stage(FallbackTask(
+        name=FRAME, scratch=scratch, world_to_camera=POSE, camera=CAMERA, neighbours=NEIGHBOURS,
+        neighbour_poses=(POSE, POSE), planes=(), settings=SETTINGS, own_change=own_change,
+        own_m=None if own_change is None else 0.5))
+
+
+def test_the_fallback_takes_the_carried_depth_when_it_covers_enough_of_the_frame(
+        tmp_path: Path) -> None:
+    """Carried depths 5% farther on every pixel: coverage 1, so the projection fallback's fitted
+    change gives the whole frame 2.1."""
+    scratch = _failed_frame(tmp_path, 1.05, WIDTH)
+    result = _fallback(scratch)
+    assert (result.fallback, result.own_solve) == (PROJECTION, False)
+    assert result.coverage == 1.0
+    np.testing.assert_allclose(_load(scratch, FALLBACK_DEPTH), 2.1, rtol=1e-9)
+
+
+def test_the_fallback_takes_the_low_coverage_carried_depth_with_no_world_plane(
+        tmp_path: Path) -> None:
+    """Carried depths on 4 of 16 columns: a coverage of 25%, below projection_min_coverage, and
+    no world plane to register to, so the frame takes the fit on what there is."""
+    scratch = _failed_frame(tmp_path, 1.05, 4)
+    result = _fallback(scratch)
+    assert result.coverage == 0.25 < SETTINGS.projection_min_coverage
+    assert result.fallback == LOW_COVERAGE
+    np.testing.assert_allclose(_load(scratch, FALLBACK_DEPTH), 2.1, rtol=1e-9)
+
+
+def test_the_fallback_gives_none_with_no_carried_depth_and_no_world_plane(
+        tmp_path: Path) -> None:
+    scratch = _failed_frame(tmp_path, 1.05, 0)
+    result = _fallback(scratch)
+    assert not result.has_fallback
+    assert not (frame_folder(scratch, FRAME) / FALLBACK_DEPTH).exists()
+
+
+def test_a_failed_frame_keeps_its_own_solve_within_own_solve_tolerance_of_the_evidence(
+        tmp_path: Path) -> None:
+    """Its own change puts it 4% farther (2.08), within 5% of the carried 2.1: it keeps its own
+    solve. A change 20% farther (2.4) is 13% off the evidence, so it takes the evidence."""
+    near = (1 / 1.04, 0.0, 0.0, 0.0)
+    scratch = _failed_frame(tmp_path / "near", 1.05, WIDTH)
+    result = _fallback(scratch, near)
+    assert (result.fallback, result.own_solve) == (PROJECTION, True)
+    assert result.change == near
+    np.testing.assert_allclose(_load(scratch, FALLBACK_DEPTH), 2.08, rtol=1e-9)
+    normal = _load(scratch, FALLBACK_NORMAL)
+    np.testing.assert_allclose(normal[..., 2], -1.0, atol=1e-6)
+    far = (1 / 1.2, 0.0, 0.0, 0.0)
+    scratch = _failed_frame(tmp_path / "far", 1.05, WIDTH)
+    result = _fallback(scratch, far)
+    assert result.own_solve is False
+    np.testing.assert_allclose(_load(scratch, FALLBACK_DEPTH), 2.1, rtol=1e-9)

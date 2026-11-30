@@ -105,10 +105,10 @@ from splatpipe.walls.inputs import (BANDS, CORRECTED_DEPTH, COVERED, CURRENT_DEP
                                     HIGH_PASS, NUMBERS, PRIOR_INVERSE, PRIOR_NORMAL, SCALE_POINTS,
                                     SCORE_MASK, START_DEPTH, START_DEPTH_SCORE, WALLS_DEPTH,
                                     WALLS_NORMAL, frame_folder)
-from splatpipe.walls.planes import (FallbackSettings, FlattenSettings, WorldPlane,
-                                    WorldPlaneSettings, fallback_medians, flatten_frame,
-                                    median_coverage, plane_registration, projection_fallback,
-                                    world_planes)
+from splatpipe.walls.planes import (FallbackDepth, FallbackSettings, FlattenSettings, WorldPlane,
+                                    WorldPlaneSettings, depth_gap, fallback_medians,
+                                    flatten_frame, median_coverage, own_solve,
+                                    plane_registration, projection_fallback, world_planes)
 from splatpipe.walls.passes import (PassDepth, PriorScore, SolveResult, ThirdPass,
                                     band_coherences, first_pass, frame_band_weights, next_depth,
                                     second_pass, self_check, source_halves, start, third_pass)
@@ -314,6 +314,7 @@ def _refits(facets: Sequence[Facet], windows: Windows, sources: Sequence[ScoreSo
 
 PROJECTION = "projection"  # a Fallback_Depth from the Projection_Fallback (Req 15.2, 15.5)
 PLANES = "planes"          # a Fallback_Depth from the Plane_Registration (Req 15.3, 15.5)
+LOW_COVERAGE = "low_coverage"  # from the Projection_Fallback below projection_min_coverage
 _NO_FACET = -1             # facets.npy's label off every Facet
 
 
@@ -503,48 +504,73 @@ class FallbackTask:
     neighbour_poses: tuple[np.ndarray, ...]
     planes: tuple[WorldPlane, ...]         # the World_Planes
     settings: FallbackSettings
+    own_change: FourNumbers | None = None  # its own Solved_Change, None with no passes run
+    own_m: float | None = None             # the m that change is relative to
 
 
 @dataclass(frozen=True)
 class FallbackResult:
     """What the Walls_Record holds of a Failed_Frame's fallback (Req 15.5)."""
     name: str
-    fallback: str | None            # PROJECTION, PLANES or None
+    fallback: str | None            # PROJECTION, PLANES, LOW_COVERAGE or None
     coverage: float                 # its share of Covered_Pixels with a median
-    change: FourNumbers | None      # the fitted change of its Start_Depth
+    change: FourNumbers | None      # the change of its Start_Depth it keeps
     m: float | None                 # the m that change is relative to
+    own_solve: bool = False         # whether it keeps its own solve, which the fallback confirmed
 
     @property
     def has_fallback(self) -> bool:
         return self.fallback is not None
 
 
+def fallback_evidence(medians: np.ndarray, coverage: float, start: np.ndarray,
+                      normal: np.ndarray, covered: np.ndarray, m: float,
+                      task: FallbackTask) -> tuple[str | None, FallbackDepth | None]:
+    """The evidence a Failed_Frame's fallback finds, in this order (the change of 1 December):
+    the depth carried from the trusted frames, by the Projection_Fallback, when at least
+    projection_min_coverage of its Covered_Pixels have a median; else the Plane_Registration,
+    when it assigns at least register_min_share of them; else the low-coverage carried depth, the
+    Projection_Fallback on whatever medians there are. (None, None) when there's none."""
+    settings = task.settings
+    if coverage >= settings.projection_min_coverage:
+        return PROJECTION, projection_fallback(medians, start, normal, covered, m, task.camera,
+                                               settings)
+    found = plane_registration(task.planes, start, normal, covered, m, task.world_to_camera,
+                               task.camera, settings)
+    if found is not None:
+        return PLANES, found
+    found = projection_fallback(medians, start, normal, covered, m, task.camera, settings,
+                                min_coverage=0.0)
+    return (None, None) if found is None else (LOW_COVERAGE, found)
+
+
 def fallback_stage(task: FallbackTask) -> FallbackResult:
-    """The Failed_Frame's Fallback_Depth, the Projection_Fallback when enough of its
-    Covered_Pixels have a median of its Neighbour_Frames' Fused_Depths, else the
-    Plane_Registration, written to fallback_depth.npy and fallback_normal.npy when it gets one
-    (Req 15.1–15.5)."""
+    """The Failed_Frame's Fallback_Depth, written to fallback_depth.npy and fallback_normal.npy
+    when it gets one (Req 15.1–15.5, the change of 1 December). The evidence comes from
+    fallback_evidence. When the frame's own solve lies within own_solve_tolerance of that
+    evidence, as the median of |ln| over the pixels both have, the frame keeps its own solve."""
     folder = frame_folder(task.scratch, task.name)
-    covered = _load(folder, COVERED)
-    start = _load(folder, START_DEPTH)
-    normal = _load(folder, PRIOR_NORMAL)
+    covered = np.asarray(_load(folder, COVERED))
+    start = np.asarray(_load(folder, START_DEPTH))
+    normal = np.asarray(_load(folder, PRIOR_NORMAL))
     m = float(_load(folder, NUMBERS)[1])
     projected = _projected(task.scratch, task.world_to_camera, covered, task.neighbours,
                            task.neighbour_poses, task.camera, FUSED_DEPTH)
     medians = fallback_medians(projected, task.settings)
     coverage = float(median_coverage(medians, covered))
-    kind = PROJECTION
-    found = projection_fallback(medians, start, normal, covered, m, task.camera, task.settings)
-    if found is None:
-        kind = PLANES
-        found = plane_registration(task.planes, start, normal, covered, m, task.world_to_camera,
-                                   task.camera, task.settings)
+    kind, found = fallback_evidence(medians, coverage, start, normal, covered, m, task)
     if found is None:
         return FallbackResult(task.name, None, coverage, None, None)
+    kept_own = False
+    if task.own_change is not None and task.own_m is not None:
+        own = own_solve(start, normal, covered, task.own_change, task.own_m, task.camera)
+        if depth_gap(own.depth, found.depth) <= task.settings.own_solve_tolerance:
+            found, kept_own = own, True
     _save(folder, FALLBACK_DEPTH, found.depth)
     _save(folder, FALLBACK_NORMAL, found.normal)
     return FallbackResult(task.name, kind, coverage,
-                          tuple(float(number) for number in found.change), float(found.m))
+                          tuple(float(number) for number in found.change), float(found.m),
+                          own_solve=kept_own)
 
 
 def _walls_start(trusted: bool) -> tuple[str, str]:

@@ -1,4 +1,4 @@
-"""The Walls_Step's settings: the 87 Shared_Settings of [walls] and the Preset's two, checked.
+"""The Walls_Step's settings: the 89 Shared_Settings of [walls] and the Preset's two, checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [walls], [walls.<preset>] and the key (Req 3.6). Each kind of value
@@ -121,6 +121,8 @@ class WallsSettings:
     register_end_tolerance: float
     register_passes: int
     register_min_pixels: int
+    register_min_share: float
+    own_solve_tolerance: float
     tukey_constant: float
     tukey_iterations: int
     # The correction, the flatten, the despeckle and the per-frame choice.
@@ -269,6 +271,8 @@ _SHARED: dict[str, _Kind] = {
     "register_end_tolerance": _NUMBER_ABOVE_ZERO,  # at most register_start_tolerance, a cross-check
     "register_passes": _WHOLE_ABOVE_ZERO,
     "register_min_pixels": _WHOLE_ABOVE_ZERO,
+    "register_min_share": _ZERO_TO_ONE,
+    "own_solve_tolerance": _ZERO_OR_MORE,
     "tukey_constant": _NUMBER_ABOVE_ZERO,
     "tukey_iterations": _WHOLE_ABOVE_ZERO,
     "correction_tolerance": _NUMBER_ABOVE_ZERO,

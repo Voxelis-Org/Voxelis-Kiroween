@@ -872,7 +872,7 @@ agree_tolerance = 0.03
 # Fewest agreeing values for the fallback and the correction.
 agree_min_frames = 2
 # Smallest share of covered pixels with agreeing values for the projection fallback, from 0 to 1.
-projection_min_coverage = 0.3
+projection_min_coverage = 0.5
 # A pixel matches a world plane whose normal is within this many degrees of its own, at most 90.
 register_max_degrees = 45.0
 # The plane registration's depth tolerance in its first pass.
@@ -883,6 +883,10 @@ register_end_tolerance = 0.03
 register_passes = 5
 # Fewest matched pixels in each plane registration pass. Default untested on real footage.
 register_min_pixels = 1000
+# The plane registration also needs at least this share of the covered pixels matched in each pass, from 0 to 1.
+register_min_share = 0.3
+# A failed frame keeps its own solve when it lies within this median |ln| of the evidence its fallback found.
+own_solve_tolerance = 0.05
 # Tukey's constant, in median absolute deviations, for every robust fit. Default untested on real footage.
 tukey_constant = 4.685
 # Reweighting rounds of every robust fit. Default untested on real footage.

@@ -309,10 +309,13 @@ def _fuse_task(walls: _Run, frame: FrameInput) -> FuseTask:
 def _fallback_task(walls: _Run, frame: FrameInput) -> FallbackTask:
     """The fallback of the Failed_Frame `frame` (Req 15)."""
     names, poses = walls.neighbours_of(frame)
+    result = walls.solves[frame.name].result
     return FallbackTask(name=frame.name, scratch=walls.scratch,
                         world_to_camera=walls.poses[frame.name], camera=walls.camera,
                         neighbours=names, neighbour_poses=poses, planes=walls.planes,
-                        settings=walls.cfg)
+                        settings=walls.cfg,
+                        own_change=None if result is None else tuple(result.change),
+                        own_m=None if result is None else float(result.m))
 
 
 def _correct_task(walls: _Run, frame: FrameInput) -> CorrectTask:
@@ -495,9 +498,11 @@ def _fallback_record(found: FallbackResult | None) -> dict[str, Any]:
     """A Failed_Frame's fallback, its share of Covered_Pixels with a median and its fitted
     change, all null for a frame that had no fallback stage (Req 15.5)."""
     if found is None:
-        return {"fallback": None, "fallback_coverage": None, "fallback_change": None}
+        return {"fallback": None, "fallback_coverage": None, "fallback_change": None,
+                "fallback_own_solve": None}
     return {"fallback": found.fallback, "fallback_coverage": _number(found.coverage),
-            "fallback_change": None if found.change is None else _numbers(found.change)}
+            "fallback_change": None if found.change is None else _numbers(found.change),
+            "fallback_own_solve": bool(found.own_solve)}
 
 
 def _number(value: object) -> float | None:
