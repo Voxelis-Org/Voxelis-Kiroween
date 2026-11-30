@@ -33,10 +33,10 @@ pixel keeps the depth of the frame's own change, its Solved_Depth or its Fallbac
 other frames' values there, on cloth, at depth edges and behind occluders, disagree pixel by pixel,
 and taking them gave a salt-and-pepper speckle. On a Facet the fuse and the correction never move
 a pixel more than max_move from the depth of the frame's own change.
-- fuse_frame (Req 14.3): at a Facet pixel, its own Solved_Depth z and the Projected_Values v from
-  its Neighbour_Frames' Solved_Depths with |v / z − 1| ≤ fuse_tolerance. When those are at least
-  fuse_min_values values, the own one included, the pixel takes their median when it is within
-  max_move of z, and otherwise keeps z.
+- fuse_frame (Req 14.3, the change of 1 December 2026): at every pixel, its own Solved_Depth z
+  and the Projected_Values v from its Neighbour_Frames' Solved_Depths with |v / z − 1| ≤
+  fuse_tolerance. When those are at least fuse_min_values values, the own one included, the pixel
+  takes exp of the median of their ln, and otherwise keeps z. No facet limit and no max_move.
 - correct_frame (Req 16.1): with M the agreeing_median of the Projected_Values from the
   Neighbour_Frames' Fused_Depths, a Facet pixel whose depth z has |ln(z / M)| above
   correction_tolerance takes M when M is within max_move of its own depth.
@@ -95,7 +95,6 @@ class FuseSettings(Protocol):
 
     fuse_tolerance: float
     fuse_min_values: int
-    max_move: float
 
 
 class CorrectSettings(Protocol):
@@ -202,26 +201,26 @@ def within_move(value: np.ndarray, own: np.ndarray, max_move: float) -> np.ndarr
                 & (np.abs(np.asarray(value) / np.asarray(own) - 1.0) <= max_move))
 
 
-def fuse_frame(own_depth: np.ndarray, projected: np.ndarray, settings: FuseSettings,
-               in_facets: np.ndarray) -> np.ndarray:
-    """A Trusted_Frame's Fused_Depth, (h, w) float64 (Req 14.3).
+def fuse_frame(own_depth: np.ndarray, projected: np.ndarray, settings: FuseSettings) -> np.ndarray:
+    """A Trusted_Frame's Fused_Depth, (h, w) float64 (Req 14.3, the change of 1 December 2026).
 
-    `own_depth` is its Solved_Depth, `projected` the (h, w, k) Projected_Values from its
-    Neighbour_Frames' Solved_Depths and `in_facets` its (h, w) pixels in one of its Facets. At a
-    Facet pixel with an own depth z, finite and above 0, the values v with
-    |v / z − 1| ≤ fuse_tolerance and z itself, when they are at least fuse_min_values, give their
-    median M, which the pixel takes when |M / z − 1| ≤ max_move. Every other pixel keeps its own
-    depth, so a pixel off the Facets keeps the frame's own change.
+    `own_depth` is its Solved_Depth and `projected` the (h, w, k) Projected_Values from its
+    Neighbour_Frames' Solved_Depths. At every pixel with an own depth z, finite and above 0, the
+    values v with |v / z − 1| ≤ fuse_tolerance and z itself, when they are at least
+    fuse_min_values, give the median of their ln, and the pixel takes exp of it. Every other pixel
+    keeps its own depth. There is no facet limit and no max_move: a frame whose own change put it
+    off its neighbours gets their depth wherever they agree with it closely enough.
     """
     own = np.asarray(own_depth, dtype=np.float64)
     values = np.asarray(projected, dtype=np.float64)
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         close = np.abs(values / own[..., np.newaxis] - 1.0) <= settings.fuse_tolerance
-    pool = np.concatenate([own[..., np.newaxis], np.where(close, values, np.nan)], axis=-1)
+        pool = np.log(np.concatenate([own[..., np.newaxis], np.where(close, values, np.nan)],
+                                     axis=-1))
     median, count = _median_last(pool)
-    takes = (np.asarray(in_facets, dtype=bool) & (count >= settings.fuse_min_values)
-             & within_move(median, own, settings.max_move))
-    return np.where(takes, median, own)
+    takes = _has_depth(own) & (count >= settings.fuse_min_values)
+    with np.errstate(over="ignore", invalid="ignore"):
+        return np.where(takes, np.exp(median), own)
 
 
 def correct_frame(depth: np.ndarray, projected: np.ndarray, settings: CorrectSettings,

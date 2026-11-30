@@ -473,14 +473,13 @@ def facet_pixels(folder: Path) -> np.ndarray:
 
 
 def fuse_stage(task: FuseTask) -> str:
-    """Fuse the Trusted_Frame's Solved_Depth with its Neighbour_Frames' Solved_Depths on its
-    Facets, writing fused_depth.npy, and give its name (Req 14.3)."""
+    """Fuse the Trusted_Frame's Solved_Depth with its Neighbour_Frames' Solved_Depths at every
+    pixel, writing fused_depth.npy, and give its name (Req 14.3)."""
     folder = frame_folder(task.scratch, task.name)
     covered = _load(folder, COVERED)
     projected = _projected(task.scratch, task.world_to_camera, covered, task.neighbours,
                            task.neighbour_poses, task.camera, CURRENT_DEPTH)
-    _save(folder, FUSED_DEPTH, fuse_frame(_load(folder, CURRENT_DEPTH), projected, task.settings,
-                                          facet_pixels(folder)))
+    _save(folder, FUSED_DEPTH, fuse_frame(_load(folder, CURRENT_DEPTH), projected, task.settings))
     return task.name
 
 

@@ -73,15 +73,13 @@ def test_facet_pixels_are_the_facets_from_facets_npy(tmp_path: Path) -> None:
     assert on[:, :FACET_COLUMNS].all() and not on[:, FACET_COLUMNS:].any()
 
 
-def test_the_fuse_stage_fuses_only_the_facet(tmp_path: Path) -> None:
-    """Two neighbours 5% farther: the Facet's pixels take the median of 2, 2.1 and 2.1, and the
-    pixels off it keep the frame's own Solved_Depth, bit for bit."""
+def test_the_fuse_stage_fuses_every_pixel(tmp_path: Path) -> None:
+    """Two neighbours 5% farther: every pixel, on the Facet and off it, takes the median of 2, 2.1
+    and 2.1 in ln, 2.1."""
     scratch = _scratch(tmp_path, 1.05)
     fuse_stage(FuseTask(name=FRAME, scratch=scratch, world_to_camera=POSE, camera=CAMERA,
                         neighbours=NEIGHBOURS, neighbour_poses=(POSE, POSE), settings=SETTINGS))
-    fused = _load(scratch, FUSED_DEPTH)
-    np.testing.assert_allclose(fused[:, :FACET_COLUMNS], 2.1, rtol=1e-12)
-    assert np.array_equal(fused[:, FACET_COLUMNS:], DEPTH[:, FACET_COLUMNS:])
+    np.testing.assert_allclose(_load(scratch, FUSED_DEPTH), 2.1, rtol=1e-12)
 
 
 def _correct(scratch: Path, trusted: bool, settings: WallsSettings = SETTINGS) -> np.ndarray:

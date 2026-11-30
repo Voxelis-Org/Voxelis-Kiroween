@@ -243,7 +243,7 @@ def test_agreeing_median_needs_agree_min_frames_agreeing_values() -> None:
 
 
 def test_the_real_fuse_settings_are_the_decided_ones() -> None:
-    assert (SETTINGS.fuse_tolerance, SETTINGS.fuse_min_values, SETTINGS.max_move) == (0.1, 3, 0.1)
+    assert (SETTINGS.fuse_tolerance, SETTINGS.fuse_min_values) == (0.1, 3)
 
 
 def everywhere(shape: tuple[int, ...]) -> np.ndarray:
@@ -251,54 +251,57 @@ def everywhere(shape: tuple[int, ...]) -> np.ndarray:
     return np.ones(shape, dtype=bool)
 
 
-def test_fuse_takes_the_median_of_enough_close_values_and_keeps_the_own_depth_otherwise() -> None:
+def log_median(values: list[float]) -> float:
+    """exp of the median of the values' ln, as the fuse takes it."""
+    return math.exp(statistics.median([math.log(value) for value in values]))
+
+
+def test_fuse_takes_the_log_median_of_enough_close_values_and_keeps_the_own_depth_otherwise() -> None:
     own = np.array([[2.0, 2.0, 2.0, 2.0, NAN, 2.0]])
     projected = np.array([[[2.1, 2.15, NAN],      # with the own depth, 3 values: their median
-                           [2.1, 2.15, 2.18],     # 4 values: the two middle ones' mean
+                           [2.1, 2.15, 2.18],     # 4 values: the two middle ones' mean in ln
                            [2.1, 3.0, NAN],       # 2.0 and 2.1 only, under fuse_min_values
                            [2.3, 2.4, 1.7],       # every value more than 10% off
                            [2.0, 2.0, 2.0],       # no own depth: nothing to fuse
                            [1.85, 2.25, 1.95]]])  # 1.85 and 1.95 are close, 2.25 isn't
     before = own.copy()
-    got = fuse_frame(own, projected, SETTINGS, everywhere(own.shape))
-    expected = [statistics.median([2.0, 2.1, 2.15]), statistics.median([2.0, 2.1, 2.15, 2.18]),
-                2.0, 2.0, NAN, statistics.median([2.0, 1.85, 1.95])]
-    assert same_bits(got[0], np.array(expected))
+    got = fuse_frame(own, projected, SETTINGS)
+    assert got[0, 0] == pytest.approx(2.1, rel=1e-12)
+    assert got[0, 1] == pytest.approx(log_median([2.0, 2.1, 2.15, 2.18]), rel=1e-12)
+    assert got[0, 1] == pytest.approx(math.sqrt(2.1 * 2.15), rel=1e-12)
+    assert same_bits(got[0, 2:4], own[0, 2:4]) and math.isnan(got[0, 4])
+    assert got[0, 5] == pytest.approx(1.95, rel=1e-12)
     assert same_bits(own, before)   # the stage writes a new array
 
 
 def test_fuse_counts_the_own_depth_among_fuse_min_values() -> None:
     own = np.array([[2.0]])
     projected = np.array([[[2.1, NAN]]])
-    two = SimpleNamespace(fuse_tolerance=SETTINGS.fuse_tolerance, fuse_min_values=2,
-                          max_move=SETTINGS.max_move)
-    assert fuse_frame(own, projected, two, everywhere(own.shape))[0, 0] == statistics.median(
-        [2.0, 2.1])
-    assert fuse_frame(own, projected, SETTINGS, everywhere(own.shape))[0, 0] == 2.0
+    two = SimpleNamespace(fuse_tolerance=SETTINGS.fuse_tolerance, fuse_min_values=2)
+    assert fuse_frame(own, projected, two)[0, 0] == pytest.approx(math.sqrt(2.0 * 2.1),
+                                                                  rel=1e-12)
+    assert fuse_frame(own, projected, SETTINGS)[0, 0] == 2.0
 
 
-def test_fuse_changes_only_facet_pixels() -> None:
-    """A pixel off the frame's Facets keeps its own Solved_Depth, bit for bit, even with enough
-    close values, so it keeps the frame's own change; the same pixel on a Facet is fused."""
-    own = np.array([[2.0, 2.0]])
-    projected = np.array([[[2.1, 2.15], [2.1, 2.15]]])
-    on_facet = np.array([[True, False]])
-    got = fuse_frame(own, projected, SETTINGS, on_facet)
-    assert got[0, 0] == statistics.median([2.0, 2.1, 2.15])
-    assert same_bits(got[0, 1:], own[0, 1:])
+def test_fuse_changes_every_pixel_with_enough_close_values() -> None:
+    """The fuse has no facet limit: every pixel with an own depth and enough close values is
+    fused, wherever it is in the frame."""
+    own = np.full((3, 4), 2.0)
+    projected = np.repeat(np.array([2.1, 2.15])[np.newaxis, np.newaxis, :], 12,
+                          axis=0).reshape(3, 4, 2)
+    got = fuse_frame(own, projected, SETTINGS)
+    np.testing.assert_allclose(got, 2.1, rtol=1e-12)
 
 
-def test_fuse_never_moves_a_pixel_more_than_max_move() -> None:
-    """With a fuse_tolerance looser than max_move, a median more than max_move from the pixel's
-    own depth is left out, and one within it is taken."""
-    loose = SimpleNamespace(fuse_tolerance=0.5, fuse_min_values=3, max_move=SETTINGS.max_move)
-    own = np.array([[2.0, 2.0]])
-    projected = np.array([[[2.3, 2.4, 2.5],     # median 2.35: 17.5% off, more than max_move
-                           [2.1, 2.26, 2.4]]])  # median of 2.0, 2.1, 2.26, 2.4: 2.18, 9% off
-    got = fuse_frame(own, projected, loose, everywhere(own.shape))
-    assert got[0, 0] == 2.0
-    assert got[0, 1] == statistics.median([2.0, 2.1, 2.26, 2.4])
-    assert abs(got[0, 1] / 2.0 - 1.0) <= SETTINGS.max_move
+def test_fuse_has_no_max_move() -> None:
+    """With a fuse_tolerance of 50%, a median 17.5% from the pixel's own depth is taken: only
+    fuse_tolerance limits the values the fuse takes."""
+    loose = SimpleNamespace(fuse_tolerance=0.5, fuse_min_values=3)
+    own = np.array([[2.0]])
+    projected = np.array([[[2.3, 2.4, 2.5]]])
+    got = fuse_frame(own, projected, loose)
+    assert got[0, 0] == pytest.approx(log_median([2.0, 2.3, 2.4, 2.5]), rel=1e-12)
+    assert got[0, 0] / 2.0 - 1.0 > 0.17
 
 
 # ---------------------------------------------------------------------------------------------
@@ -498,8 +501,7 @@ def _stages(frames: dict[str, dict], order: list[str]) -> list[dict[str, np.ndar
     """The fuse, the correction and the despeckle over `frames`, each frame taken in `order` and
     reading the other frames' depths as the stage before left them."""
     solved = {name: frame["solved"] for name, frame in frames.items()}
-    fused = {name: fuse_frame(solved[name], _projected(frames, name, solved), SETTINGS,
-                              everywhere(solved[name].shape))
+    fused = {name: fuse_frame(solved[name], _projected(frames, name, solved), SETTINGS)
              for name in order}
     walls = {name: _ripple(frames[name]["pick"] + 1, fused[name], 0.1) for name in order}
     corrected = {name: correct_frame(walls[name], _projected(frames, name, fused), SETTINGS,
