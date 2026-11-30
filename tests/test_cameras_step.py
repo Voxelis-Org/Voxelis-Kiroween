@@ -1230,9 +1230,10 @@ def test_run_job_runs_the_frames_step_then_the_cameras_step_and_the_job_is_done(
     # on the depth priors.
     walls = summary["steps"][3]
     assert (walls["required"], walls["readable_error"]) == (False, (
-        f"None of the {VIDEO_PICKS} frames had a plain surface the walls step could flatten onto "
-        "a plane that several frames agree on, so no walls priors were made (0 ran out of time "
-        "before their facets were cut). The job goes on and trains on the depth priors."))
+        f"None of the {VIDEO_PICKS} frames had a plain surface the walls step could put on a "
+        "plane that the camera solve's points pin down, so no walls priors were made (0 ran out "
+        "of time before their facets were cut). The job goes on and trains on the depth "
+        "priors."))
     # The step opened one Worker_Pool, the InlinePool, and wrote no Walls_Index, so the
     # Train_Step read the depth priors in work/depth/ (walls spec, Req 18.7).
     assert len(walls_pool) == 1

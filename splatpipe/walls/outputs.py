@@ -138,12 +138,15 @@ def depth_prior_copy(depth_prior: Prior) -> Prior:
                  mask=np.array(depth_prior.mask, copy=True))
 
 
-def flattened_prior(depth_prior: Prior, flat_depth: np.ndarray, flat_normal: np.ndarray) -> Prior:
+def flattened_prior(depth_prior: Prior, flat_depth: np.ndarray, flat_normal: np.ndarray,
+                    dropped: np.ndarray | None = None) -> Prior:
     """The walls prior of a frame the flatten moved: its Depth_Prior_Copy, with each pixel of the
     mask whose (h, w) `flat_depth` isn't its depth prior's depth given float32(1 / that depth)
-    and its normal from the (h, w, 3) `flat_normal`. Every other pixel is the depth prior's, bit
-    for bit. The flatten only moves a pixel onto a plane depth finite and above 0 and gives it
-    that plane's unit normal, so the prior passes check_prior as the depth prior did."""
+    and its normal from the (h, w, 3) `flat_normal`, and each pixel of the (h, w) bool `dropped`
+    given no prior: mask false and 0s, as the Prior_Format holds a pixel with none. Every other
+    pixel is the depth prior's, bit for bit. The flatten only moves a pixel onto a plane depth
+    finite and above 0 and gives it that plane's unit normal, so the prior passes check_prior as
+    the depth prior did."""
     prior = depth_prior_copy(depth_prior)
     _check_shapes(depth_prior, flat_depth, flat_normal, depth_prior.mask)
     mask = np.asarray(depth_prior.mask, dtype=bool)
@@ -155,6 +158,11 @@ def flattened_prior(depth_prior: Prior, flat_depth: np.ndarray, flat_normal: np.
         moved = mask & (flat != own) & np.isfinite(flat) & (flat > 0)
     prior.inverse_depth[moved] = (1.0 / flat[moved]).astype(np.float32)
     prior.normal[moved] = np.asarray(flat_normal)[moved].astype(np.float32)
+    if dropped is not None:
+        gone = mask & np.asarray(dropped, dtype=bool)
+        prior.mask[gone] = False
+        prior.inverse_depth[gone] = 0.0
+        prior.normal[gone] = 0.0
     return prior
 
 

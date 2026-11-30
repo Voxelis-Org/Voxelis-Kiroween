@@ -1,22 +1,22 @@
-"""The Walls_Step's two worker stages: cutting a frame's depth prior into facets, and flattening
-those facets onto the world planes that every frame's facets make together (walls spec, the
-change of 29 November 2026).
+"""The Walls_Step's worker stages: cutting a frame's depth prior into facets, and putting the
+facets that anchors.choose picked on their anchored planes (walls spec, the changes of 29 and 30
+November 2026).
 
-The walls step changes only plain surfaces, and only a little. Every pixel of a walls prior is
-its depth prior's, bit for bit, except the facet pixels the flatten puts on a world plane, which
-move by at most `flatten_tolerance`. The world planes come from every frame's facets at their
-depth priors, so a plane is what many frames' independent priors agree on, never one frame's or
-a few neighbouring frames' shared error. Moving a frame's pixels further, by the frame's own
-bas-relief solve and the cross-frame stages built on it, put whole objects and walls 7 to 14 %
-off where the other views and the depth priors put them in a share of every frame, and the
-trainer followed them into second copies of those surfaces.
+The walls step changes only plain surfaces. Every pixel of a walls prior is its depth prior's,
+bit for bit, except the pixels of the facets the snap puts on an anchored plane, a plane the
+camera solve's own points pin down, and of the facets whose prior it drops because they are that
+wall with a prior too far off to keep.
 
 - CutTask and cut_stage: a frame's facets, cut with facets.cut_facets from its depth prior's
   normal and inverse depth, written to its scratch folder with solve.save_facets.
-- FlattenTask and flatten_stage: the frame's facets, read back with solve.load_facets, flattened
-  with planes.flatten_frame onto the world planes at its depth prior's depth; when any pixel
-  moved, its depth and normals are written to its scratch folder, walls_depth.npy and
-  walls_normal.npy, for the main process to make its walls prior from.
+- SnapTask and snap_stage: the frame's facets, read back with solve.load_facets, put on their
+  planes with anchors.snap_frame; when any pixel changed, its depth, normals and dropped pixels
+  are written to its scratch folder, walls_depth.npy, walls_normal.npy and walls_dropped.npy,
+  for the main process to make its walls prior from.
+- FlattenTask and flatten_stage, the flatten of 29 November onto World_Planes that the frames'
+  own depth priors made: kept with its tests, but the step no longer runs it. Each frame's facet
+  went onto a plane with its own offset, so each frame's error became a flat sheet, and the
+  trainer built those sheets into see-through layers in front of the walls.
 - prior_depth: a depth prior's depth, 1 / inverse_depth on its mask and NaN elsewhere.
 
 Each task is plain data that pickles under `spawn`, and each result is small. A worker reads the
@@ -35,8 +35,10 @@ import numpy as np
 
 from splatpipe.train.colmap import Camera
 from splatpipe.train.priors import Prior, load_prior
+from splatpipe.walls.anchors import DROPPED, snap_frame
 from splatpipe.walls.facets import FacetCutSettings, cut_facets
-from splatpipe.walls.inputs import WALLS_DEPTH, WALLS_NORMAL, frame_folder
+from splatpipe.walls.geometry import normalised_coords
+from splatpipe.walls.inputs import WALLS_DEPTH, WALLS_DROPPED, WALLS_NORMAL, frame_folder
 from splatpipe.walls.planes import FlattenSettings, WorldPlane, flatten_frame
 from splatpipe.walls.solve import load_facets, save_facets
 
@@ -105,6 +107,63 @@ class FlattenResult:
     def has_walls_depth(self) -> bool:
         """Whether it moved a pixel, so the frame's walls prior isn't a copy."""
         return self.moved_pixels > 0
+
+
+@dataclass(frozen=True)
+class SnapTask:
+    """The snap of one cut Prior_Frame: each of its Facets that anchors.choose moves or drops, as
+    (Facet index, outcome, n_c, d_c) with its anchored plane in the frame's camera."""
+    name: str
+    prior_file: Path
+    scratch: Path
+    camera: Camera
+    choices: tuple[tuple[int, str, np.ndarray, float], ...]
+
+
+@dataclass(frozen=True)
+class SnapResult:
+    """What the snap did to one Prior_Frame, for the Walls_Record."""
+    name: str
+    facets: int                        # its facets
+    flattened: tuple[int, ...]         # the facets it put on an anchored plane, in order
+    dropped: tuple[int, ...]           # the facets whose prior it dropped, in order
+    moved_pixels: int                  # the pixels it moved
+    dropped_pixels: int                # the pixels whose prior it dropped
+    max_move: float | None             # the largest |ln(z_walls / z_prior)|, None with no move
+
+    @property
+    def has_walls_depth(self) -> bool:
+        """Whether it moved or dropped a pixel, so the frame's walls prior isn't a copy."""
+        return self.moved_pixels > 0 or self.dropped_pixels > 0
+
+
+def snap_stage(task: SnapTask) -> SnapResult:
+    """Put the frame's chosen Facets on their anchored planes, drop the ones chosen to drop, and
+    when any pixel changed, write the depth, normals and dropped pixels to its scratch folder."""
+    prior = load_prior(task.prior_file)
+    folder = frame_folder(task.scratch, task.name)
+    facets = load_facets(folder)
+    depth = prior_depth(prior)
+    height, width = depth.shape
+    x, y = normalised_coords(task.camera, width, height)
+    snapped, normal, dropped = snap_frame(depth, np.asarray(prior.normal), facets, task.choices,
+                                          x, y)
+    mask = np.asarray(prior.mask, dtype=bool)
+    with np.errstate(invalid="ignore"):
+        moved = mask & ~dropped & np.isfinite(snapped) & (snapped != depth)
+    flattened = tuple(index for index, outcome, _, _ in task.choices if outcome != DROPPED)
+    gone = tuple(index for index, outcome, _, _ in task.choices if outcome == DROPPED)
+    moved_count, dropped_count = int(np.count_nonzero(moved)), int(np.count_nonzero(dropped))
+    if moved_count == 0 and dropped_count == 0:
+        return SnapResult(task.name, len(facets), (), (), 0, 0, None)
+    np.save(folder / WALLS_DEPTH, np.ascontiguousarray(snapped), allow_pickle=False)
+    np.save(folder / WALLS_NORMAL, np.ascontiguousarray(normal, dtype=np.float32),
+            allow_pickle=False)
+    np.save(folder / WALLS_DROPPED, np.ascontiguousarray(dropped), allow_pickle=False)
+    largest = (float(np.max(np.abs(np.log(snapped[moved] / depth[moved])))) if moved_count
+               else None)
+    return SnapResult(task.name, len(facets), flattened, gone, moved_count, dropped_count,
+                      largest)
 
 
 def flatten_stage(task: FlattenTask) -> FlattenResult:

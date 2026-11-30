@@ -7,16 +7,19 @@ its own priors to work/walls/ in exactly the Prior_Format, at the Depth_Step's P
 Train_Step reads them with no new code. Its settings are in [walls] in config.toml, and
 settings.py reads and checks them. When it fails, the job goes on and trains on the depth priors.
 
-What it changes (the change of 29 November 2026). Every pixel of a walls prior is its depth
-prior's, bit for bit, except the pixels of a facet, a planar piece of the depth prior, that the
-flatten puts on a world plane: those move by at most `flatten_tolerance` onto the plane and take
-its normal. The world planes come from every frame's facets at their depth priors, merged across
-frames, so each is what many frames' independent priors agree on. The step's earlier method, a
-bas-relief change solved per frame and cross-frame stages that moved pixels toward their
-neighbours, moved objects and walls 7 to 14 % in a share of every frame; neighbouring frames
-shared those moves, and the trainer followed them into second copies of the bed, the switch
+What it changes (the change of 30 November 2026). Every pixel of a walls prior is its depth
+prior's, bit for bit, except the pixels of the facets, planar pieces of the depth prior, that
+anchors.choose puts on an anchored plane, a plane the camera solve's own triangulated points pin
+down, and of the facets that are that surface but whose prior lies too far off, which lose their
+prior. A moved pixel moves by at most `snap_max_move` and takes the plane's normal. The
+flatten of 29 November put each frame's facet on a plane of the frames' merged depth priors with
+its own offset, so each frame's error became a flat sheet, and the trainer built the sheets into
+see-through layers in front of the walls; its code (planes.world_planes, planes.flatten_frame,
+flatten.flatten_stage) is kept with its tests but not run. Before that, a bas-relief change
+solved per frame and cross-frame stages moved objects and walls 7 to 14 % in a share of every
+frame, and the trainer followed those shared moves into second copies of the bed, the switch
 board and the laptop. Its modules (passes, scoring, pairs, fit, sources, crossframe and the
-solve tasks) are kept but this step no longer runs them.
+solve tasks) are kept but not run either.
 
 The package is built like the Fake_Step and the Depth_Step (Req 1.1). `work(step)` is the step's
 own code, which the Step_Runner calls once it has emptied work/walls/, so no file from an earlier
@@ -39,12 +42,13 @@ splatpipe.walls --job <id> [--preset <name>]` (Req 1.2).
 7. Timed as facets: each frame's depth prior cut into facets, flatten.cut_stage, in the Solve_Order
    through map_frames_until with the cutoff and utc_now as its clock. A frame whose cut hasn't
    ended by the cutoff times out and keeps its depth prior.
-8. Timed as planes: the World_Planes, once on this process, from every cut frame's facets at its
-   depth prior's depth (D15).
-9. Timed as flatten: each cut frame's facets flattened onto the World_Planes,
-   flatten.flatten_stage, through map_frames. A frame with a moved pixel is flattened; every
-   other frame keeps its depth prior. With no flattened frame, the step fails here, before it
-   writes anything, and the job trains on the depth priors.
+8. Timed as planes, once on this process: each cut frame's facets, its plain pixels from its
+   frame, the camera solve's points it sees, the anchored planes and the chosen facets, with
+   splatpipe.walls.anchors.
+9. Timed as flatten: each frame with a chosen facet snapped, flatten.snap_stage, through
+   map_frames. A frame with a moved or dropped pixel is flattened; every other frame keeps its
+   depth prior. With no flattened frame, the step fails here, before it writes anything, and the
+   job trains on the depth priors.
 10. Timed as write, the Walls_Prior_Files, one per Prior_Frame in Pick_Number order: a flattened
     frame's from outputs.flattened_prior, every other frame's Depth_Prior_Copy. Then the scratch
     folder is removed, and the Walls_Record is written, also timed as write (Req 18.2).
@@ -71,7 +75,7 @@ run, run_step, the CLI and run_job (Req 5.5, C8).
 Every module of the package imports only the standard library, numpy, scipy, cv2 and splatpipe,
 and pool.py adds multiprocessing, so the step runs on the CPU only (Req 1.11). From splatpipe,
 this module imports only splatpipe.step, the Train_Step's CPU modules colmap, deadline, files,
-priors and scene, and the package's own modules.
+prior_views, priors and scene, and the package's own modules.
 """
 
 from __future__ import annotations
@@ -87,22 +91,26 @@ from typing import Any
 
 import numpy as np
 
+import cv2
+
 from splatpipe.step import Config, StepContext, run_step
 from splatpipe.train import deadline
-from splatpipe.train.colmap import Camera
-from splatpipe.train.files import CAMERAS, IMAGES
+from splatpipe.train.colmap import Camera, SparseModel
+from splatpipe.train.files import CAMERAS, IMAGES, read_training_image
+from splatpipe.train.prior_views import brightness, brightness_gradient
 from splatpipe.train.priors import PRIOR_FOLDER, Prior, PriorSet, prior_path
 from splatpipe.train.scene import world_to_camera
+from splatpipe.walls.anchors import (DROPPED, AnchoredPlane, FacetChoice, anchored_planes, choose,
+                                     directions, facet_views, frame_view, in_camera)
 from splatpipe.walls.budget import solve_cutoff, solve_order, walls_times
-from splatpipe.walls.flatten import (CutResult, CutTask, FlattenResult, FlattenTask, cut_stage,
-                                     flatten_stage, prior_depth)
+from splatpipe.walls.flatten import (CutResult, CutTask, SnapResult, SnapTask, cut_stage,
+                                     prior_depth, snap_stage)
 from splatpipe.walls.geometry import normalised_coords
-from splatpipe.walls.inputs import (WALLS_DEPTH, WALLS_NORMAL, FrameInput, check_inputs,
-                                    frame_folder, read_inputs)
+from splatpipe.walls.inputs import (WALLS_DEPTH, WALLS_DROPPED, WALLS_NORMAL, FrameInput,
+                                    check_inputs, frame_folder, read_inputs)
 from splatpipe.walls.outputs import (demo_panel, demo_path, depth_prior_copy, flattened_prior,
                                      make_scratch, remove_demos, remove_scratch, write_demo,
                                      write_prior_file, write_record, write_walls_index)
-from splatpipe.walls.planes import WorldPlane, world_planes
 from splatpipe.walls.pool import Pool, open_pool, worker_count
 from splatpipe.walls.report import (Counts, Timings, nothing_flattened_failure,
                                     timed_out_warning, turned_off_warning)
@@ -116,8 +124,8 @@ WALLS_POOL: Callable[[int], Pool] = open_pool
 # facet cut's clock, so a test can monkeypatch it with a fake one.
 utc_now: Callable[[], datetime] = deadline.utc_now
 
-# Walls_Fixed_Constants: the Walls_Record's format number (D7), 2 since the flatten-only step.
-RECORD_FORMAT = 2
+# Walls_Fixed_Constants: the Walls_Record's format number (D7), 3 since the anchored planes.
+RECORD_FORMAT = 3
 # A frame's outcome in the Walls_Record, and the reasons a frame keeps its depth prior.
 FLATTENED = "flattened"
 DEPTH_PRIOR = "depth_prior"
@@ -139,12 +147,15 @@ class _Run:
     camera: Camera  # the Shared_Camera
     frames: tuple[FrameInput, ...]  # the Prior_Frames, in Pick_Number order
     poses: dict[str, np.ndarray]  # each Prior_Frame's world-to-camera matrix
+    model: SparseModel  # the Sparse_Model, for its points
     pool: Pool | None = None
     workers: int = 0
     cuts: dict[str, CutResult] = field(default_factory=dict)
     timed_out: frozenset[str] = frozenset()
-    planes: tuple[WorldPlane, ...] = ()
-    flattened: dict[str, FlattenResult] = field(default_factory=dict)
+    planes: tuple[AnchoredPlane, ...] = ()
+    choices: tuple[FacetChoice, ...] = ()
+    plane_pixels: tuple[int, ...] = ()  # each anchored plane's facet pixels put on it
+    flattened: dict[str, SnapResult] = field(default_factory=dict)
 
     def prior_file(self, name: str) -> Path:
         """The Prior_File of the Prior_Frame `name` in work/depth/."""
@@ -206,7 +217,7 @@ def _read(step: StepContext, cfg: WallsSettings, scratch: Path) -> _Run:
                                          np.asarray(frame.image.translation, dtype=np.float64))
              for frame in frames}
     return _Run(step=step, cfg=cfg, counts=counts, timings=timings, scratch=scratch,
-                priors=priors, camera=model.camera, frames=frames, poses=poses)
+                priors=priors, camera=model.camera, frames=frames, poses=poses, model=model)
 
 
 def _cut(walls: _Run, cutoff: datetime, clock: Callable[[], datetime], stop: datetime,
@@ -230,29 +241,79 @@ def _cut(walls: _Run, cutoff: datetime, clock: Callable[[], datetime], stop: dat
 
 
 def _flatten(walls: _Run) -> None:
-    """Timed as planes, the World_Planes from every cut frame's facets at its depth prior's depth,
-    once on this process (D15); timed as flatten, each cut frame's facets flattened onto them.
-    Adds flattened_images and depth_prior_images, and fails when no frame was flattened."""
+    """Timed as planes, once on this process: every cut frame's facets, the anchored planes the
+    camera solve's points pin down and the facets that go on them or lose their prior. Timed as
+    flatten, each frame with a chosen facet snapped in a worker. Adds anchored_planes,
+    snapped_facets, dropped_facets, flattened_images and depth_prior_images, and fails when no
+    frame changed."""
     step, cfg, pool, timings = walls.step, walls.cfg, walls.pool, walls.timings
     assert pool is not None
     cut = [frame for frame in walls.frames if frame.name in walls.cuts]
     with timings.timed(step, "planes"):
-        facets = {frame.name: load_facets(frame_folder(walls.scratch, frame.name))
-                  for frame in cut}
-        depths = {frame.name: prior_depth(walls.priors.priors[frame.name]) for frame in cut}
-        walls.planes = tuple(world_planes(facets, depths, walls.poses, walls.camera, cfg))
+        _choose(walls, cut)
+    walls.counts.add(step, "anchored_planes", len(walls.planes))
+    walls.counts.add(step, "snapped_facets",
+                     sum(1 for choice in walls.choices if choice.outcome != DROPPED))
+    walls.counts.add(step, "dropped_facets",
+                     sum(1 for choice in walls.choices if choice.outcome == DROPPED))
+    by_frame: dict[str, list[FacetChoice]] = {}
+    for choice in walls.choices:
+        by_frame.setdefault(choice.frame, []).append(choice)
     with timings.timed(step, "flatten"):
-        found = pool.map_frames(flatten_stage, [
-            FlattenTask(name=frame.name, prior_file=walls.prior_file(frame.name),
-                        scratch=walls.scratch, world_to_camera=walls.poses[frame.name],
-                        camera=walls.camera, planes=walls.planes, settings=cfg)
-            for frame in cut])
+        found = pool.map_frames(snap_stage, [
+            SnapTask(name=frame.name, prior_file=walls.prior_file(frame.name),
+                     scratch=walls.scratch, camera=walls.camera,
+                     choices=tuple((choice.index, choice.outcome,
+                                    *in_camera(walls.planes[choice.plane], walls.poses[frame.name]))
+                                   for choice in by_frame[frame.name]))
+            for frame in cut if frame.name in by_frame])
     walls.flattened = {result.name: result for result in found}
+    for frame in cut:  # a cut frame with no chosen facet keeps its depth prior
+        if frame.name not in walls.flattened:
+            walls.flattened[frame.name] = SnapResult(frame.name, walls.cuts[frame.name].facets,
+                                                     (), (), 0, 0, None)
     flattened = sum(1 for frame in walls.frames if walls.has_walls_depth(frame.name))
     walls.counts.add(step, "flattened_images", flattened)
     walls.counts.add(step, "depth_prior_images", len(walls.frames) - flattened)
     if flattened == 0:
         raise nothing_flattened_failure(len(walls.frames), len(walls.timed_out))
+
+
+def _choose(walls: _Run, cut: Sequence[FrameInput]) -> None:
+    """The anchored planes and the chosen facets, from every cut frame: its facets from the
+    scratch folder, its depth prior's depth, its share of plain pixels and the camera solve's
+    points it sees."""
+    cfg = walls.cfg
+    height, width = walls.priors.index.prior_height, walls.priors.index.prior_width
+    x, y = normalised_coords(walls.camera, width, height)
+    images = walls.step.job.folder / "work" / CAMERAS / IMAGES
+    views = {}
+    for frame in cut:
+        facets = load_facets(frame_folder(walls.scratch, frame.name))
+        plain = _plain_map(images, frame.name, walls.camera, width, height, cfg.plain_gradient)
+        views[frame.name] = frame_view(frame.name, walls.poses[frame.name],
+                                       prior_depth(walls.priors.priors[frame.name]), facets,
+                                       plain, walls.model, frame.image, walls.camera)
+    facets = [facet for frame in cut for facet in facet_views(views[frame.name], x, y, cfg)]
+    labels, heads = directions(facets, cfg.anchor_degrees)
+    metres = walls.priors.index.metres_per_unit
+    walls.planes = tuple(anchored_planes(facets, labels, heads, views, walls.model, metres, cfg))
+    walls.choices = tuple(choose(facets, labels, walls.planes, views, x, y, metres, cfg))
+    sizes = {(facet.frame, facet.index): int(facet.rows.size) for facet in facets}
+    pixels = [0] * len(walls.planes)
+    for choice in walls.choices:
+        if choice.outcome != DROPPED:
+            pixels[choice.plane] += sizes[choice.frame, choice.index]
+    walls.plane_pixels = tuple(pixels)
+
+
+def _plain_map(images: Path, name: str, camera: Camera, width: int, height: int,
+               plain_gradient: float) -> np.ndarray:
+    """Each Prior_Size pixel's share of plain pixels, those whose brightness gradient, the train
+    step's, is below `plain_gradient`, at the Shared_Camera's size."""
+    rgb = cv2.cvtColor(read_training_image(images, name, camera), cv2.COLOR_BGR2RGB)
+    plain = (brightness_gradient(brightness(rgb)) < plain_gradient).astype(np.float32)
+    return cv2.resize(plain, (width, height), interpolation=cv2.INTER_AREA).astype(np.float64)
 
 
 def _write(walls: _Run, times: dict[str, Any]) -> None:
@@ -302,7 +363,8 @@ def _write_priors(walls: _Run, demos: frozenset[str]) -> dict[str, Prior]:
             folder = frame_folder(walls.scratch, frame.name)
             prior = flattened_prior(depth_prior,
                                     np.load(folder / WALLS_DEPTH, allow_pickle=False),
-                                    np.load(folder / WALLS_NORMAL, allow_pickle=False))
+                                    np.load(folder / WALLS_NORMAL, allow_pickle=False),
+                                    np.load(folder / WALLS_DROPPED, allow_pickle=False))
         else:
             prior = depth_prior_copy(depth_prior)
         write_prior_file(walls.step.work_folder, frame.name, prior)
@@ -347,25 +409,28 @@ def _times(started: datetime, cap_deadline: datetime | None, stop: datetime, cut
 
 
 def _record(walls: _Run, times: Mapping[str, Any], demos: Sequence[str]) -> dict[str, Any]:
-    """The Walls_Record: its format, the run's times, the workers, the World_Planes, the
+    """The Walls_Record: its format, the run's times, the workers, the anchored planes, the
     Walls_Demos' names and one object per Prior_Frame in Pick_Number order (Req 18.2)."""
     return {"format": RECORD_FORMAT, **times, "workers": int(walls.workers),
-            "world_planes": [_plane_record(plane) for plane in walls.planes],
+            "anchored_planes": [_plane_record(plane, count)
+                                for plane, count in zip(walls.planes, walls.plane_pixels)],
             "demo_frames": list(demos),
             "frames": [_frame_record(walls, frame) for frame in walls.frames]}
 
 
-def _plane_record(plane: WorldPlane) -> dict[str, Any]:
-    """One World_Plane in the Walls_Record: its normal and offset in the world, normal·X = offset,
-    how many frames' facets made it and its points."""
+def _plane_record(plane: AnchoredPlane, pixels: int) -> dict[str, Any]:
+    """One anchored plane in the Walls_Record: its normal and offset in the world,
+    normal·X = offset, its camera solve points, the frames whose facets observed them and the
+    facet pixels put on it."""
     return {"normal": _numbers(plane.normal), "offset": _number(plane.offset),
-            "frames": len(plane.frames), "pixels": int(plane.pixels)}
+            "points": int(plane.points), "frames": int(plane.frames), "pixels": int(pixels)}
 
 
 def _frame_record(walls: _Run, frame: FrameInput) -> dict[str, Any]:
-    """One Prior_Frame's object in the Walls_Record: its facets, the ones the flatten moved, how
-    many pixels it moved and by how much at most, as |ln(z_walls / z_prior)|, and its outcome,
-    with the reason for a depth prior. Null where it wasn't worked out."""
+    """One Prior_Frame's object in the Walls_Record: its facets, the ones put on an anchored
+    plane and the ones whose prior was dropped, how many pixels moved and by how much at most, as
+    |ln(z_walls / z_prior)|, how many lost their prior, and its outcome, with the reason for a
+    depth prior. Null where it wasn't worked out."""
     cut = walls.cuts.get(frame.name)
     found = walls.flattened.get(frame.name)
     flattened = walls.has_walls_depth(frame.name)
@@ -375,7 +440,9 @@ def _frame_record(walls: _Run, frame: FrameInput) -> dict[str, Any]:
     return {"name": frame.name, "pick_number": int(frame.pick_number),
             "facets": None if cut is None else int(cut.facets),
             "flattened_facets": None if found is None else [int(i) for i in found.flattened],
+            "dropped_facets": None if found is None else [int(i) for i in found.dropped],
             "moved_pixels": None if found is None else int(found.moved_pixels),
+            "dropped_pixels": None if found is None else int(found.dropped_pixels),
             "max_move": None if found is None else _number(found.max_move),
             "outcome": FLATTENED if flattened else DEPTH_PRIOR, "reason": reason}
 

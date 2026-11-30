@@ -10,8 +10,11 @@ with a smooth bump of RIPPLE on every depth prior, so its walls and floor are fa
 flat, and two frames see a patch too small to be a facet.
 
 The step changes only plain surfaces: every pixel off the frame's facets keeps its depth prior
-bit for bit, and a facet pixel moves onto a world plane by at most flatten_tolerance. The tests
-cut each frame's facets themselves, with cut_facets and the real settings, to check that.
+bit for bit, and a facet pixel moves onto an anchored plane, one the camera solve's points pin
+down, by at most snap_max_move. Every depth prior is SCALE x the true depth, so the anchored
+planes, which come from the box room's exact points, put the facets back on the true surfaces.
+The tests cut each frame's facets themselves, with cut_facets and the real settings, to check
+that.
 
 The real step on the box room takes a few seconds, so the tests that only read a done run's
 outputs share one: done_run runs it in the first test that asks for it and keeps what it left
@@ -43,29 +46,32 @@ from splatpipe.walls.geometry import normalised_coords
 from splatpipe.walls.planes import robust_plane
 from splatpipe.walls.settings import WallsSettings, read_settings
 
-from camera_files import WallsJob, write_walls_job
+from camera_files import BOX_PLANES, WallsJob, box_depth, write_walls_job
 from conftest import WALLS, WALLS_PRESETS
 
 # The fixed start the fake clock gives the step, in UTC.
 START = datetime(2026, 11, 19, 14, 30, tzinfo=timezone.utc)
 # The Job's Preset: new_job's Jobs are made with the test config's default_preset.
 PRESET = "fast"
-# The bump on every depth prior, as a share of its depth: well inside flatten_tolerance.
+# The bump on every depth prior, as a share of its depth, and every depth prior's depth over the
+# true depth: both well inside snap_max_move.
 RIPPLE = 0.01
+SCALE = 1.04
 # The box room's 10 frames, in Pick_Number order.
 FRAMES = tuple(f"{number:06d}.jpg" for number in range(10))
 # The Walls_Demos of a run in which every frame is flattened: the places
 # ⌊(i + 0.5) × 10 / 3⌋, 1, 5 and 8 (Req 18.3).
 DEMOS = ("000001.jpg", "000005.jpg", "000008.jpg")
-# The report's four counts and six timings.
-COUNTS = ("images", "timed_out_images", "flattened_images", "depth_prior_images")
+# The report's seven counts and six timings.
+COUNTS = ("images", "timed_out_images", "anchored_planes", "snapped_facets", "dropped_facets",
+          "flattened_images", "depth_prior_images")
 TIMINGS = ("read", "facets", "planes", "flatten", "write", "demo")
-# The Walls_Record's fields, each World_Plane's and each frame's.
+# The Walls_Record's fields, each anchored plane's and each frame's.
 RECORD_FIELDS = {"format", "started_utc", "cap_deadline", "walls_stop_time", "cutoff",
-                 "stop_limit", "workers", "world_planes", "demo_frames", "frames"}
-PLANE_FIELDS = {"normal", "offset", "frames", "pixels"}
-FRAME_FIELDS = {"name", "pick_number", "facets", "flattened_facets", "moved_pixels", "max_move",
-                "outcome", "reason"}
+                 "stop_limit", "workers", "anchored_planes", "demo_frames", "frames"}
+PLANE_FIELDS = {"normal", "offset", "points", "frames", "pixels"}
+FRAME_FIELDS = {"name", "pick_number", "facets", "flattened_facets", "dropped_facets",
+                "moved_pixels", "dropped_pixels", "max_move", "outcome", "reason"}
 PRIOR_ARRAYS = ("inverse_depth", "normal", "mask")
 CAP_DEADLINE_ENV = "SPLATPIPE_CAP_DEADLINE"
 STALE_DEMO = "out/walls/stale.jpg"  # a Walls_Demo an earlier run left
@@ -126,10 +132,10 @@ def folders_in(folder: Path) -> tuple[str, ...]:
 
 
 def walls_job(new_job: Callable[..., str], scene: str = "box") -> tuple[str, WallsJob]:
-    """Make a Job, write `scene` into it with write_walls_job and RIPPLE, and give its Job_Id and
-    what was written."""
+    """Make a Job, write `scene` into it with write_walls_job, SCALE and RIPPLE, and give its
+    Job_Id and what was written."""
     job_id = new_job()
-    return job_id, write_walls_job(folder_of(job_id), scene, ripple=RIPPLE)
+    return job_id, write_walls_job(folder_of(job_id), scene, scale=SCALE, ripple=RIPPLE)
 
 
 def spy_scratch(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Path], list[int]]:
@@ -288,21 +294,29 @@ def test_a_done_run_keeps_every_pixel_off_the_facets_bit_for_bit(done_run: DoneR
     assert off_facets > 500
 
 
-def test_a_done_run_moves_facet_pixels_by_at_most_flatten_tolerance_and_flattens_them(
+def test_a_done_run_moves_facet_pixels_by_at_most_snap_max_move_onto_the_true_surfaces(
         done_run: DoneRun) -> None:
-    """A moved pixel moves by at most flatten_tolerance of its depth, and the facets come out
-    much flatter than the bumped depth priors."""
+    """A moved pixel moves by at most snap_max_move of its depth, the facets come out much
+    flatter than the bumped depth priors, and they land on the box room's true surfaces, which
+    the depth priors put SCALE too far: the anchored planes come from the camera solve's points,
+    not from the priors."""
     job = done_run.job
     priors = read_walls(job)
-    tolerance = SETTINGS.flatten_tolerance
-    for name in FRAMES:
+    width, height = job.prior_size
+    for index, name in enumerate(FRAMES):
         prior, depth_prior = priors.priors[name], job.priors[name]
         mask = depth_prior.mask
         move = np.abs(np.log(depth_prior.inverse_depth[mask].astype(np.float64)
                              / prior.inverse_depth[mask].astype(np.float64)))
-        assert move.max() <= math.log1p(tolerance) + 1e-6
+        assert move.max() <= SETTINGS.snap_max_move + 1e-6
         assert flatness(prior, job) < flatness(depth_prior, job) / 10
         assert flatness(depth_prior, job) > RIPPLE / 4
+        on = facet_mask(depth_prior) & mask
+        truth = box_depth(index, (width, height))[on]
+        walls_depth = 1.0 / prior.inverse_depth[on].astype(np.float64)
+        prior_depth = 1.0 / depth_prior.inverse_depth[on].astype(np.float64)
+        assert np.median(np.abs(walls_depth / truth - 1.0)) < 1e-4
+        assert np.median(np.abs(prior_depth / truth - 1.0)) > (SCALE - 1) / 2
 
 
 def test_a_done_run_writes_a_walls_index_holding_exactly_the_depth_index(
@@ -316,18 +330,25 @@ def test_a_done_run_writes_a_walls_record_with_its_fields(done_run: DoneRun) -> 
     record = read_json(done_run.job.folder / "work" / "walls" / "walls.json")
     assert set(record) == RECORD_FIELDS
     stop = START + timedelta(minutes=WALLS_PRESETS[PRESET]["max_minutes"])
-    assert {key: record[key] for key in RECORD_FIELDS - {"frames", "world_planes"}} == {
-        "format": 2, "started_utc": utc_text(START), "cap_deadline": None,
+    assert {key: record[key] for key in RECORD_FIELDS - {"frames", "anchored_planes"}} == {
+        "format": 3, "started_utc": utc_text(START), "cap_deadline": None,
         "walls_stop_time": utc_text(stop), "cutoff": utc_text(own_cutoff()),
         "stop_limit": "max_minutes", "workers": done_run.workers[0],
         "demo_frames": list(DEMOS)}
     assert done_run.workers == (min(done_run.workers[0], len(FRAMES)),)
-    # The box room's back wall, floor and side, each made by at least plane_min_frames frames.
-    assert len(record["world_planes"]) == 3
-    for plane in record["world_planes"]:
+    # The box room's back wall, floor and side, each the true plane, and each from the points
+    # that at least anchor_min_frames frames observe on their facets.
+    planes = record["anchored_planes"]
+    assert len(planes) == 3
+    for plane in planes:
         assert set(plane) == PLANE_FIELDS
         assert math.isclose(math.hypot(*plane["normal"]), 1.0, rel_tol=1e-9)
-        assert plane["frames"] >= WALLS["plane_min_frames"] and plane["pixels"] > 0
+        assert plane["frames"] >= WALLS["anchor_min_frames"] and plane["pixels"] > 0
+        assert plane["points"] >= WALLS["anchor_min_points"]
+    found = sorted((tuple(round(v, 6) + 0.0 for v in plane["normal"]), round(plane["offset"], 6))
+                   for plane in planes)
+    assert found == sorted((tuple(float(v) for v in normal), float(offset))
+                           for normal, offset in BOX_PLANES)
     # One object per Prior_Frame, in Pick_Number order.
     assert [(frame["name"], frame["pick_number"]) for frame in record["frames"]] == [
         (name, number) for number, name in enumerate(FRAMES)]
@@ -335,8 +356,9 @@ def test_a_done_run_writes_a_walls_record_with_its_fields(done_run: DoneRun) -> 
         assert set(frame) == FRAME_FIELDS
         assert (frame["outcome"], frame["reason"]) == ("flattened", None)
         assert frame["facets"] >= len(frame["flattened_facets"]) >= 1
+        assert (frame["dropped_facets"], frame["dropped_pixels"]) == ([], 0)
         assert frame["moved_pixels"] > 0
-        assert 0 < frame["max_move"] <= math.log1p(SETTINGS.flatten_tolerance) + 1e-9
+        assert 0 < frame["max_move"] <= SETTINGS.snap_max_move + 1e-9
 
 
 def test_a_done_run_writes_its_walls_demos_to_out_walls(done_run: DoneRun) -> None:
@@ -355,7 +377,8 @@ def test_a_done_runs_report_holds_the_four_counts_the_six_timings_and_every_sett
     assert read_json(done_run.job.folder / "out" / "reports" / "walls.json") == report
     counts = report["counts"]
     assert all(type(value) is int for value in counts.values())  # Req 19.4
-    assert counts == {"images": 10, "timed_out_images": 0, "flattened_images": 10,
+    assert counts == {"images": 10, "timed_out_images": 0, "anchored_planes": 3,
+                      "snapped_facets": 19, "dropped_facets": 0, "flattened_images": 10,
                       "depth_prior_images": 0}
     assert counts["images"] == counts["flattened_images"] + counts["depth_prior_images"]
     assert sorted(report["timings"]) == sorted(TIMINGS)
@@ -573,8 +596,8 @@ def test_a_run_in_which_nothing_is_flattened_fails_and_leaves_no_walls_index_or_
         new_job: Callable[..., str], walls_pool: list[int], set_walls: Callable[..., None],
         monkeypatch: pytest.MonkeyPatch) -> None:
     """With facet_min_pixels above every surface's pixels, no frame has a facet, so there's no
-    World_Plane and nothing to flatten: the step fails before it writes anything, and its scratch
-    folder, made outside the Job_Folder, is gone."""
+    anchored plane and nothing to flatten: the step fails before it writes anything, and its
+    scratch folder, made outside the Job_Folder, is gone."""
     job_id, job = walls_job(new_job)
     set_walls(facet_min_pixels=10**6)
     use_clock(monkeypatch, [START])
@@ -584,13 +607,14 @@ def test_a_run_in_which_nothing_is_flattened_fails_and_leaves_no_walls_index_or_
     assert len(made) == 1 and seen[0] >= 2 * len(FRAMES) and not made[0].exists()
     assert not made[0].is_relative_to(job.folder)
     assert message == (
-        "None of the 10 frames had a plain surface the walls step could flatten onto a plane "
-        "that several frames agree on, so no walls priors were made (0 ran out of time before "
-        "their facets were cut). The job goes on and trains on the depth priors.")
+        "None of the 10 frames had a plain surface the walls step could put on a plane that the "
+        "camera solve's points pin down, so no walls priors were made (0 ran out of time "
+        "before their facets were cut). The job goes on and trains on the depth priors.")
     assert list((job.folder / "work" / "walls").iterdir()) == []
     assert not (job.folder / "out" / "walls").exists()
-    assert report["counts"] == {"images": 10, "timed_out_images": 0, "flattened_images": 0,
-                                "depth_prior_images": 10}
+    assert report["counts"] == {"images": 10, "timed_out_images": 0, "anchored_planes": 0,
+                                "snapped_facets": 0, "dropped_facets": 0,
+                                "flattened_images": 0, "depth_prior_images": 10}
     assert sorted(report["timings"]) == ["facets", "flatten", "planes", "read"]
 
 
@@ -609,9 +633,9 @@ def test_a_run_cut_off_after_two_cuts_copies_the_depth_priors_of_its_timed_out_f
     stop = cap_deadline - timedelta(minutes=minutes["train_reserve_minutes"])
     cutoff = stop - timedelta(minutes=WALLS["finish_minutes"])
     # The step's start, then a time before the cutoff for the first three cuts' checks, before
-    # and after each, then the cutoff for the fourth's. Three frames are plane_min_frames, so
-    # their facets still make World_Planes.
-    assert WALLS["plane_min_frames"] == 3
+    # and after each, then the cutoff for the fourth's. Three frames are anchor_min_frames, and
+    # all three see the floor, so its points still make an anchored plane.
+    assert WALLS["anchor_min_frames"] == 3
     use_clock(monkeypatch, [START] + [cutoff - timedelta(seconds=1)] * 6 + [cutoff])
     report = walls.run(job_id)
     assert report["outcome"] == "done", report["error"]
@@ -628,12 +652,16 @@ def test_a_run_cut_off_after_two_cuts_copies_the_depth_priors_of_its_timed_out_f
         assert frames[name]["facets"] is None and frames[name]["moved_pixels"] is None
     priors = read_walls(job)
     assert all(same_bits(priors.priors[name], job.priors[name]) for name in timed_out)
-    # The cut frames see the same walls, so they make World_Planes and are flattened.
+    # The cut frames all see the floor, so its anchored plane takes a facet of each.
     for name in cut:
         assert frames[name]["outcome"] == "flattened"
         assert not same_bits(priors.priors[name], job.priors[name])
-    assert report["counts"] == {"images": 10, "timed_out_images": 7, "flattened_images": 3,
-                                "depth_prior_images": 7}
+    counts = report["counts"]
+    assert counts["anchored_planes"] >= 1 and counts["snapped_facets"] >= 3
+    assert {key: counts[key] for key in COUNTS
+            if key not in ("anchored_planes", "snapped_facets")} == {
+        "images": 10, "timed_out_images": 7, "dropped_facets": 0, "flattened_images": 3,
+        "depth_prior_images": 7}
     assert report["warnings"] == [
         "The walls step ran out of time for 7 of 10 frames: it had to stop cutting frames into "
         f"facets in time to be done by {stop.strftime('%Y-%m-%d %H:%M:%S')} UTC, which the "

@@ -401,15 +401,15 @@ def run_walls(job_id: str, monkeypatch: pytest.MonkeyPatch,
 
 def test_two_workers_write_the_same_walls_priors_as_the_in_process_pool(
         new_job: Callable[..., str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Req 5.9, 22.6, C14: the rippled box room's Job, first with InlinePool and then with
-    open_pool(2), writes the same Walls_Prior_Files bit for bit and the same Walls_Record but its
-    times, and leaves no worker running."""
+    """Req 5.9, 22.6, C14: the rippled box room's Job, its depth priors 4 % too far, first with
+    InlinePool and then with open_pool(2), writes the same Walls_Prior_Files bit for bit and the
+    same Walls_Record but its times, and leaves no worker running."""
     from camera_files import write_walls_job
     from splatpipe.walls import FLATTENED
 
     job_id = new_job()
     job_folder = load_config().jobs().jobs_folder / job_id
-    job = write_walls_job(job_folder, "box", ripple=0.01)
+    job = write_walls_job(job_folder, "box", scale=1.04, ripple=0.01)
     opened: list[int] = []
 
     def two_workers(workers: int) -> Pool:

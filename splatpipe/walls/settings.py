@@ -134,6 +134,32 @@ class WallsSettings:
     despeckle_min_valid: int
     despeckle_tolerance: float
     fallback_max_sparse_error: float
+    # The anchored planes and which facets go on them (the change of 30 November 2026).
+    anchor_degrees: float
+    anchor_bandwidth_cm: float
+    anchor_min_points: int
+    anchor_min_frames: int
+    anchor_inlier_cm: float
+    anchor_max_spread_cm: float
+    anchor_tilt_spread_m: float
+    anchor_max_tilt_degrees: float
+    own_grow_pixels: int
+    seed_min_points: int
+    seed_tolerance: float
+    seed_share: float
+    region_cell_cm: float
+    region_overlap: float
+    grow_passes: int
+    grow_min_points: int
+    grow_window: float
+    drop_window: float
+    front_cm: float
+    front_shrink_pixels: int
+    front_min_points: int
+    front_share: float
+    snap_max_move: float
+    plain_min_share: float
+    plain_gradient: float
     # The time budget, the workers and the demos.
     finish_minutes: float
     workers: int
@@ -282,6 +308,31 @@ _SHARED: dict[str, _Kind] = {
     "despeckle_min_valid": _WHOLE_ABOVE_ZERO,  # at most despeckle_window², a cross-check
     "despeckle_tolerance": _ZERO_OR_MORE,
     "fallback_max_sparse_error": _NUMBER_ABOVE_ZERO,
+    "anchor_degrees": _ANGLE,
+    "anchor_bandwidth_cm": _NUMBER_ABOVE_ZERO,
+    "anchor_min_points": _WHOLE_ABOVE_ZERO,
+    "anchor_min_frames": _WHOLE_ABOVE_ZERO,
+    "anchor_inlier_cm": _NUMBER_ABOVE_ZERO,
+    "anchor_max_spread_cm": _ZERO_OR_MORE,
+    "anchor_tilt_spread_m": _ZERO_OR_MORE,
+    "anchor_max_tilt_degrees": _ANGLE,
+    "own_grow_pixels": _WHOLE_ZERO_OR_MORE,
+    "seed_min_points": _WHOLE_ABOVE_ZERO,
+    "seed_tolerance": _NUMBER_ABOVE_ZERO,
+    "seed_share": _ZERO_TO_ONE,
+    "region_cell_cm": _NUMBER_ABOVE_ZERO,
+    "region_overlap": _ZERO_TO_ONE,
+    "grow_passes": _WHOLE_ZERO_OR_MORE,
+    "grow_min_points": _WHOLE_ZERO_OR_MORE,
+    "grow_window": _ZERO_OR_MORE,
+    "drop_window": _ZERO_OR_MORE,  # at least grow_window, a cross-check
+    "front_cm": _NUMBER_ABOVE_ZERO,
+    "front_shrink_pixels": _WHOLE_ZERO_OR_MORE,
+    "front_min_points": _WHOLE_ZERO_OR_MORE,
+    "front_share": _ZERO_OR_MORE,
+    "snap_max_move": _ZERO_OR_MORE,
+    "plain_min_share": _ZERO_TO_ONE,
+    "plain_gradient": _NUMBER_ABOVE_ZERO,
     "finish_minutes": _ZERO_OR_MORE,  # below the Preset's max_minutes, a cross-check
     "workers": _WHOLE_ZERO_OR_MORE,
     "demo_frames": _WHOLE_ZERO_OR_MORE,
@@ -341,6 +392,7 @@ def _cross_check(raw: Mapping[str, Any], values: Mapping[str, Any],
     _check_at_most("source_fallback_seconds", "source_min_seconds", raw, values, tables)
     _check_at_most("min_sources", "max_sources", raw, values, tables)
     _check_at_most("register_end_tolerance", "register_start_tolerance", raw, values, tables)
+    _check_at_most("grow_window", "drop_window", raw, values, tables)
     _check_despeckle(raw, values, tables)
     if values["finish_minutes"] >= values["max_minutes"]:
         _refuse("finish_minutes", "max_minutes", raw, tables,

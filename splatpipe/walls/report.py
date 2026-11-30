@@ -1,7 +1,8 @@
-"""What the Walls_Step reports: its four counts, its six timings, its two warnings and its
-nothing-flattened failure (walls spec, Req 18.8, 19, D21, and the change of 29 November 2026).
+"""What the Walls_Step reports: its seven counts, its six timings, its two warnings and its
+nothing-flattened failure (walls spec, Req 18.8, 19, D21, and the changes of 29 and 30 November
+2026).
 
-- Counts holds the four counts, named as the report names them. Counts.add sets one and gives
+- Counts holds the seven counts, named as the report names them. Counts.add sets one and gives
   it to StepContext.add_count as an int straight away, so a failed report holds exactly the
   counts the step had worked out (Req 19.3, 19.4). Once they're all known,
   images = flattened_images + depth_prior_images, and every timed-out frame is a depth-prior one.
@@ -42,16 +43,19 @@ _STOP_LIMITS = {
 
 @dataclass
 class Counts:
-    """The Walls_Report's four counts (Req 19.1, D21). A count is None until the step knows it."""
+    """The Walls_Report's seven counts (Req 19.1, D21). A count is None until the step knows it."""
 
     images: int | None = None  # the Prior_Frames
     timed_out_images: int | None = None  # the frames whose facet cut didn't end by the cutoff
-    flattened_images: int | None = None  # the frames with a facet the flatten moved
+    anchored_planes: int | None = None  # the planes the camera solve's points pin down
+    snapped_facets: int | None = None  # the facets put on an anchored plane
+    dropped_facets: int | None = None  # the facets whose depth prior was dropped
+    flattened_images: int | None = None  # the frames with a facet snapped or dropped
     depth_prior_images: int | None = None  # the Depth_Prior_Copies
 
     def add(self, step: StepContext, name: str, value: int) -> None:
         """Set the count `name` to `value` and add it to the report as an int (Req 19.4). A name
-        that isn't one of the four is a bug, and raises ValueError."""
+        that isn't one of the seven is a bug, and raises ValueError."""
         if name not in _COUNT_NAMES:
             raise ValueError(f"{name!r} isn't a count of the walls step. The counts are "
                              f"{', '.join(_COUNT_NAMES)}.")
@@ -109,10 +113,10 @@ def nothing_flattened_failure(images: int, timed_out: int) -> ExpectedFailure:
     """The failure for a run in which no frame had a facet the flatten moved: the Prior_Frames,
     how many timed out, and that the Job goes on and trains on the depth priors (A15)."""
     return ExpectedFailure(
-        f"None of the {_frames(images)} had a plain surface the walls step could flatten onto a "
-        f"plane that several frames agree on, so no walls priors were made ({timed_out} ran out "
-        "of time before their facets were cut). The job goes on and trains on the depth "
-        "priors.")
+        f"None of the {_frames(images)} had a plain surface the walls step could put on a plane "
+        f"that the camera solve's points pin down, so no walls priors were made ({timed_out} "
+        "ran out of time before their facets were cut). The job goes on and trains on the "
+        "depth priors.")
 
 
 def _frames(count: int) -> str:

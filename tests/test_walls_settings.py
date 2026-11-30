@@ -61,7 +61,7 @@ ANGLE = "a number of degrees above 0 and at most 90"
 SIGMAS = "a list of 2 or more numbers, the first 0, each above the one before"
 TRUE_OR_FALSE = "true or false"
 
-# The 88 Shared_Settings of the settings table, in its order, each with its value, written with
+# The 113 Shared_Settings of the settings table, in its order, each with its value, written with
 # the TOML type the table writes it with, and its kind.
 SHARED: dict[str, tuple[object, str]] = {
     "enabled": (True, TRUE_OR_FALSE),
@@ -146,6 +146,31 @@ SHARED: dict[str, tuple[object, str]] = {
     "despeckle_min_valid": (9, WHOLE_ABOVE_0),
     "despeckle_tolerance": (0.03, ZERO_OR_MORE),
     "fallback_max_sparse_error": (0.1, ABOVE_0),
+    "anchor_degrees": (12.0, ANGLE),
+    "anchor_bandwidth_cm": (3.0, ABOVE_0),
+    "anchor_min_points": (12, WHOLE_ABOVE_0),
+    "anchor_min_frames": (3, WHOLE_ABOVE_0),
+    "anchor_inlier_cm": (4.5, ABOVE_0),
+    "anchor_max_spread_cm": (1.5, ZERO_OR_MORE),
+    "anchor_tilt_spread_m": (0.3, ZERO_OR_MORE),
+    "anchor_max_tilt_degrees": (5.0, ANGLE),
+    "own_grow_pixels": (2, WHOLE_0_OR_MORE),
+    "seed_min_points": (4, WHOLE_ABOVE_0),
+    "seed_tolerance": (0.015, ABOVE_0),
+    "seed_share": (0.7, ZERO_TO_ONE),
+    "region_cell_cm": (5.0, ABOVE_0),
+    "region_overlap": (0.3, ZERO_TO_ONE),
+    "grow_passes": (3, WHOLE_0_OR_MORE),
+    "grow_min_points": (3, WHOLE_0_OR_MORE),
+    "grow_window": (0.08, ZERO_OR_MORE),
+    "drop_window": (0.15, ZERO_OR_MORE),
+    "front_cm": (8.0, ABOVE_0),
+    "front_shrink_pixels": (3, WHOLE_0_OR_MORE),
+    "front_min_points": (3, WHOLE_0_OR_MORE),
+    "front_share": (0.1, ZERO_OR_MORE),
+    "snap_max_move": (0.12, ZERO_OR_MORE),
+    "plain_min_share": (0.8, ZERO_TO_ONE),
+    "plain_gradient": (0.02, ABOVE_0),
     "finish_minutes": (3, ZERO_OR_MORE),
     "workers": (0, WHOLE_0_OR_MORE),
     "demo_frames": (3, WHOLE_0_OR_MORE),
@@ -163,7 +188,7 @@ REAL_PRESETS: dict[str, dict[str, object]] = {
 }
 PER_PRESET_KINDS = {"max_minutes": ABOVE_0, "train_reserve_minutes": ZERO_OR_MORE}
 
-# Every key, the 88 Shared_Settings and the 2 Preset_Settings, with its kind.
+# Every key, the 113 Shared_Settings and the 2 Preset_Settings, with its kind.
 KINDS = {**{key: kind for key, (_, kind) in SHARED.items()}, **PER_PRESET_KINDS}
 
 # The type each kind's value is kept as: a whole number as an int, a number as a float, and the
@@ -239,6 +264,7 @@ COMPANIONS: dict[str, dict[str, object]] = {
     "max_sources": {"min_sources": 2},
     "source_min_seconds": {"source_fallback_seconds": 0},
     "register_start_tolerance": {"register_end_tolerance": 1e-06},
+    "drop_window": {"grow_window": 0},
     "max_minutes": {"finish_minutes": 0},
 }
 
@@ -282,11 +308,11 @@ def test_the_real_walls_section_sits_between_depth_and_train() -> None:
     assert names.index("train") == names.index("walls") + 1
 
 
-def test_the_real_walls_section_has_exactly_the_88_settings_and_the_preset_tables() -> None:
+def test_the_real_walls_section_has_exactly_the_113_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["walls"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
-    assert len(REAL_SHARED) == 88
+    assert len(REAL_SHARED) == 113
     assert typed(shared) == typed(REAL_SHARED)  # Req 3.2
     assert list(shared) == list(REAL_SHARED)  # in the settings table's order
     assert {preset: typed(table) for preset, table in tables.items()} == {
@@ -306,9 +332,9 @@ def test_each_presets_max_minutes_fits_inside_its_cap_minutes(preset: str) -> No
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_walls_section_loads_exactly_the_90_keys_for_each_preset(preset: str) -> None:
+def test_the_real_walls_section_loads_exactly_the_114_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("walls", preset)
-    assert len(settings) == 90
+    assert len(settings) == 115
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     walls = read(settings)  # the real values pass the step's checks
     assert type(walls) is WallsSettings
@@ -411,6 +437,8 @@ CROSS_CHECKS = [
     pytest.param({"register_end_tolerance": 0.6},
                  ("register_end_tolerance", "0.6"), ("register_start_tolerance", "0.5"),
                  id="register_end_tolerance 0.6"),
+    pytest.param({"grow_window": 0.2},
+                 ("grow_window", "0.2"), ("drop_window", "0.15"), id="grow_window 0.2"),
     pytest.param({"despeckle_min_valid": 26},
                  ("despeckle_min_valid", "26"), ("despeckle_window", "5"),
                  id="despeckle_min_valid 26"),
@@ -442,6 +470,7 @@ def test_each_cross_check_is_refused_on_its_own_naming_both_settings_and_their_v
     pytest.param({"source_fallback_seconds": 1.0}, id="source_fallback_seconds"),
     pytest.param({"min_sources": 32}, id="min_sources"),
     pytest.param({"register_end_tolerance": 0.5}, id="register_end_tolerance"),
+    pytest.param({"grow_window": 0.15}, id="grow_window"),
     pytest.param({"despeckle_min_valid": 25}, id="despeckle_min_valid 25"),
     pytest.param({"despeckle_window": 3, "despeckle_min_valid": 9}, id="despeckle_window 3"),
     pytest.param({"finish_minutes": 59.5}, id="finish_minutes"),
