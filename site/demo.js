@@ -87,7 +87,8 @@ document.addEventListener('keydown', (event) => {
         && !document.webkitFullscreenElement && !document.pointerLockElement) {
         close();
     }
-});
+// Heard before the game, which ends itself on the same Esc.
+}, { capture: true });
 if (location.hash === '#explore' || location.hash === '#play') {
     openRoom(location.hash === '#play' ? 'play' : 'explore', null);
 }

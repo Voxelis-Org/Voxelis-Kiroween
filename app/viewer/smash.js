@@ -1,106 +1,98 @@
-// Pumpkin smash, the viewer's Halloween game: glowing pumpkins float in the filmed place, and the
-// ones that see you come after you. Throw glowing candy corn to smash them, and don't hit the
-// lanterns. A round lasts 60 seconds: a smashed pumpkin scores 1, a broken lantern costs 2 and a
-// pumpkin that catches you costs 1.
+// Pumpkin smash, the viewer's Halloween game, as a template that runs on any scene. After Play,
+// the room dims, Wisp floats in and a haunted paper unrolls with the rules; then a 3-2-1 and three
+// rounds: still pumpkins, pumpkins that hop between spots, and lantern pumpkins that take two hits
+// with a rare golden one. Throw candy corn to smash them; quick smashes build a combo, the candy
+// runs out, and candy bowls fill it up again. The paper comes back as the score sheet.
 //
-// createPumpkinSmash() adds the game's button to the viewer and runs it. The rules and motion are
-// in smash-play.js, the walls and placement in smash-place.js, the body, chase and camera physics
-// in smash-physics.js, the shapes in smash-meshes.js and smash-human.js, and the sounds in
-// smash-sound.js. This file joins them to the engine and the page.
+// createPumpkinSmash() adds the game to the viewer and runs it. This file joins the parts to the
+// engine and the page:
+// - smash-rules.js: the rounds, clock, score, combo, candy, bowls, stars and the local best, from
+//   game/rounds.json.
+// - smash-layout.js: where things go, from the scene's Layout (game/<scene>.json or a showcase
+//   entry's), or near the filmed path with none.
+// - smash-story.js: Wisp, the paper, the voice, the countdown and the score sheet.
+// - smash-play.js: the throw and the flying bits; smash-place.js: the walls from the splat;
+//   smash-physics.js: your body; smash-meshes.js and smash-human.js: the shapes; smash-sound.js.
 //
 // - Like a PC game on a laptop: the mouse is locked to the view while a round runs, so moving it
 //   looks around and a click throws at the aim dot in the middle. Esc frees the mouse and pauses;
 //   Esc again, or End smash, ends the game. Phones keep drag to look and tap to throw.
 // - Walls: you walk on the floor with gravity (Space jumps, G flies with Q and E), and you bump
-//   into walls and things in the room. The pumpkins chase you around them. The walls come from
-//   the splat, leaving out floaters and fog.
-// - The light: the splat itself is dimmed and lit through the engine's gsplatModifyVS chunk on the
-//   gsplat template material (app.scene.gsplat.material). Its modifySplatColor(center, color) gets
-//   each splat's centre in the world. Ours keeps some of every splat's colour, more the more fired
-//   up you are, and adds warm light from you, the pumpkins and the lanterns, falling off with
-//   distance and flickering. Haunted mode's canvas filter would dim the pumpkins too, so it's off
-//   while a round runs.
-// - The pumpkins, lanterns, flying bits and your body are real meshes in the world layer, drawn
-//   before the splat, which is drawn depth-tested over them, so a wall in front hides them. Every
-//   shape is one instanced draw, and the bits come from pools made once, at most MAX_PARTICLES
-//   sweets, sparkles and shards at a time.
+//   into walls and things in the room, which come from the splat, leaving out floaters and fog.
+// - The light: the splat is dimmed and lit through the engine's gsplatModifyVS chunk on the gsplat
+//   template material, with warm light from you and every pumpkin, falling off with distance.
+// - The pumpkins, lanterns, bowls, flying bits and your body are real meshes in the world layer,
+//   drawn before the splat, which is drawn depth-tested over them, so a wall in front hides them.
+// - Wisp lives on the page, never in the scene, so nothing can be thrown at it.
 
 import * as pc from './vendor/playcanvas.min.mjs';
 import { projectPoint } from './haunt.js';
-import { GRID_MARGIN, PATH_OPEN, boxAround, buildOpenGrid, isOpen, openDepth, placePumpkin, screenFit } from './smash-place.js';
+import { GRID_MARGIN, PATH_OPEN, boxAround, buildOpenGrid, openDepth, screenFit } from './smash-place.js';
 import { WEDGES, pumpkinParts, shapes } from './smash-meshes.js';
 import { HUMAN_PARTS, humanPose, humanShapes, rightHand } from './smash-human.js';
-import { bodyFor, canSee, chaseStep, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody } from './smash-physics.js';
+import { bodyFor, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody } from './smash-physics.js';
 import {
-    CANDY_SIZE, FURY_CAUGHT, FURY_LANTERN, FURY_SMASH, FURY_THROW, LANTERN_COUNT, LANTERN_HIT,
-    LANTERN_RESPAWN, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_COUNT, PUMPKIN_RADIUS,
-    RESPAWN_SECONDS, blankBit, blankPose, bitAt, chaseSpeed, clockText, createPool, createRound,
-    createThrow, flashOf, flicker, furyAfter, furyKick, launchParts, launchShards, launchSweets,
-    lightingFor, partPose, pointAlong, quatAxis, resultLines, screenRay, smoothstep, throwAt, throwHit,
-    throwStart,
+    CANDY_SIZE, FURY_SMASH, FURY_THROW, LANTERN_HIT, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
+    blankBit, blankPose, bitAt, clockText, createPool, createThrow, flashOf, flicker, furyAfter, furyKick,
+    launchParts, launchShards, launchSweets, lightingFor, partPose, pointAlong, quatAxis, screenRay, smoothstep,
+    throwAt, throwHit, throwStart,
 } from './smash-play.js';
+import { DEFAULT_RULES, MAX_TARGETS, createGame, readRules } from './smash-rules.js';
+import { AUTO_BOWLS, HOP_SECONDS, SPARE_SPOTS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, readLayout, seat } from './smash-layout.js';
+import { createStory } from './smash-story.js';
 import { createSounds } from './smash-sound.js';
 
-// The room darkens over DARK_IN seconds and comes back over DARK_OUT. The pumpkins' light reaches
-// LIGHT_REACH scene lengths and the lanterns' LANTERN_REACH.
+// The room darkens over DARK_IN seconds and comes back over DARK_OUT; during the opening it goes
+// only STORY_DARK of the way. The pumpkins' light reaches LIGHT_REACH scene lengths.
 const DARK_IN = 1.2;
 const DARK_OUT = 0.8;
+const STORY_DARK = 0.6;
 const LIGHT_REACH = 0.3;
-const LANTERN_REACH = 0.22;
-const LANTERN_LIGHT = 0.55;
-
-// The pumpkins bob by BOB radii BOB_RATE times a second, sway SWAY degrees either side of facing
-// the filmed path, and pop up over POP_IN seconds, one after another at the start.
+const LANTERN_LIGHT = 0.75;
+// The pumpkins bob by BOB radii BOB_RATE times a second, sway SWAY degrees either side, and pop up
+// over POP_IN seconds, one after another at the start of a round.
 const BOB = 0.12;
 const BOB_RATE = 0.4;
-const SWAY = 40;
+const SWAY = 25;
 const SWAY_RATE = 0.11;
 const POP_IN = 0.45;
 const POP_STAGGER = 0.12;
-// A pumpkin starts chasing once it's on screen with nothing in the way, looked at SEE_EVERY
-// seconds, or once you're within HEAR scene lengths. New ones appear at least KEEP_AWAY scene
-// lengths from you.
-const SEE_EVERY = 0.2;
-const HEAR = 0.25;
-const KEEP_AWAY = 0.35;
-// A miss fades over MISS_FADE seconds once it's flown its way. A placement that finds no spot is
-// tried again after RETRY seconds.
+// A lantern pumpkin is this many pumpkin radii tall, and a candy bowl this many across.
+const LANTERN_SCALE = 2.4;
+const BOWL_SCALE = 1.5;
+// Walking within this many bowl sizes of a full bowl grabs its candy too.
+const BOWL_REACH = 2.5;
+const GOLD = [1.25, 0.95, 0.32];
+const CRACKED = [1.3, 0.75, 0.55];
+// A miss fades over MISS_FADE seconds once it's flown its way.
 const MISS_FADE = 0.15;
-const RETRY = 0.25;
 const CANDY_SPIN = 14;
-// A tap or a click with a free mouse moves at most TAP_SLOP pixels and lasts at most TAP_MS
-// milliseconds.
+// A tap or a click with a free mouse moves at most TAP_SLOP pixels and lasts at most TAP_MS.
 const TAP_SLOP = 10;
 const TAP_MS = 600;
-// Mouse look, in degrees for each unit the mouse moves. An Esc this soon after the mouse was freed
-// is the one that freed it, in milliseconds.
 const MOUSE_DEGREES = 0.12;
 const UNLOCK_ESC_MS = 600;
-// The camera over your shoulder, in your heights: THIRD_BACK behind, THIRD_SIDE to the right, so
-// you're to the left of the aim dot, and THIRD_UP above your eyes. Close, so it stays in the room.
 const THIRD_BACK = 0.9;
 const THIRD_SIDE = 0.3;
 const THIRD_UP = 0.12;
-// A pumpkin that's seen you waits this long, in seconds, before it comes after you.
-const NOTICE = 0.8;
-// The controls line shows for this long at the start, in seconds, and a score change for POP.
-const HINT_SECONDS = 9;
+// The controls line shows for this long at the start of a round, in seconds, and a score pop for POP.
+const HINT_SECONDS = 7;
 const POP = 1.1;
+const GO_SECONDS = 0.7;
 // The pools: pieces for 8 bursts at a time, and 8 candy corns in the air.
 const PIECES = 8 * (WEDGES + 1);
 const THROWS = 8;
 const STYLE_ID = 'splat-viewer-smash-style';
+const SWEETS_PER_BOWL = 5;
 
-const PUMPKIN_LIGHTS = Array.from({ length: PUMPKIN_COUNT }, (_, i) => `uSmashLight${i}`);
-const LANTERN_LIGHTS = Array.from({ length: LANTERN_COUNT }, (_, i) => `uSmashLantern${i}`);
+const LIGHTS = Array.from({ length: MAX_TARGETS }, (_, i) => `uSmashLight${i}`);
 const sum = (names, reach) => names.map((name) => `smashLight(${name}, center, ${reach})`).join('\n        + ');
 const ROOM_GLSL = `
 uniform vec4 uSmashRoom;
 uniform vec4 uSmashReach;
 uniform vec4 uSmashPlayer;
-${[...PUMPKIN_LIGHTS, ...LANTERN_LIGHTS].map((name) => `uniform vec4 ${name};`).join('\n')}
+${LIGHTS.map((name) => `uniform vec4 ${name};`).join('\n')}
 const vec3 SMASH_PUMPKIN = vec3(1.0, 0.55, 0.2);
-const vec3 SMASH_LANTERN = vec3(1.0, 0.82, 0.45);
 const vec3 SMASH_PLAYER = vec3(1.0, 0.86, 0.68);
 
 // One light at a splat's centre: xyz is where it is, w how bright, and inv is one over its reach
@@ -118,10 +110,9 @@ void modifySplatRotationScale(vec3 originalCenter, vec3 modifiedCenter, inout ve
 }
 
 void modifySplatColor(vec3 center, inout vec4 color) {
-    float pumpkins = ${sum(PUMPKIN_LIGHTS, 'uSmashRoom.a')};
-    float lanterns = ${sum(LANTERN_LIGHTS, 'uSmashReach.y')};
+    float pumpkins = ${sum(LIGHTS, 'uSmashRoom.a')};
     float player = smashLight(uSmashPlayer, center, uSmashReach.x);
-    color.rgb *= uSmashRoom.rgb + SMASH_PUMPKIN * pumpkins + SMASH_LANTERN * lanterns + SMASH_PLAYER * player;
+    color.rgb *= uSmashRoom.rgb + SMASH_PUMPKIN * pumpkins + SMASH_PLAYER * player;
 }
 `;
 
@@ -163,7 +154,7 @@ void main(void) {
 // Floats per instance: aPlace, aTurn and aTint.
 const FLOATS = 12;
 const WHITE = [1, 1, 1];
-const ANGRY_FACE = [1, 0.72, 0.5];
+const DIM = [0.45, 0.4, 0.5];
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -239,6 +230,15 @@ function createGroup(device, material, node, format, shape, capacity) {
     };
 }
 
+// game/rounds.json, read once per page, or the same numbers from smash-rules.js.
+let rulesFile = null;
+function loadRules() {
+    rulesFile ??= fetch(new URL('./game/rounds.json', import.meta.url))
+        .then((answer) => (answer.ok ? answer.json() : null))
+        .catch(() => null);
+    return rulesFile;
+}
+
 // Adds pumpkin smash to a viewer whose splat has loaded and whose cameras gave a tour path.
 //
 // options:
@@ -252,8 +252,11 @@ function createGroup(device, material, node, format, shape, capacity) {
 //   stopTour()              pauses the tour if it's playing
 //   haunt                   haunted mode, { on, toggle(view) }
 //   before                  the element the game's button goes in front of
+//   layout                  the scene's Layout (smash-layout.js), or null to place things near the path
+//   staged                  true when the page has its own Play button (stage.js)
+//   onChange()              called when the game starts or ends
 //
-// Returns { active, destroy() }. active is true while a round or its score is on screen.
+// Returns { active, play(), destroy() }. active is true from the opening to the score sheet.
 export function createPumpkinSmash({ app, container, canvas, view, place, path, splat, resource, touch, announce, stopTour, haunt, before, layout = null, staged = false, onChange = () => {} }) {
     addStyles();
     const device = app.graphicsDevice;
@@ -261,13 +264,20 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     const template = app.scene.gsplat.material;
     const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     const sounds = createSounds();
-    const round = createRound();
     const parts = pumpkinParts();
     const random = Math.random;
     const length = view.sceneLength;
-    const radius = PUMPKIN_RADIUS * length;
-    const lanternSize = LANTERN_SIZE * length;
+    const scene = readLayout(layout);
+    const radius = scene?.radius ?? PUMPKIN_RADIUS * length;
+    const lanternSize = scene?.radius ? radius * LANTERN_SCALE : LANTERN_SIZE * length;
+    const bowlSize = radius * BOWL_SCALE;
     const wantLock = !touch && typeof canvas.requestPointerLock === 'function';
+    let rules = readRules(DEFAULT_RULES, scene?.rounds);
+    loadRules().then((raw) => {
+        if (raw) {
+            rules = readRules(raw, scene?.rounds);
+        }
+    });
 
     // ---- the page ----
 
@@ -275,39 +285,23 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     button.type = 'button';
     const hud = element('div', 'splat-viewer-smash-hud');
     hud.hidden = true;
+    const roundText = element('span', 'splat-viewer-smash-round');
     const scoreText = element('span', 'splat-viewer-smash-score');
-    const fury = element('span', 'splat-viewer-smash-fury');
-    const furyFill = element('span', 'splat-viewer-smash-fury-fill');
-    fury.append(furyFill);
-    fury.setAttribute('role', 'meter');
-    fury.setAttribute('aria-label', 'How fired up you are');
-    fury.setAttribute('aria-valuemin', '0');
-    fury.setAttribute('aria-valuemax', '100');
+    const comboText = element('span', 'splat-viewer-smash-combo');
+    const candyText = element('span', 'splat-viewer-smash-candy');
     const clock = element('span', 'splat-viewer-smash-clock');
     clock.setAttribute('role', 'timer');
     const mute = element('button', 'splat-viewer-smash-mute');
     mute.type = 'button';
-    hud.append(scoreText, fury, clock, mute);
+    hud.append(roundText, scoreText, comboText, candyText, clock, mute);
     const pop = element('p', 'splat-viewer-smash-pop');
     pop.setAttribute('aria-live', 'polite');
     const aim = element('div', 'splat-viewer-smash-aim');
     aim.hidden = true;
-    const flash = element('div', 'splat-viewer-smash-flash');
-    flash.hidden = true;
     const keys = element('p', 'splat-viewer-smash-keys', touch
-        ? "Drag to look, tap to throw, pinch to move. Don't hit the lanterns!"
-        : "Mouse to look, click to throw, WASD to walk, Space to jump, G to fly (Q and E), V to see yourself, M for sound, Esc to pause. Don't hit the lanterns!");
+        ? 'Drag to look, tap to throw candy corn, tap a candy bowl for more, pinch to move.'
+        : 'Mouse to look, click to throw candy corn, click a candy bowl for more, WASD to walk, Space to jump, G to fly (Q and E), V to see yourself, M for sound, Esc to pause.');
     keys.hidden = true;
-    const results = element('div', 'splat-viewer-smash-results');
-    results.hidden = true;
-    results.setAttribute('role', 'status');
-    const lines = element('div', 'splat-viewer-smash-lines');
-    const again = element('button', 'splat-viewer-smash-again', 'Play again');
-    again.type = 'button';
-    const note = element('p', 'splat-viewer-smash-note', touch
-        ? 'Tap End smash to put the room back.'
-        : 'Esc or End smash puts the room back.');
-    results.append(element('p', 'splat-viewer-smash-title', "Time's up!"), lines, again, note);
     const paused = element('div', 'splat-viewer-smash-paused');
     paused.hidden = true;
     paused.append(
@@ -315,7 +309,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         element('p', 'splat-viewer-smash-note', 'Click to carry on. Esc or End smash ends the game.'),
     );
     container.insertBefore(button, before ?? null);
-    container.append(flash, aim, hud, pop, keys, results, paused);
+    container.append(aim, hud, pop, keys, paused);
 
     const cleanups = [];
     const listen = (target, type, handler, options) => {
@@ -325,8 +319,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
 
     // ---- state ----
 
-    // 'off', 'on' while a round or its score shows, and 'leaving' while the room comes back.
+    // 'off'; 'story' while the opening's paper is up; 'on' from the countdown to the score sheet;
+    // and 'leaving' while the room comes back.
     let mode = 'off';
+    let game = null;
     let dark = 0;
     let now = 0;
     let hauntWas = false;
@@ -334,7 +330,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     let shape = null;
     let body = null;
     let lastCam = [0, 0, 0];
-    let scene = null;
+    let meshes = null;
     let roomOn = false;
     let level = 0;
     let thirdPerson = false;
@@ -347,49 +343,68 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     let isPaused = false;
     let hintUntil = 0;
     let popUntil = -Infinity;
-    let caughtAt = -Infinity;
-    let shownScore = null;
-    let shownClock = '';
-    let shownFury = -1;
+    let goUntil = -Infinity;
+    let counted = false;
+    let shown = '';
+    let spots = [];
+    let bowls = [];
     const avatar = { phase: 0, stride: 0, throwAt: -Infinity, pose: null, lastFeet: null };
     const eye = [0, 0, 0];
     const chest = [0, 0, 0];
 
     const room = new Float32Array([1, 1, 1, 1 / (LIGHT_REACH * length) ** 2]);
-    const reach = new Float32Array([1, 1 / (LANTERN_REACH * length) ** 2, 0, 0]);
+    const reach = new Float32Array([1, 0, 0, 0]);
     const playerLight = new Float32Array(4);
-    const pumpkinLights = PUMPKIN_LIGHTS.map(() => new Float32Array(4));
-    const lanternLights = LANTERN_LIGHTS.map(() => new Float32Array(4));
+    const lights = LIGHTS.map(() => new Float32Array(4));
+    // A slot shows one of the rules' targets, by id, at a spot of spots.
     const newSlot = () => ({
         alive: false,
         id: 0,
+        kind: 'pumpkin',
+        spot: -1,
         home: [0, 0, 0],
-        last: null,
+        hop: null,
+        cracked: false,
         yaw: 0,
         phase: 0,
         born: 0,
-        respawnAt: -1,
         burstAt: -Infinity,
         burstCentre: [0, 0, 0],
-        chasing: false,
-        chaseFrom: 0,
-        nextLook: 0,
-        memory: { side: 1 },
         pose: { centre: [0, 0, 0], turn: [0, 0, 0, 1], radius: 0 },
     });
-    const slots = Array.from({ length: PUMPKIN_COUNT }, newSlot);
-    const lanterns = Array.from({ length: LANTERN_COUNT }, newSlot);
+    const slots = Array.from({ length: MAX_TARGETS }, newSlot);
     const pieces = createPool(PIECES, blankBit);
     const particles = createPool(MAX_PARTICLES, blankBit);
     const throws = createPool(THROWS, () => ({ flight: null, kind: 'miss', index: -1, id: 0, roll: 0 }));
     const pose = blankPose();
     const flight = { position: [0, 0, 0], direction: [0, 0, 1], done: false };
     const candyTurn = [0, 0, 0, 1];
+    const still4 = [0, 0, 0, 1];
     const up = [0, 1, 0];
+    const hopOut = [0, 0, 0];
 
-    // ---- the engine parts, made on the first round ----
+    const story = createStory({
+        container,
+        still,
+        scene: scene?.scene ?? (globalThis.location?.pathname ?? 'scene'),
+        storage: globalThis.localStorage,
+        muted: () => sounds.muted,
+        setMuted: (on) => {
+            sounds.setMuted(on);
+            showMute();
+        },
+        wispFrom: () => {
+            if (scene?.wisp == null) {
+                return null;
+            }
+            const at = projectPoint(view, scene.wisp, canvas.clientWidth, canvas.clientHeight);
+            return at === null ? null : { x: at.x, y: at.y };
+        },
+    });
 
-    function buildScene() {
+    // ---- the engine parts, made on the first game ----
+
+    function buildMeshes() {
         const material = new pc.ShaderMaterial({
             uniqueName: 'PumpkinSmashParts',
             vertexGLSL: PART_VS,
@@ -412,16 +427,17 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             { semantic: pc.SEMANTIC_ATTR14, components: 4, type: pc.TYPE_FLOAT32 },
         ]);
         const s = shapes();
-        const group = (shape, capacity) => createGroup(device, material, node, format, shape, capacity);
+        const group = (part, capacity) => createGroup(device, material, node, format, part, capacity);
         const groups = {
-            wedge: group(s.wedge, PUMPKIN_COUNT * WEDGES + PIECES),
-            stem: group(s.stem, PUMPKIN_COUNT + PIECES),
-            face: group(s.face, PUMPKIN_COUNT),
+            wedge: group(s.wedge, MAX_TARGETS * WEDGES + PIECES),
+            stem: group(s.stem, MAX_TARGETS + PIECES),
+            face: group(s.face, MAX_TARGETS),
             candy: group(s.candyCorn, THROWS),
-            sweet: group(s.sweet, MAX_PARTICLES),
+            sweet: group(s.sweet, MAX_PARTICLES + 8 * SWEETS_PER_BOWL),
             sparkle: group(s.sparkle, MAX_PARTICLES),
             shard: group(s.shard, MAX_PARTICLES),
-            lantern: group(s.lantern, LANTERN_COUNT),
+            lantern: group(s.lantern, MAX_TARGETS),
+            bowl: group(s.bowl, 8),
         };
         const human = humanShapes();
         for (const part of HUMAN_PARTS) {
@@ -443,10 +459,32 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             rows: [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]],
             offset: [m[12], m[13], m[14]],
         };
-        return buildOpenGrid(centres, toViewer, boxAround(path.positions, GRID_MARGIN * length), {
+        // The grid covers the filmed path and, with a Layout, every spot and the play bounds too:
+        // outside the grid counts as solid, and a scene filmed from outside, like the Lantern
+        // Room, has its far side beyond the path's box.
+        const extra = scene === null ? [] : [...scene.pumpkins.map((spot) => spot.position),
+            ...scene.bowls.map((spot) => spot.position), ...(scene.bounds ? [scene.bounds.min, scene.bounds.max] : []),
+            ...(scene.start ? [scene.start.position] : [])];
+        const include = [...path.positions, ...extra];
+        return buildOpenGrid(centres, toViewer, boxAround(include, GRID_MARGIN * length), {
+            include,
             keepOpen: path.positions,
             openRadius: PATH_OPEN * length,
         });
+    }
+
+    // Where the targets and bowls can go: the Layout's spots, or spots near the filmed path.
+    function buildSpots() {
+        if (scene !== null) {
+            spots = scene.pumpkins;
+            bowls = scene.bowls.map((spot) => ({ position: [...spot.position] }));
+            return;
+        }
+        const most = Math.max(...rules.rounds.map((r) => r.pumpkins + r.lanterns + r.golden));
+        spots = autoSpots({ path, grid, view, radius, count: most + SPARE_SPOTS, random });
+        const bowlSpots = autoSpots({ path, grid, view, radius: bowlSize, count: AUTO_BOWLS, random });
+        // A bowl found in the open air sits with its bottom where the point is.
+        bowls = bowlSpots.map((spot) => ({ position: [spot.position[0], spot.position[1] - bowlSize * 0.25, spot.position[2]] }));
     }
 
     // ---- the light ----
@@ -462,8 +500,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             template.setParameter('uSmashRoom', room);
             template.setParameter('uSmashReach', reach);
             template.setParameter('uSmashPlayer', playerLight);
-            PUMPKIN_LIGHTS.forEach((name, i) => template.setParameter(name, pumpkinLights[i]));
-            LANTERN_LIGHTS.forEach((name, i) => template.setParameter(name, lanternLights[i]));
+            LIGHTS.forEach((name, i) => template.setParameter(name, lights[i]));
         } else {
             chunks.delete('gsplatModifyVS');
         }
@@ -480,29 +517,19 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         playerLight[0] = chest[0];
         playerLight[1] = chest[1];
         playerLight[2] = chest[2];
-        playerLight[3] = light.playerStrength * k;
+        playerLight[3] = (mode === 'on' ? light.playerStrength : 0) * k;
         slots.forEach((slot, i) => {
-            const out = pumpkinLights[i];
+            const out = lights[i];
             const burst = flashOf(now - slot.burstAt);
             const glowing = slot.alive && now >= slot.born;
             const at = glowing ? slot.pose.centre : slot.burstCentre;
             const steady = still ? 0.95 : flicker(now, slot.phase);
-            const own = glowing ? steady * Math.min(1, (now - slot.born) / POP_IN) * light.pumpkinGain : 0;
+            const strength = slot.kind === 'lantern' ? LANTERN_LIGHT : slot.kind === 'golden' ? 1.6 : light.pumpkinGain;
+            const own = glowing ? steady * Math.min(1, (now - slot.born) / POP_IN) * strength : 0;
             out[0] = at[0];
             out[1] = at[1];
             out[2] = at[2];
             out[3] = (own + burst) * k;
-        });
-        lanterns.forEach((lantern, i) => {
-            const out = lanternLights[i];
-            const burst = flashOf(now - lantern.burstAt);
-            const glowing = lantern.alive && now >= lantern.born;
-            const at = glowing ? lantern.pose.centre : lantern.burstCentre;
-            const steady = still ? 1 : 0.92 + 0.08 * Math.sin(now * 5.3 + lantern.phase * 9);
-            out[0] = at[0];
-            out[1] = at[1];
-            out[2] = at[2];
-            out[3] = ((glowing ? LANTERN_LIGHT * steady : 0) + burst) * k;
         });
         // The template material's changes reach the splat's own material on its next update.
         template.update();
@@ -510,7 +537,6 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
 
     // ---- you ----
 
-    // Puts the camera at your eye, or behind you, and tells the engine.
     function setCamera() {
         eyeOf(shape, body, eye);
         chest[0] = eye[0];
@@ -528,12 +554,15 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     }
 
     // Takes how far the viewer's controls moved the camera this frame and moves your body that
-    // far, through the walls' physics. Paused, it puts the camera back.
+    // far, through the walls' physics, inside the Layout's play bounds. Paused, it puts the camera back.
     function moveBody(step) {
         const move = [view.position[0] - lastCam[0], view.position[1] - lastCam[1], view.position[2] - lastCam[2]];
         if (step > 0) {
             const before = [...body.feet];
             stepBody(grid, shape, body, move, step, jumpWanted);
+            if (scene?.bounds) {
+                body.feet = inBounds(body.feet, scene.bounds);
+            }
             const moved = Math.hypot(body.feet[0] - before[0], body.feet[2] - before[2]);
             const target = Math.min(1, moved / step / (0.4 * length));
             avatar.stride += (target - avatar.stride) * Math.min(1, step * 8);
@@ -543,7 +572,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         setCamera();
     }
 
-    // ---- the pumpkins and the lanterns ----
+    // ---- the targets ----
 
     function nearestOnPath(point) {
         let best = path.positions[0];
@@ -558,74 +587,70 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         return best;
     }
 
-    function homesBut(skip) {
-        const homes = [];
-        for (const other of [...slots, ...lanterns]) {
-            if (other !== skip && other.alive) {
-                homes.push(other.home);
-            }
-        }
-        if (skip.last) {
-            homes.push(skip.last);
-        }
-        return homes;
+    const sizeOf = (kind) => (kind === 'lantern' ? lanternSize * 0.5 : radius);
+    const takenSpots = () => new Set(slots.filter((slot) => slot.alive).map((slot) => slot.spot));
+    const slotOf = (id) => slots.find((slot) => slot.alive && slot.id === id) ?? null;
+
+    function face(slot) {
+        const facing = nearestOnPath(slot.home);
+        slot.yaw = Math.atan2(facing[0] - slot.home[0], facing[2] - slot.home[2]);
     }
 
-    // Puts a thing in slot, at a new place away from the others, its own last place and you.
-    function putSlot(slot, delay, size, away) {
-        const spot = placePumpkin({
-            path, grid, view, others: homesBut(slot), radius: size, random,
-            keepAway: { point: chest, distance: away * length },
-        });
-        if (spot === null) {
-            slot.respawnAt = now + RETRY;
+    // Puts a target at a spot, popping up after delay seconds.
+    function putTarget(target, spot, delay) {
+        const slot = slots.find((item) => !item.alive);
+        if (!slot || spot < 0) {
             return;
         }
-        const facing = nearestOnPath(spot);
-        slot.home = spot;
-        slot.yaw = Math.atan2(facing[0] - spot[0], facing[2] - spot[2]);
+        slot.alive = true;
+        slot.id = target.id;
+        slot.kind = target.kind;
+        slot.spot = spot;
+        slot.home = seat(spots[spot], sizeOf(target.kind));
+        slot.hop = null;
+        slot.cracked = false;
         slot.phase = random();
         slot.born = now + delay;
-        slot.alive = true;
-        slot.chasing = false;
-        slot.nextLook = now + delay + POP_IN;
-        slot.id += 1;
-        slot.respawnAt = -1;
+        face(slot);
     }
-    const placePumpkinSlot = (slot, delay) => putSlot(slot, delay, radius, KEEP_AWAY);
-    const placeLantern = (lantern, delay) => putSlot(lantern, delay, lanternSize * 0.5, HEAR);
 
-    // Where a slot's pumpkin is this frame, written into slot.pose: bobbing, swaying, popping up,
-    // and shrinking away while the room comes back. One that isn't chasing is never drawn filling
-    // the screen; one that is comes right up to you.
-    function posePumpkin(slot) {
+    function hop(slot) {
+        const next = freeSpot(spots.length, takenSpots(), random, slot.spot);
+        if (next < 0) {
+            return;
+        }
+        slot.hop = { from: [...slot.home], start: now };
+        slot.spot = next;
+        slot.home = seat(spots[next], sizeOf(slot.kind));
+        sounds.throwSound();
+    }
+
+    // Where a slot's target is this frame, written into slot.pose: bobbing, swaying, hopping,
+    // popping up, and shrinking away while the room comes back. One never fills the screen.
+    function poseTarget(slot) {
         const age = now - slot.born;
         const t = Math.min(1, Math.max(0, age / POP_IN));
-        // Pops up past its size and settles back.
         const popIn = t <= 0 ? 0 : 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2;
-        const bob = still ? 0 : Math.sin(2 * Math.PI * (BOB_RATE * now + slot.phase)) * BOB * radius;
-        const swayAmount = slot.chasing ? 0.25 : 1;
-        const sway = still ? 0 : swayAmount * (SWAY * Math.PI / 180) * Math.sin(2 * Math.PI * (SWAY_RATE * now + slot.phase * 3.1));
+        const size = slot.kind === 'lantern' ? lanternSize : radius;
+        const bob = still || slot.kind === 'lantern' ? 0 : Math.sin(2 * Math.PI * (BOB_RATE * now + slot.phase)) * BOB * radius;
+        const sway = still ? 0 : (SWAY * Math.PI / 180) * Math.sin(2 * Math.PI * (SWAY_RATE * now + slot.phase * 3.1));
         const centre = slot.pose.centre;
-        centre[0] = slot.home[0];
-        centre[1] = slot.home[1] + bob;
-        centre[2] = slot.home[2];
+        let at = slot.home;
+        if (slot.hop !== null) {
+            const hopNow = hopAt(slot.hop.from, slot.home, now - slot.hop.start, radius, hopOut);
+            at = hopNow.position;
+            if (hopNow.done) {
+                slot.hop = null;
+                face(slot);
+            }
+        }
+        centre[0] = at[0];
+        centre[1] = at[1] + bob;
+        centre[2] = at[2];
         quatAxis(up, slot.yaw + sway, slot.pose.turn);
         const away = Math.hypot(centre[0] - view.position[0], centre[1] - view.position[1], centre[2] - view.position[2]);
         const leaving = mode === 'leaving' ? smoothstep(dark) : 1;
-        const fit = slot.chasing ? 1 : screenFit(away, radius, view.fov);
-        slot.pose.radius = radius * Math.max(0, popIn) * fit * leaving;
-    }
-
-    function poseLantern(lantern) {
-        const t = Math.min(1, Math.max(0, (now - lantern.born) / POP_IN));
-        const bob = still ? 0 : Math.sin(2 * Math.PI * (0.3 * now + lantern.phase)) * 0.06 * lanternSize;
-        lantern.pose.centre[0] = lantern.home[0];
-        lantern.pose.centre[1] = lantern.home[1] + bob;
-        lantern.pose.centre[2] = lantern.home[2];
-        quatAxis(up, lantern.yaw + (still ? 0 : 0.25 * Math.sin(0.7 * now + lantern.phase * 5)), lantern.pose.turn);
-        const leaving = mode === 'leaving' ? smoothstep(dark) : 1;
-        lantern.pose.radius = lanternSize * smoothstep(t) * leaving;
+        slot.pose.radius = size * Math.max(0, popIn) * screenFit(away, size, view.fov) * leaving;
     }
 
     // Shows a score change for a moment by the score.
@@ -635,72 +660,100 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         popUntil = now + POP;
     }
 
-    function burstPumpkin(slot, lightFlash = true) {
+    function burst(slot, flash = true) {
         slot.alive = false;
-        slot.last = [...slot.home];
-        slot.burstAt = lightFlash ? now : -Infinity;
+        slot.burstAt = flash ? now : -Infinity;
         slot.burstCentre = [...slot.pose.centre];
-        slot.respawnAt = now + RESPAWN_SECONDS;
-        launchParts(slot.pose, parts, random, now, (at) => pieces.spawn(at));
+        if (slot.kind === 'lantern') {
+            launchShards(slot.pose.centre, Math.max(slot.pose.radius, lanternSize * 0.5), random, now, (at) => particles.spawn(at));
+        } else {
+            launchParts(slot.pose, parts, random, now, (at) => pieces.spawn(at));
+        }
         launchSweets(slot.pose.centre, Math.max(slot.pose.radius, radius * 0.5), random, now, (at) => particles.spawn(at));
     }
 
-    function smash(slot) {
-        if (round.smash()) {
-            showPop('+1', true);
+    // A candy corn reached a target: the rules say what it did.
+    function landHit(slot) {
+        const result = game.hit(slot.id);
+        if (result === null) {
+            return;
+        }
+        if (result.result === 'crack') {
+            slot.cracked = true;
+            sounds.lanternSound();
+            launchShards(slot.pose.centre, lanternSize * 0.3, random, now, (at) => particles.spawn(at), 8);
+            showPop('Crack! One more', true);
+            return;
         }
         level = furyKick(level, FURY_SMASH);
+        if (slot.kind === 'lantern') {
+            sounds.lanternSound();
+        }
         sounds.smashSound();
-        burstPumpkin(slot);
+        burst(slot);
+        const combo = result.multiplier > 1 ? ` ×${result.multiplier} combo!` : '';
+        const bonus = result.bonusSeconds > 0 ? ` +${result.bonusSeconds} s` : '';
+        showPop(`+${result.points}${combo}${bonus}`, true);
     }
 
-    function caught(slot) {
-        if (round.caughtBy()) {
-            showPop('−1 caught!', false);
+    function clearTargets(flash) {
+        for (const slot of slots) {
+            if (slot.alive) {
+                if (flash) {
+                    burst(slot, false);
+                } else {
+                    slot.alive = false;
+                }
+            }
         }
-        level = furyKick(level, FURY_CAUGHT);
-        caughtAt = now;
-        sounds.caughtSound();
-        // The edges of the view glow instead: a flash of its light right by your eyes would only
-        // wash the view out.
-        burstPumpkin(slot, false);
     }
 
-    function breakLantern(lantern) {
-        if (round.breakLantern()) {
-            showPop('−2 lantern!', false);
+    // ---- the bowls ----
+
+    function bowlCentre(bowl) {
+        return [bowl.position[0], bowl.position[1] + bowlSize * 0.25, bowl.position[2]];
+    }
+
+    function grabBowl(index) {
+        const amount = game.grabBowl(index);
+        if (amount > 0) {
+            sounds.smashSound();
+            launchSweets(bowlCentre(bowls[index]), bowlSize * 0.4, random, now, (at) => particles.spawn(at), 6, 10);
+            showPop(`+${amount} candy corn`, true);
         }
-        level = furyKick(level, FURY_LANTERN);
-        sounds.lanternSound();
-        lantern.alive = false;
-        lantern.last = [...lantern.home];
-        lantern.burstAt = now;
-        lantern.burstCentre = [...lantern.pose.centre];
-        lantern.respawnAt = now + LANTERN_RESPAWN;
-        launchShards(lantern.pose.centre, Math.max(lantern.pose.radius, lanternSize * 0.5), random, now, (at) => particles.spawn(at));
+        return amount > 0;
     }
 
     // ---- throwing ----
 
     function throwCandy(x, y, width, height) {
-        if (round.state !== 'playing' || isPaused) {
+        if (game === null || game.state !== 'playing' || isPaused) {
             return;
         }
         const ray = screenRay(view, x, y, width, height);
-        const targets = [
-            ...slots.map((slot) => (slot.alive && slot.pose.radius > 0 ? { centre: slot.pose.centre, radius: slot.pose.radius } : null)),
-            ...lanterns.map((lantern) => (lantern.alive && lantern.pose.radius > 0
-                ? { centre: lantern.pose.centre, radius: lantern.pose.radius * LANTERN_HIT } : null)),
-        ];
-        const furthest = MISS_DISTANCE * length;
+        const furthest = MISS_DISTANCE * length * 1.5;
         const wall = grid ? openDepth(grid, ray.origin, ray.direction, furthest) : Infinity;
+        // A click on a candy bowl grabs its candy, and needs none.
+        const bowlHit = throwHit(ray.origin, ray.direction,
+            bowls.map((bowl, i) => (game.bowlFull(i) ? { centre: bowlCentre(bowl), radius: bowlSize * 0.6 } : null)),
+            Math.min(furthest, wall + bowlSize));
+        if (bowlHit !== null && grabBowl(bowlHit.index)) {
+            return;
+        }
+        if (!game.throwCandy()) {
+            showPop('Out of candy corn! Grab a candy bowl', false);
+            sounds.caughtSound();
+            return;
+        }
+        const targets = slots.map((slot) => (slot.alive && slot.pose.radius > 0
+            ? { centre: slot.pose.centre, radius: slot.kind === 'lantern' ? slot.pose.radius * LANTERN_HIT * 1.4 : slot.pose.radius }
+            : null));
         const hit = throwHit(ray.origin, ray.direction, targets, Math.min(furthest, wall));
         const candy = throws.spawn(now);
         if (hit !== null) {
-            const pumpkin = hit.index < slots.length;
-            candy.kind = pumpkin ? 'pumpkin' : 'lantern';
-            candy.index = pumpkin ? hit.index : hit.index - slots.length;
-            candy.id = (pumpkin ? slots[candy.index] : lanterns[candy.index]).id;
+            candy.kind = 'target';
+            candy.index = hit.index;
+            candy.id = slots[hit.index].id;
         } else {
             candy.kind = wall < furthest ? 'wall' : 'miss';
             candy.index = -1;
@@ -755,43 +808,48 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         showAim();
     }
 
+    const playing = () => mode === 'on' && game !== null && game.state === 'playing';
+
     function showAim() {
-        aim.hidden = !(locked && mode === 'on' && !isPaused && round.state === 'playing');
+        aim.hidden = !(locked && playing() && !isPaused);
     }
 
-    // ---- the round ----
+    // ---- the game on screen ----
 
     function showHud() {
-        if (round.score !== shownScore) {
-            shownScore = round.score;
-            scoreText.textContent = `🎃 ${round.score}`;
-            scoreText.setAttribute('aria-label', `Score: ${round.score}`);
+        if (game === null) {
+            return;
         }
-        const text = clockText(round.timeLeft);
-        if (text !== shownClock) {
-            shownClock = text;
-            clock.textContent = text;
-            clock.classList.toggle('is-low', round.state === 'playing' && round.timeLeft <= 10);
+        const multiplier = game.multiplierAt();
+        const text = [game.round, game.score, multiplier, game.candy, clockText(game.timeLeft), game.state].join('|');
+        if (text === shown) {
+            return;
         }
-        const percent = Math.round(level * 100);
-        if (percent !== shownFury) {
-            shownFury = percent;
-            furyFill.style.width = `${percent}%`;
-            fury.setAttribute('aria-valuenow', String(percent));
-        }
+        shown = text;
+        roundText.textContent = `Round ${game.round + 1}/3`;
+        scoreText.textContent = `🎃 ${game.score}`;
+        scoreText.setAttribute('aria-label', `Score: ${game.score}`);
+        comboText.textContent = multiplier > 1 ? `×${multiplier}` : '';
+        comboText.hidden = multiplier <= 1;
+        candyText.textContent = `🍬 ${game.candy}`;
+        candyText.setAttribute('aria-label', `${game.candy} candy corn left`);
+        candyText.classList.toggle('is-low', game.candy <= 3);
+        candyText.hidden = game.state === 'countdown';
+        clock.textContent = game.state === 'playing' ? clockText(game.timeLeft) : '';
+        clock.classList.toggle('is-low', game.state === 'playing' && game.timeLeft <= 10);
     }
 
     function showButton() {
-        const on = mode === 'on';
-        // On a page with its own Play button (stage.js) the game's button shows only while a
-        // game runs, to end it.
+        const on = mode !== 'off' && mode !== 'leaving';
+        // On a page with its own Play button (stage.js) the game's button shows only while a game
+        // runs, to end it.
         button.hidden = staged && !on;
-        onChange();
         button.textContent = on ? '■ End smash' : '🎃 Pumpkin smash';
         button.setAttribute('aria-pressed', String(on));
         button.setAttribute('aria-label', on
             ? 'End pumpkin smash and put the room back'
-            : 'Play pumpkin smash: throw candy corn at glowing pumpkins for 60 seconds');
+            : 'Play pumpkin smash: throw candy corn at the pumpkins in three rounds');
+        onChange();
     }
 
     function showMute() {
@@ -805,53 +863,80 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         showMute();
     }
 
-    function begin() {
+    // Sets up the engine parts and your body once, and the room's light. Returns false when
+    // the scene has nowhere to put a pumpkin.
+    function prepare() {
+        // A Layout can say where a game starts, so the pumpkins are in reach.
+        if (scene !== null && scene.start !== null) {
+            view.position = [...scene.start.position];
+            view.yaw = scene.start.yaw;
+            view.pitch = scene.start.pitch;
+        }
+        meshes ??= buildMeshes();
+        if (grid === undefined) {
+            grid = buildGrid();
+            shape = bodyFor(grid, path, length);
+        }
+        thirdPerson = false;
+        body = createBody(shape, view.position);
+        rescueBody(grid, shape, body, path);
+        avatar.stride = 0;
+        if (spots.length === 0) {
+            buildSpots();
+        }
+        if (spots.length > 0) {
+            setRoom(true);
+        }
+        return spots.length > 0;
+    }
+
+    // Play: the opening. The room dims, Wisp floats in and the paper unrolls.
+    function open() {
         sounds.wake();
         stopTour();
-        const fresh = mode === 'off' || mode === 'leaving';
-        if (fresh) {
+        if (mode === 'off' || mode === 'leaving') {
             hauntWas = haunt.on;
             if (haunt.on) {
                 haunt.toggle(view);
             }
         }
-        scene ??= buildScene();
-        if (grid === undefined) {
-            grid = buildGrid();
-            shape = bodyFor(grid, path, length);
+        if (!prepare()) {
+            announce('There was nowhere in this scene to put a pumpkin.');
+            return;
         }
-        if (fresh || body === null) {
-            thirdPerson = false;
-            body = createBody(shape, view.position);
-            rescueBody(grid, shape, body, path);
-            avatar.stride = 0;
+        mode = 'story';
+        clearTargets(false);
+        hud.hidden = true;
+        const viewerHint = container.querySelector('.splat-viewer-hint');
+        if (viewerHint) {
+            viewerHint.hidden = true;
         }
-        setRoom(true);
+        setCamera();
+        showButton();
+        story.open({ onStart: startGame });
+    }
+
+    // Start: the countdown, then the rounds.
+    function startGame() {
+        if (mode === 'off' || mode === 'leaving') {
+            return;
+        }
+        sounds.wake();
+        game = createGame(rules, random);
+        game.start();
         mode = 'on';
-        round.start();
+        counted = false;
         level = 0;
         isPaused = false;
         paused.hidden = true;
         pieces.clear();
         particles.clear();
         throws.clear();
-        setCamera();
-        for (const thing of [...slots, ...lanterns]) {
-            thing.alive = false;
-            thing.last = null;
-            thing.burstAt = -Infinity;
-        }
-        slots.forEach((slot, i) => placePumpkinSlot(slot, i * POP_STAGGER));
-        lanterns.forEach((lantern, i) => placeLantern(lantern, (PUMPKIN_COUNT + i) * POP_STAGGER));
-        results.hidden = true;
+        clearTargets(false);
+        shown = '';
         hud.hidden = false;
         keys.hidden = false;
-        // The viewer's own hint would sit under the game's controls line.
-        const viewerHint = container.querySelector('.splat-viewer-hint');
-        if (viewerHint) {
-            viewerHint.hidden = true;
-        }
-        hintUntil = now + HINT_SECONDS;
+        hintUntil = now + HINT_SECONDS + rules.countdown_seconds;
         popUntil = -Infinity;
         showHud();
         showButton();
@@ -864,21 +949,74 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         }
     }
 
+    // What the rules said happened this frame.
+    function onEvents(events) {
+        for (const event of events) {
+            if (event.type === 'count') {
+                story.countdown(event.n, !counted);
+                counted = true;
+            } else if (event.type === 'go') {
+                story.countdown(0);
+                goUntil = now + GO_SECONDS;
+                const targets = game.targets;
+                const dealt = dealSpots(targets.length, spots.length, random);
+                targets.forEach((target, i) => putTarget(target, dealt[i], i * POP_STAGGER));
+            } else if (event.type === 'golden') {
+                putTarget(event.target, freeSpot(spots.length, takenSpots(), random), 0);
+                showPop('A golden pumpkin!', true);
+            } else if (event.type === 'golden-gone') {
+                const slot = slotOf(event.id);
+                if (slot) {
+                    burst(slot, false);
+                }
+            } else if (event.type === 'hop') {
+                const slot = slotOf(event.id);
+                if (slot && slot.hop === null && now >= slot.born) {
+                    hop(slot);
+                }
+            } else if (event.type === 'round-end') {
+                clearTargets(true);
+                throws.clear();
+            } else if (event.type === 'between') {
+                // The mouse stays locked: browsers only lock it again after a click.
+                story.say(event.line, rules.between_seconds);
+            } else if (event.type === 'over') {
+                gameOver(event);
+            }
+        }
+    }
+
+    function gameOver(event) {
+        releaseLock();
+        keys.hidden = true;
+        aim.hidden = true;
+        showHud();
+        story.sheet({
+            score: game.score,
+            stars: event.stars,
+            results: game.results,
+            line: event.line,
+            onAgain: () => {
+                startGame();
+            },
+            onBack: () => finish(),
+        });
+    }
+
     function finish() {
-        if (mode !== 'on') {
+        if (mode === 'off' || mode === 'leaving') {
             return;
         }
-        round.end();
+        game?.end();
         mode = 'leaving';
         isPaused = false;
         releaseLock();
         throws.clear();
+        story.hide();
         hud.hidden = true;
-        results.hidden = true;
         paused.hidden = true;
         keys.hidden = true;
         aim.hidden = true;
-        flash.hidden = true;
         pop.textContent = '';
         showButton();
         if (hauntWas && !haunt.on) {
@@ -890,54 +1028,71 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         }
     }
 
-    function timeUp() {
-        releaseLock();
-        lines.replaceChildren(...resultLines(round).map((line, i, all) => element('p', i === all.length - 1 ? 'splat-viewer-smash-total' : '', line)));
-        results.hidden = false;
-        keys.hidden = true;
-        showHud();
-        showAim();
-        again.focus({ preventScroll: true });
-    }
-
     function toggle() {
-        if (mode === 'on') {
+        if (mode === 'story' || mode === 'on') {
             finish();
         } else {
-            begin();
-        }
-    }
-
-    // Chasing pumpkins that come closer than two radii are pushed apart, each only as far as it
-    // fits, so they don't overlap while they bunch up behind you.
-    function keepApart() {
-        for (let i = 0; i < slots.length; i++) {
-            const a = slots[i];
-            if (!a.alive || !a.chasing) {
-                continue;
-            }
-            for (let j = i + 1; j < slots.length; j++) {
-                const b = slots[j];
-                if (!b.alive || !b.chasing) {
-                    continue;
-                }
-                const d = [a.home[0] - b.home[0], a.home[1] - b.home[1], a.home[2] - b.home[2]];
-                const gap = Math.hypot(d[0], d[1], d[2]);
-                if (gap >= 2 * radius || gap < 1e-9) {
-                    continue;
-                }
-                const push = (2 * radius - gap) / 2 / gap;
-                for (const [thing, sign] of [[a, 1], [b, -1]]) {
-                    const next = [0, 1, 2].map((c) => thing.home[c] + sign * d[c] * push);
-                    if (isOpen(grid, next, radius * 0.9)) {
-                        thing.home = next;
-                    }
-                }
-            }
+            open();
         }
     }
 
     // ---- every frame ----
+
+    function drawTargets(groups) {
+        for (const slot of slots) {
+            if (!slot.alive) {
+                continue;
+            }
+            poseTarget(slot);
+            if (slot.pose.radius <= 0) {
+                continue;
+            }
+            if (slot.kind === 'lantern') {
+                const tint = slot.cracked ? CRACKED : WHITE;
+                groups.lantern.add(slot.pose.centre, slot.pose.radius, slot.pose.turn, tint, slot.cracked ? 0.3 : 0);
+                continue;
+            }
+            const tint = slot.kind === 'golden' ? GOLD : WHITE;
+            const glow = slot.kind === 'golden' ? 0.35 : 0;
+            for (const part of parts) {
+                partPose(slot.pose, part, pose);
+                (part.kind === 'stem' ? groups.stem : groups.wedge).add(pose.position, pose.size, pose.turn, tint, glow);
+            }
+            groups.face.add(slot.pose.centre, slot.pose.radius, slot.pose.turn, slot.kind === 'golden' ? GOLD : WHITE);
+        }
+    }
+
+    function drawBowls(groups) {
+        if (!(mode === 'on' && game !== null)) {
+            return;
+        }
+        const leaving = 1;
+        bowls.forEach((bowl, i) => {
+            const full = game.bowlFull(i);
+            groups.bowl.add(bowl.position, bowlSize * leaving, still4, full ? WHITE : DIM, full ? 0.1 : 0);
+            if (!full) {
+                return;
+            }
+            for (let k = 0; k < SWEETS_PER_BOWL; k++) {
+                const a = (2 * Math.PI * k) / SWEETS_PER_BOWL + (still ? 0 : now * 0.4);
+                const p = [bowl.position[0] + Math.cos(a) * bowlSize * 0.18, bowl.position[1] + bowlSize * 0.5,
+                    bowl.position[2] + Math.sin(a) * bowlSize * 0.18];
+                groups.sweet.add(p, bowlSize * 0.22, quatAxis(up, a, [0, 0, 0, 1]), [1, 0.6 + 0.08 * k, 0.2]);
+            }
+        });
+    }
+
+    function walkToBowls() {
+        if (!playing()) {
+            return;
+        }
+        bowls.forEach((bowl, i) => {
+            const c = bowlCentre(bowl);
+            if (game.bowlFull(i) && Math.hypot(c[0] - chest[0], c[1] - chest[1], c[2] - chest[2]) < bowlSize * BOWL_REACH + shape.radius) {
+                grabBowl(i);
+            }
+        });
+    }
 
     function update(dt) {
         if (mode === 'off') {
@@ -946,74 +1101,26 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         const real = Math.min(dt, 0.1);
         const step = isPaused ? 0 : real;
         now += step;
-        dark = mode === 'on' ? Math.min(1, dark + real / DARK_IN) : Math.max(0, dark - real / DARK_OUT);
+        const goal = mode === 'on' ? 1 : mode === 'story' ? STORY_DARK : 0;
+        dark = dark < goal ? Math.min(goal, dark + real / DARK_IN) : Math.max(goal, dark - real / DARK_OUT);
         level = furyAfter(level, step);
-        if (round.step(step)) {
-            timeUp();
+        if (mode === 'on' && game !== null) {
+            onEvents(game.step(step));
         }
-        if (mode === 'on') {
-            showHud();
-            moveBody(step);
+        if (mode === 'on' || mode === 'story') {
+            if (mode === 'on') {
+                showHud();
+            }
+            moveBody(mode === 'on' ? step : 0);
+            walkToBowls();
         }
-        const { groups } = scene;
-        const width = canvas.clientWidth;
-        const height = canvas.clientHeight;
-        const playing = mode === 'on' && round.state === 'playing' && step > 0;
-
-        if (playing) {
-            keepApart();
+        if (now > goUntil && goUntil > 0) {
+            goUntil = -Infinity;
+            story.countdown(null);
         }
-        for (const slot of slots) {
-            if (!slot.alive) {
-                if (mode === 'on' && slot.respawnAt >= 0 && now >= slot.respawnAt) {
-                    placePumpkinSlot(slot, 0);
-                }
-                continue;
-            }
-            if (playing && now >= slot.born) {
-                if (!slot.chasing && now >= slot.nextLook) {
-                    slot.nextLook = now + SEE_EVERY;
-                    const spot = projectPoint(view, slot.home, width, height);
-                    const onScreen = spot !== null && spot.x >= 0 && spot.x <= width && spot.y >= 0 && spot.y <= height;
-                    const near = Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]) < HEAR * length;
-                    if (near || (onScreen && canSee(grid, view.position, slot.home, radius))) {
-                        slot.chasing = true;
-                        slot.chaseFrom = now + NOTICE;
-                    }
-                }
-                if (slot.chasing && now >= slot.chaseFrom) {
-                    chaseStep(grid, slot.home, chest, chaseSpeed(round.elapsed) * length, radius * 0.9, step, slot.memory);
-                    slot.yaw = Math.atan2(chest[0] - slot.home[0], chest[2] - slot.home[2]);
-                    const gap = Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]);
-                    if (gap < radius + shape.radius) {
-                        posePumpkin(slot);
-                        caught(slot);
-                        continue;
-                    }
-                }
-            }
-            posePumpkin(slot);
-            if (slot.pose.radius <= 0) {
-                continue;
-            }
-            const glow = slot.chasing ? 0.22 : 0;
-            for (const part of parts) {
-                partPose(slot.pose, part, pose);
-                (part.kind === 'stem' ? groups.stem : groups.wedge).add(pose.position, pose.size, pose.turn, WHITE, glow);
-            }
-            groups.face.add(slot.pose.centre, slot.pose.radius, slot.pose.turn, slot.chasing ? ANGRY_FACE : WHITE);
-        }
-
-        for (const lantern of lanterns) {
-            if (!lantern.alive) {
-                if (mode === 'on' && lantern.respawnAt >= 0 && now >= lantern.respawnAt) {
-                    placeLantern(lantern, 0);
-                }
-                continue;
-            }
-            poseLantern(lantern);
-            groups.lantern.add(lantern.pose.centre, lantern.pose.radius, lantern.pose.turn);
-        }
+        const { groups } = meshes;
+        drawTargets(groups);
+        drawBowls(groups);
 
         for (const candy of throws.items) {
             if (!candy.alive) {
@@ -1021,14 +1128,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             }
             const age = now - candy.born;
             throwAt(candy.flight, age, flight);
-            if (flight.done && (candy.kind === 'pumpkin' || candy.kind === 'lantern')) {
-                const thing = candy.kind === 'pumpkin' ? slots[candy.index] : lanterns[candy.index];
-                if (thing.alive && thing.id === candy.id && round.state === 'playing') {
-                    if (candy.kind === 'pumpkin') {
-                        smash(thing);
-                    } else {
-                        breakLantern(thing);
-                    }
+            if (flight.done && candy.kind === 'target') {
+                const slot = slots[candy.index];
+                if (slot.alive && slot.id === candy.id && playing()) {
+                    landHit(slot);
                 }
                 throws.retire(candy);
                 continue;
@@ -1090,25 +1193,20 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         writeRoom();
         Object.values(groups).forEach((g) => g.flush());
 
-        flash.hidden = now - caughtAt > 0.6;
-        if (!flash.hidden) {
-            flash.style.opacity = String(0.85 * (1 - (now - caughtAt) / 0.6));
-        }
         const popLeft = popUntil - now;
         pop.style.opacity = String(Math.max(0, Math.min(1, popLeft / 0.4)));
-        if (mode === 'on' && !isPaused && now > hintUntil && round.state === 'playing') {
+        if (playing() && !isPaused && now > hintUntil) {
             keys.hidden = true;
         }
 
         if (mode === 'leaving' && dark <= 0) {
             mode = 'off';
             setRoom(false);
-            for (const thing of [...slots, ...lanterns]) {
-                thing.alive = false;
-            }
+            clearTargets(false);
             pieces.clear();
             particles.clear();
             Object.values(groups).forEach((g) => g.flush());
+            showButton();
         }
     }
 
@@ -1137,7 +1235,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             return;
         }
         sounds.wake();
-        if (isPaused || (wantLock && !lockFailed && round.state === 'playing' && event.pointerType === 'mouse')) {
+        if (isPaused || (wantLock && !lockFailed && playing() && event.pointerType === 'mouse')) {
             requestLock();
             return;
         }
@@ -1186,7 +1284,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         } else if (locked) {
             locked = false;
             lockLostAt = performance.now();
-            if (!releasing && mode === 'on' && round.state === 'playing') {
+            if (!releasing && playing()) {
                 pause();
             }
             releasing = false;
@@ -1214,7 +1312,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             toggle();
             return;
         }
-        if (mode !== 'on') {
+        if (mode !== 'on' && mode !== 'story') {
             return;
         }
         if (event.key === 'Escape') {
@@ -1224,6 +1322,8 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             }
             event.preventDefault();
             finish();
+        } else if (mode !== 'on') {
+            // The opening's paper has its own buttons.
         } else if (event.code === 'Space') {
             if (!(event.target instanceof HTMLButtonElement)) {
                 event.preventDefault();
@@ -1245,7 +1345,6 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         }
     });
     listen(button, 'click', toggle);
-    listen(again, 'click', begin);
     listen(mute, 'click', () => {
         toggleMute();
         container.focus({ preventScroll: true });
@@ -1257,28 +1356,30 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     showMute();
 
     return {
+        // The camera is the game's from the opening to the score sheet.
         get active() {
-            return mode === 'on';
+            return mode === 'on' || mode === 'story';
         },
         play() {
-            if (mode !== 'on') {
-                begin();
+            if (mode === 'off' || mode === 'leaving') {
+                open();
             }
         },
         destroy() {
             cleanups.forEach((cleanup) => cleanup());
             releaseLock();
+            story.destroy();
             if (roomOn) {
                 setRoom(false);
             }
-            if (scene !== null) {
-                world.removeMeshInstances(scene.instances, true);
-                Object.values(scene.groups).forEach((g) => g.destroy());
-                scene.material.destroy();
-                scene = null;
+            if (meshes !== null) {
+                world.removeMeshInstances(meshes.instances, true);
+                Object.values(meshes.groups).forEach((g) => g.destroy());
+                meshes.material.destroy();
+                meshes = null;
             }
             sounds.destroy();
-            for (const node of [button, hud, pop, aim, flash, keys, results, paused]) {
+            for (const node of [button, hud, pop, aim, keys, paused]) {
                 node.remove();
             }
         },

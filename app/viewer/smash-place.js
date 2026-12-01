@@ -107,6 +107,15 @@ export function buildOpenGrid(centres, toViewer, box, options = {}) {
             hi[c] = box.hi[c];
         }
     }
+    // options.include lists points the grid must still cover after shrinking, like where the
+    // player may go in a scene filmed from outside: outside the grid counts as solid.
+    for (const p of options.include ?? []) {
+        for (let c = 0; c < 3; c++) {
+            const value = Math.max(box.lo[c], Math.min(box.hi[c], p[c]));
+            lo[c] = Math.min(lo[c], value);
+            hi[c] = Math.max(hi[c], value);
+        }
+    }
     const longest = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9);
     const cell = longest / cells;
     // One cube of room on every side, so a wall at the very edge is still inside.

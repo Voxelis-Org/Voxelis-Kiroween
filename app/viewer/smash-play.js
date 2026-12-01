@@ -1,6 +1,6 @@
-// Pumpkin smash's rules and motion: the round's clock and score, where a throw goes and which
-// pumpkin it smashes, the candy corn's flight, and the gravity, spin and fading of the pieces,
-// sweets and sparkles. Pure maths with no engine and no DOM, so the tests run it in Node.
+// Pumpkin smash's motion: where a throw goes and which pumpkin it reaches, the candy corn's
+// flight, the light, and the gravity, spin and fading of the pieces, sweets and sparkles. The
+// rules are in smash-rules.js. Pure maths with no engine and no DOM, so the tests run it in Node.
 // Everything is in the viewer's frame (+y up). Sizes and speeds are in pumpkin radii, and the
 // pumpkin's radius is a share of the scene length, so they all scale with the scene.
 //
@@ -94,110 +94,7 @@ export function smoothstep(x) {
     return s * s * (3 - 2 * s);
 }
 
-// ---- the round ----
-
-// What a lantern and being caught by a pumpkin cost, in points.
-export const LANTERN_PENALTY = 2;
-export const CAUGHT_PENALTY = 1;
-
-// A round's clock and score. state is 'idle' before the first start and after end(), 'playing'
-// while the clock runs, and 'over' once it has run out, until start() or end(). Smashing a pumpkin
-// scores 1, breaking a lantern costs LANTERN_PENALTY and being caught costs CAUGHT_PENALTY, so the
-// score can go below 0. Each counts only while the clock runs and returns whether it counted.
-export function createRound(seconds = ROUND_SECONDS) {
-    let state = 'idle';
-    let timeLeft = seconds;
-    let score = 0;
-    let smashed = 0;
-    let broken = 0;
-    let caught = 0;
-    return {
-        get state() {
-            return state;
-        },
-        get timeLeft() {
-            return timeLeft;
-        },
-        get score() {
-            return score;
-        },
-        get smashed() {
-            return smashed;
-        },
-        get broken() {
-            return broken;
-        },
-        get caught() {
-            return caught;
-        },
-        // How far into the round the clock is, in seconds.
-        get elapsed() {
-            return seconds - timeLeft;
-        },
-        start() {
-            state = 'playing';
-            timeLeft = seconds;
-            score = 0;
-            smashed = 0;
-            broken = 0;
-            caught = 0;
-        },
-        breakLantern() {
-            if (state !== 'playing') {
-                return false;
-            }
-            broken += 1;
-            score -= LANTERN_PENALTY;
-            return true;
-        },
-        caughtBy() {
-            if (state !== 'playing') {
-                return false;
-            }
-            caught += 1;
-            score -= CAUGHT_PENALTY;
-            return true;
-        },
-        // Moves the clock on by dt seconds. Returns true on the step where the time runs out.
-        step(dt) {
-            if (state !== 'playing') {
-                return false;
-            }
-            timeLeft = Math.max(0, timeLeft - Math.max(0, dt));
-            if (timeLeft === 0) {
-                state = 'over';
-                return true;
-            }
-            return false;
-        },
-        // A smashed pumpkin. Counts only while the clock runs; returns whether it counted.
-        smash() {
-            if (state !== 'playing') {
-                return false;
-            }
-            smashed += 1;
-            score += 1;
-            return true;
-        },
-        end() {
-            state = 'idle';
-        },
-    };
-}
-
-// The end panel's lines for a finished round.
-export function resultLines(round) {
-    const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-    const lines = [`You smashed ${plural(round.smashed, 'pumpkin', 'pumpkins')} with candy corn.`];
-    if (round.broken > 0) {
-        lines.push(`You broke ${plural(round.broken, 'lantern', 'lanterns')}: −${round.broken * LANTERN_PENALTY}.`);
-    }
-    if (round.caught > 0) {
-        lines.push(`Pumpkins caught you ${plural(round.caught, 'time', 'times')}: −${round.caught * CAUGHT_PENALTY}.`);
-    }
-    lines.push(`Score: ${round.score}`);
-    return lines;
-}
+// The round's rules (its clock, score, combo and candy) are in smash-rules.js.
 
 // ---- how fired up the player is, and the light that follows it ----
 

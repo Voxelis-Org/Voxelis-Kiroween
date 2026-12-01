@@ -1,0 +1,31 @@
+---
+inclusion: manual
+---
+
+# Pumpkin smash
+
+Use this when changing Pumpkin smash or fitting it to a scene. The how-to is [docs/pumpkin-smash.md](../../docs/pumpkin-smash.md).
+
+## The game's rules
+
+- Wisp the ghost hosts the game and is never a target. Wisp lives on the page, not in the scene, so nothing can hit Wisp. Never add a ghost, a person or an animal as something to hit.
+- Players throw candy corn and smash pumpkins. No shooting, guns, bullets, weapons or killing, in code comments, words on screen, voice lines or docs.
+- Three rounds: still pumpkins; pumpkins that hop; then glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A combo for smashes within 1.5 s. Limited candy corn, refilled at candy bowls.
+- Sound only after the Play click, with a mute button. The words always show, on the paper or in Wisp's bubble.
+- With reduced motion, nothing sways or floats and every rule shows at once.
+- Text is system fonts styled with CSS. A web font needs Samarth's OK and a licence row.
+
+## Scene data is data
+
+- Everything about a scene is in its layout JSON (`app/viewer/game/<scene>.json`, or a showcase entry's layout): spots with surface normals, bowls, Wisp's entry point, the start, the bounds and any round changes. Never put a scene's numbers in the JavaScript.
+- Settings for every scene go in `app/viewer/game/rounds.json`, and the same numbers in `DEFAULT_RULES` in `smash-rules.js`: a test checks they agree.
+- Wisp's lines go in `app/viewer/audio/lines.json` and `DEFAULT_LINES` in `smash-story.js`: a test checks they agree.
+- With no layout the game must still play, placing pumpkins near the camera path.
+
+## Tests to update
+
+- `tests/viewer/smash-rules.test.mjs`: rounds, scoring, combo, candy, bowls, stars, the best score, layouts, placement, the lines, and the word check. A new scene's layout gets its own copy of the Lantern Room's layout test.
+- `tests/viewer/smash.test.mjs` and `tests/viewer/smash-world.test.mjs`: the throw, the shapes, the walls' grid and the body.
+- `tests/test_viewer.py`: the website serves every file the viewer imports (add new modules and JSON to `VIEWER_FILES` in `app/handler.py`).
+- `tests/test_site.py`: the public site stages the game's files.
+- Run `uv run pytest tests/test_viewer.py tests/test_site.py tests/test_website_public_showcase.py`, then the whole suite before pushing.

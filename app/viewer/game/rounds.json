@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "note": "Pumpkin smash's round settings, for every scene. A scene's layout can change any round with its own \"rounds\". See docs/pumpkin-smash.md.",
+  "countdown_seconds": 3,
+  "between_seconds": 3.5,
+  "combo_window": 1.5,
+  "combo_max": 5,
+  "golden_bonus_seconds": 5,
+  "golden_multiplier": 2,
+  "golden_seconds": 5,
+  "lantern_hits": 2,
+  "bowl_cooldown": 6,
+  "two_stars_share": 0.6,
+  "points": { "pumpkin": 1, "lantern": 3 },
+  "rounds": [
+    { "name": "Still pumpkins", "seconds": 30, "pumpkins": 6, "lanterns": 0, "golden": 0, "candy": 14, "bowl_refill": 6, "hop_seconds": 0 },
+    { "name": "Hopping pumpkins", "seconds": 30, "pumpkins": 6, "lanterns": 0, "golden": 0, "candy": 14, "bowl_refill": 6, "hop_seconds": 2.4 },
+    { "name": "Lanterns and gold", "seconds": 35, "pumpkins": 5, "lanterns": 2, "golden": 1, "candy": 16, "bowl_refill": 6, "hop_seconds": 3 }
+  ]
+}

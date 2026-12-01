@@ -13,9 +13,9 @@ import {
 } from '../../app/viewer/smash-place.js';
 import { WEDGES, pumpkinParts, shapes, skinPoint } from '../../app/viewer/smash-meshes.js';
 import {
-    FLASH_SECONDS, GRAVITY, MAX_PARTICLES, PIECE_SECONDS, PUMPKIN_COUNT, PUMPKIN_RADIUS, ROUND_SECONDS,
+    FLASH_SECONDS, GRAVITY, MAX_PARTICLES, PIECE_SECONDS, PUMPKIN_COUNT, PUMPKIN_RADIUS,
     SPARKLES_PER_SMASH, SWEETS_PER_SMASH, THROW_SECONDS, bitAt, blankBit, blankPose, clockText,
-    createPool, createRound, createThrow, fadeOf, flashOf, flicker, launchParts, launchSweets,
+    createPool, createThrow, fadeOf, flashOf, flicker, launchParts, launchSweets,
     partPose, pointAlong, quatAxis, screenRay, throwAt, throwHit, throwStart, turnVector,
 } from '../../app/viewer/smash-play.js';
 
@@ -358,58 +358,14 @@ test('the candle flickers gently, and a smashed pumpkin flashes and goes out', (
     assert.equal(flashOf(-0.1), 0);
 });
 
-// ---- the round ----
+// ---- the clock ----
 
-test('a round runs 60 seconds, counts smashes only while it runs, and starts again from 0', () => {
-    const round = createRound();
-    assert.equal(round.state, 'idle');
-    assert.equal(round.smash(), false);
-    round.start();
-    assert.equal(ROUND_SECONDS, 60);
-    assert.equal(round.timeLeft, 60);
-    assert.equal(clockText(round.timeLeft), '1:00');
-    assert.equal(round.smash(), true);
-    round.smash();
-    assert.equal(round.score, 2);
-    assert.equal(round.step(30), false);
-    assert.equal(round.timeLeft, 30);
+test('the clock shows m:ss, rounded up, and 0:00 only once the time is up', () => {
+    assert.equal(clockText(60), '1:00');
     assert.equal(clockText(29.2), '0:30');
-    assert.equal(round.step(29.99), false);
-    assert.equal(clockText(round.timeLeft), '0:01');
-    // The step where the time runs out says so, once.
-    assert.equal(round.step(0.5), true);
-    assert.equal(round.state, 'over');
-    assert.equal(round.timeLeft, 0);
-    assert.equal(clockText(round.timeLeft), '0:00');
-    assert.equal(round.step(1), false);
-    assert.equal(round.smash(), false);
-    assert.equal(round.score, 2);
-    round.start();
-    assert.equal(round.state, 'playing');
-    assert.equal(round.score, 0);
-    assert.equal(round.timeLeft, 60);
-    round.end();
-    assert.equal(round.state, 'idle');
-    assert.equal(round.step(5), false);
-});
-
-test('property: at any frame rate the round ends after 60 seconds, on exactly one step', () => {
-    const random = seeded(17);
-    for (let run = 0; run < 30; run++) {
-        const round = createRound();
-        round.start();
-        let elapsed = 0;
-        let ends = 0;
-        while (elapsed < 70) {
-            const dt = 0.004 + random() * 0.1;
-            if (round.step(dt)) {
-                ends += 1;
-                assert.ok(elapsed < 60 + 1e-9 && elapsed + dt >= 60 - 1e-9, `run ${run}`);
-            }
-            elapsed += dt;
-        }
-        assert.equal(ends, 1);
-    }
+    assert.equal(clockText(0.01), '0:01');
+    assert.equal(clockText(0), '0:00');
+    assert.equal(clockText(-3), '0:00');
 });
 
 // ---- the shapes ----

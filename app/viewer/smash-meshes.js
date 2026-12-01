@@ -415,9 +415,48 @@ function shardShape() {
     return shape.build();
 }
 
+const BOWL_OUT = [0.36, 0.17, 0.5];
+const BOWL_IN = [0.12, 0.05, 0.16];
+const BOWL_RIM = [1.0, 0.55, 0.12];
+
+// A candy bowl: a round purple bowl with a glowing orange rim, 1 across and 0.5 high, its bottom
+// at y 0 so it stands on a spot. Turned from a profile, outside and inside.
+function bowlShape() {
+    const shape = new Shape();
+    const SIDES = 20;
+    // The profile from the bottom's middle up the outside, over the rim, and down the inside.
+    const outside = [[0, 0], [0.28, 0], [0.42, 0.12], [0.5, 0.32], [0.52, 0.48]];
+    const inside = [[0.46, 0.48], [0.44, 0.34], [0.34, 0.16], [0, 0.1]];
+    const ring = (r, y, a) => [r * Math.cos(a), y, r * Math.sin(a)];
+    const band = (profile, color, glow) => {
+        for (let k = 0; k < SIDES; k++) {
+            const a0 = (2 * Math.PI * k) / SIDES;
+            const a1 = (2 * Math.PI * (k + 1)) / SIDES;
+            for (let j = 0; j + 1 < profile.length; j++) {
+                const [r0, y0] = profile[j];
+                const [r1, y1] = profile[j + 1];
+                // The profile's normal, (dy, -dr), faces the side you see: down and out under the
+                // bowl, up on the rim and in towards the middle inside it.
+                const n2 = [y1 - y0, -(r1 - r0)];
+                const out = (a) => unit([n2[0] * Math.cos(a), n2[1], n2[0] * Math.sin(a)]);
+                const ids = [
+                    shape.vertex(ring(r0, y0, a0), out(a0), color, glow), shape.vertex(ring(r1, y1, a0), out(a0), color, glow),
+                    shape.vertex(ring(r1, y1, a1), out(a1), color, glow), shape.vertex(ring(r0, y0, a1), out(a1), color, glow),
+                ];
+                shape.triangle(ids[0], ids[1], ids[2]);
+                shape.triangle(ids[0], ids[2], ids[3]);
+            }
+        }
+    };
+    band(outside, BOWL_OUT, 0.1);
+    band([[0.52, 0.48], [0.46, 0.48]], BOWL_RIM, 0.9);
+    band(inside, BOWL_IN, 0.05);
+    return shape.build();
+}
+
 let cache = null;
 
-// Every shape, made once: { wedge, stem, face, candyCorn, sweet, sparkle, lantern, shard }. The
+// Every shape, made once: { wedge, stem, face, candyCorn, sweet, sparkle, lantern, shard, bowl }. The
 // wedge and the stem also have offset, where their middle sits in the pumpkin.
 export function shapes() {
     cache ??= {
@@ -429,6 +468,7 @@ export function shapes() {
         sparkle: sparkleShape(),
         lantern: lanternShape(),
         shard: shardShape(),
+        bowl: bowlShape(),
     };
     return cache;
 }

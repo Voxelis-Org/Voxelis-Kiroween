@@ -18,8 +18,8 @@ import {
 } from '../../app/viewer/smash-physics.js';
 import { MIN_CLUMP, buildOpenGrid, isOpen, openDepth, solidAt } from '../../app/viewer/smash-place.js';
 import {
-    CAUGHT_PENALTY, LANTERN_PENALTY, MAX_PARTICLES, PIECE_SECONDS, bitAt, blankBit, blankPose,
-    chaseSpeed, createPool, createRound, furyAfter, furyKick, launchShards, lightingFor, resultLines,
+    MAX_PARTICLES, PIECE_SECONDS, bitAt, blankBit, blankPose,
+    chaseSpeed, createPool, furyAfter, furyKick, launchShards, lightingFor,
     throwHit, turnVector,
 } from '../../app/viewer/smash-play.js';
 
@@ -338,30 +338,6 @@ test('Q and E go down and up in the viewer, and WASD stays level', () => {
 });
 
 // ---- scoring and the light ----
-
-test('a lantern costs 2, being caught costs 1, and the score can go below 0', () => {
-    const round = createRound();
-    assert.equal(round.breakLantern(), false);
-    round.start();
-    assert.equal(round.breakLantern(), true);
-    assert.equal(round.score, -LANTERN_PENALTY);
-    round.smash();
-    round.smash();
-    round.smash();
-    assert.equal(round.caughtBy(), true);
-    assert.equal(round.score, 3 - LANTERN_PENALTY - CAUGHT_PENALTY);
-    assert.deepEqual([round.smashed, round.broken, round.caught], [3, 1, 1]);
-    assert.deepEqual(resultLines(round), [
-        'You smashed 3 pumpkins with candy corn.',
-        'You broke 1 lantern: −2.',
-        'Pumpkins caught you 1 time: −1.',
-        'Score: 0',
-    ]);
-    round.step(60);
-    assert.equal(round.caughtBy(), false);
-    round.start();
-    assert.deepEqual([round.score, round.smashed, round.broken, round.caught], [0, 0, 0, 0]);
-});
 
 test('the more fired up you are, the brighter and warmer the room, and it calms down again', () => {
     let previous = null;
