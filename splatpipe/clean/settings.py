@@ -1,4 +1,4 @@
-"""The clean step's settings: the nineteen keys of [clean] and its Preset tables, checked.
+"""The clean step's settings: the twenty keys of [clean] and its Preset tables, checked.
 
 `check_settings` turns the StepSettings that the step's `work` gets into a CleanSettings. It
 reads every key first, with settings[key], so a missing key is the Step_Runner's own refusal
@@ -34,7 +34,7 @@ from splatpipe.step import StepSettings
 class CleanSettings:
     """The clean step's checked settings. Each field is named after its key in the config."""
 
-    # The seventeen Shared_Settings of Req 6.2, from [clean]
+    # The eighteen Shared_Settings of Req 6.2, from [clean]
     train_ply: str  # Plain_File_Name, read from out/
     clean_ply: str  # Plain_File_Name ending in .ply
     clean_sog: str  # Plain_File_Name ending in .sog
@@ -52,6 +52,9 @@ class CleanSettings:
     max_source_splats: int  # above 0
     max_workers: int  # 0 to 8, 0 runs splat-transform's encoding inline
     splat_transform_timeout_seconds: float  # above 0
+    # The least Real_Opacity a Gaussian needs to go into the Viewer_Copy, 0 up to but not
+    # including 1. 0 puts every one in. The Clean_Splat keeps every Gaussian whatever it is.
+    sog_min_opacity: float
     # The two Preset_Settings of Req 6.3, from [clean.<preset>]
     sog_sh_bands: int  # 0 to 3
     sh_iterations: int  # above 0
@@ -99,6 +102,7 @@ _NUMBERS = {
     "extent_trim_percent": _up_to(0, 50),
     "isolation_ratio": _above(0),
     "splat_transform_timeout_seconds": _above(0),
+    "sog_min_opacity": _up_to(0, 1),
 }
 # The three file-name settings of Req 6.9, each with the ending it must have. The step reads
 # train_ply by its content, so train_ply has none.
