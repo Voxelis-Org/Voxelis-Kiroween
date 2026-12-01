@@ -221,7 +221,7 @@ class Kept:
 
   a ≤ p₁ ≤ q_k ≤ b, so the Kept_Range is one Stretch with at least one frame and holds every Moving_Stretch (Req 4.8, 4.9). Kept_Seconds is `end_seconds − start_seconds`.
 - **Jolt_Filter (Req 5.1).** `keep[i] = sharpness[i] >= ratio * float(np.median(sharpness[lo[i]:hi[i]]))`, with windows over the Kept_Range only. When every Sharpness is 0, every frame is kept.
-- **Target_Picks (Req 6.1, A3).** `min(max_picks, max(base_picks, math.ceil(kept_seconds / seconds_per_pick)))`. 240 s with `fast` gives 120 and 420 s gives 210 (Req 6.2).
+- **Target_Picks (Req 6.1, A3).** `min(max_picks, max(base_picks, math.ceil(kept_seconds / seconds_per_pick)))`. 60 s with `fast` gives 120, 180 s gives 300 and 300 s gives 400 (Req 6.2).
 - **Motion_Parts (Req 6.3, 6.4).** The Motion_Position of Kept_Range frame k is `pos[k] = sum(motion[1..k])` of the Kept_Range's frames, so `pos[0] = 0`, and the total is `pos[-1]`. When the total is above 0, `part = min(n − 1, floor(pos × n / total))`. When it's 0, the same formula runs on `times − times[0]` with the total `kept_end − times[0]`, which is above 0 because every Frame_Time is before the Used_Part's end. Multiplying and dividing by positive numbers and `floor` never break the order, so the parts never go down along the Kept_Range, the first frame is in part 0, and when the total is above 0 the last frame is in part n − 1.
 - **Picker (Req 6.5–6.7).** `pick` walks the Candidates in Frame_Number order and keeps, for each part, the first Candidate with the highest Sharpness, replacing it only on a strictly higher one. A part with no Candidate gives nothing. It returns the chosen Frame_Numbers in order, which is Frame_Time order because the parts never go down. So there are at most n Picks, all different (Req 6.8).
 
@@ -473,7 +473,7 @@ jpeg_quality = 95
 # Longest edge of the picks, in pixels. A smaller video isn't scaled up.
 long_edge = 1600
 # Seconds of kept video per pick, when that gives more than the preset's base_picks.
-seconds_per_pick = 2
+seconds_per_pick = 0.6
 # Most picks a job gets.
 max_picks = 400
 # Fewest picks a job can go on with.
