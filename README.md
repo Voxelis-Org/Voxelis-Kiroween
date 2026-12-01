@@ -51,3 +51,5 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 - [Kiro usage](docs/kiro-usage.md), [specs](.kiro/specs), and [third-party licences](docs/third-party-licences.md)
 
 Voxelis is released under the [MIT License](LICENSE).
+
+Voice: Sarvam AI Bulbul v4 Flash. Wisp's lines in Pumpkin smash are made once, offline, by [`scripts/make_voice.py`](scripts/make_voice.py); the browser never calls Sarvam.
