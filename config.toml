@@ -926,6 +926,8 @@ max_source_splats = 8000000
 max_workers = 4
 # Longest time splat-transform may take to write the viewer copy, in seconds.
 splat_transform_timeout_seconds = 3600
+# Least real opacity, 0 up to 1, a Gaussian needs to go into the viewer copy, for every preset. clean.ply keeps them all. 0 keeps every one. On a 2M-splat room, 0.05 left out half the Gaussians, which painted 2.6% of the splat, and drew the same by eye but faster.
+sog_min_opacity = 0.05
 
 [clean.fast]
 # Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.

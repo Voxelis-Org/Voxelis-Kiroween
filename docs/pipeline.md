@@ -1615,7 +1615,7 @@ The step works in this order, and each filter gets what the one before it kept:
    - Fewer than `min_kept_splats` (10,000) Gaussians left fails the step the same way.
    - Keeping less than `warn_kept_fraction` (50%) of the trained splat's Gaussians adds a warning, and the step goes on.
 7. `work/clean/<clean_ply>`, the clean splat: the kept Gaussians as a `binary_little_endian` PLY, with every property of the trained splat in the same order and with the same type, and the trained splat's `comment` lines.
-8. `work/clean/<clean_sog>`, the viewer copy: splat-transform 3.8.0 makes it from the clean splat, as one bundled `.sog` file that keeps at most `sog_sh_bands` bands of spherical harmonics. The step writes splat-transform's whole output to `work/clean/splat-transform.log`.
+8. `work/clean/<clean_sog>`, the viewer copy: splat-transform 3.8.0 makes it from the clean splat, as one bundled `.sog` file that keeps at most `sog_sh_bands` bands of spherical harmonics and only the Gaussians whose real opacity is at least `sog_min_opacity` (5%), through `--filter-value opacity,gte,<sog_min_opacity>`. splat-transform compares `opacity` after the sigmoid. The clean splat keeps those nearly clear Gaussians, so only the viewer copy is lighter. The step writes splat-transform's whole output to `work/clean/splat-transform.log`.
 9. Then it moves both into `out/`, as "Files in out/" says.
 
 When the step fails, the trained splat is still in `out/`, as it was. The clean step is an optional step in the step list, so a failed clean ends the job done with warnings.
@@ -1647,6 +1647,7 @@ The step needs Node 22 or newer, and `npm ci` at the repo root, which installs s
 | `max_source_splats` | `[clean]` | `8000000` | The most Gaussians the step takes in. More fails the step before it reads their rows. |
 | `max_workers` | `[clean]` | `4` | The worker threads for the isolated filter's neighbour search and for splat-transform, at most 8. At 0, splat-transform encodes inline and the search uses 1. |
 | `splat_transform_timeout_seconds` | `[clean]` | `3600` | The longest time splat-transform may take to make the viewer copy, in seconds. Past it, the step stops splat-transform and fails. |
+| `sog_min_opacity` | `[clean]` | `0.05` | The least real opacity a Gaussian needs to go into the viewer copy, from 0 up to but not including 1, for every preset. 0 puts every Gaussian in. The clean splat keeps them all. On job 20261130-215252-217727, 989,206 of the 1,982,131 Gaussians (49.9%) were below 5% and painted 2.6% of the splat; the viewer copy without them held 992,925 and went from 21.4 MB to 12.1 MB. On a MacBook Air M1, a room without them drew at 35.2 frames a second against 29.9 with them, the same by eye. |
 | `sog_sh_bands` | `[clean.fast]`, `[clean.default]` and `[clean.quality]` | `0`, `0` and `0` | The bands of higher spherical harmonics the viewer copy keeps, from 0 to 3. Every preset keeps none, because splat-transform's spherical harmonic compression runs on the CPU and took over an hour on the first real job's 912,131 Gaussians, while with 0 bands it takes seconds. |
 | `sh_iterations` | `[clean.fast]`, `[clean.default]` and `[clean.quality]` | `10`, `10` and `20` | The iterations of splat-transform's spherical harmonic compression. |
 
@@ -1658,6 +1659,7 @@ All three presets clean the splat the same way and keep no higher bands in the v
 - `counts.dropped_broken`, `counts.dropped_unseen`, `counts.dropped_faint` and `counts.dropped_isolated`: the Gaussians each filter dropped, in the order the filters run.
 - `counts.kept_splats`: the Gaussians left after the four filters.
 - `counts.clean_ply_bytes` and `counts.clean_sog_bytes`: the sizes of the clean splat and the viewer copy, in bytes.
+- `counts.clean_sog_splats`: the Gaussians in the viewer copy, from the count in its `meta.json`, which is `kept_splats` less the ones below `sog_min_opacity`. It's left out when the `.sog` doesn't say.
 - `timings.read_cameras`, `timings.read_ply`, `timings.clean`, `timings.write_ply` and `timings.export_sog`: the seconds it took to read the camera solve's model, read the trained splat, run the four filters, write the clean splat and run splat-transform.
 - `warnings`, which gets a warning in each of these cases:
   - When the step keeps less than `warn_kept_fraction` of the trained splat's Gaussians. The warning gives both counts and the share the faint and isolated filters removed.

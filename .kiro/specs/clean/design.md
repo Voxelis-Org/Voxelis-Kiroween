@@ -94,6 +94,7 @@ class CleanSettings:
     max_source_splats: int                  # above 0
     max_workers: int                        # 0 to 8, 0 runs splat-transform's encoding inline
     splat_transform_timeout_seconds: float  # above 0
+    sog_min_opacity: float                  # 0 up to but not including 1; 0 keeps every one
     # The two Preset_Settings of Req 6.3, from [clean.<preset>]
     sog_sh_bands: int                       # 0 to 3
     sh_iterations: int                      # above 0
@@ -105,7 +106,7 @@ def check_plain_name(key: str, value: object, suffix: str | None) -> str
 `check_settings` reads each key with `settings[key]`, so a missing key is the Step_Runner's own refusal through `StepSettings.__missing__`, which names `[clean]`, `[clean.<preset>]` and the key, with no new code (Req 6.6). Then it checks, in this order, and raises `ExpectedFailure` at the first problem:
 
 1. Each whole number (Req 6.7): `min_kept_splats`, `max_source_splats`, `neighbours`, `faint_cube_divisions`, `faint_min_per_cube` and `sh_iterations` above 0, `sog_sh_bands` from 0 to 3, and `max_workers` from 0 to 8. A whole number is `type(value) is int`, so `True` and `4.0` are refused.
-2. Each number (Req 6.8): `min_opacity`, `warn_kept_fraction` and `max_removed_fraction` from 0 to 1, `faint_min_paint_share` from 0 up to but not including 1, `extent_trim_percent` from 0 up to but not including 50, and `isolation_ratio` and `splat_transform_timeout_seconds` above 0. A number is an `int` or a `float` but never a `bool`. Config already refuses NaN and infinity (pipeline-core Req 5.7), so a number here is finite. An `int` too big for a float is refused as out of range, the way `[jobs]` refuses one.
+2. Each number (Req 6.8): `min_opacity`, `warn_kept_fraction` and `max_removed_fraction` from 0 to 1, `faint_min_paint_share` and `sog_min_opacity` from 0 up to but not including 1, `extent_trim_percent` from 0 up to but not including 50, and `isolation_ratio` and `splat_transform_timeout_seconds` above 0. A number is an `int` or a `float` but never a `bool`. Config already refuses NaN and infinity (pipeline-core Req 5.7), so a number here is finite. An `int` too big for a float is refused as out of range, the way `[jobs]` refuses one.
 3. The three names, each with `check_plain_name` (Req 6.9).
 4. The clashes (Req 6.10): `clean_ply`, `clean_sog` and `train_ply` must differ from each other after `casefold()`. The message names the two settings that clash and their values, and says that names differing only in case are one file on Windows.
 
@@ -325,13 +326,16 @@ The Node version in each message is `NODE_VERSION`, a Format_Constant of the too
 [node, str(cli),
  "-w", "-g", "cpu", "-i", str(s.sh_iterations), "--max-workers", str(s.max_workers),  # global options
  str(source),                                                                       # the Clean_Splat in work/clean/
+ *(["--filter-value", f"opacity,gte,{s.sog_min_opacity!r}"] if s.sog_min_opacity > 0 else []),  # Req 5.4
  "-H", str(bands),                                                                  # an action on that input
  str(target)]                                                                       # work/clean/<clean_sog>
 ```
 
 - The list starts with `node`, as `shutil.which` found it, and the installed `bin/cli.mjs`, so nothing is downloaded at run time (Req 5.2).
 - `-w` lets it overwrite, `-g cpu` puts its GPU work on the CPU, so it needs no GPU and no Vulkan driver (Req 5.3), `-i` is the SH compression iterations and `--max-workers` the worker threads (Req 5.6). `-H` is the short form of `--filter-harmonics` in splat-transform 3.8.0's README, the same option (Req 5.4).
+- `--filter-value opacity,gte,<sog_min_opacity>`, by its long name, keeps only the Gaussians at least that opaque, and only when `sog_min_opacity` is above 0. splat-transform 3.8.0 converts a user-friendly `opacity` to its stored value before comparing, so 0.05 is 5% opacity, after the sigmoid (Req 5.4). On job 20261130-215252-217727 it kept 992,925 of 1,982,131 Gaussians, exactly those at least 5% opaque, and the `.sog` went from 21.4 MB to 12.1 MB.
 - Nothing else goes in: no `--filter-floaters`, `--filter-cluster`, `--decimate` or `-N`, and the output is a `.sog`, never `.voxel.json` or `.webp` (Req 5.7).
+- `sog_splat_count(path)` reads the count in the Viewer_Copy's `meta.json`, a bundled `.sog` being a zip, and `work` adds it as `clean_sog_splats` when it's there (Req 7.6).
 - `source` and `target` are absolute, because the Work_Folder is under the resolved Job_Folder, so neither can start with `-`.
 - `bands` is `min(sog_sh_bands, the Source_Splat's SH_Bands)`. When that lowers `sog_sh_bands`, `work` first adds the warning "The <preset> preset keeps <n> bands of spherical harmonics in the viewer copy, but the trained splat has only <m>, so the viewer copy keeps <m>." (Req 5.5).
 
@@ -539,6 +543,8 @@ max_source_splats = 8000000
 max_workers = 4
 # Longest time splat-transform may take to write the viewer copy, in seconds.
 splat_transform_timeout_seconds = 3600
+# Least real opacity, 0 up to 1, a Gaussian needs to go into the viewer copy, for every preset. clean.ply keeps them all.
+sog_min_opacity = 0.05
 
 [clean.fast]
 # Bands of higher spherical harmonics kept in the viewer copy, 0 to 3.
