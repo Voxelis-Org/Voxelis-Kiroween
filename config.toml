@@ -277,8 +277,13 @@ mask_max_coverage = 0.25
 jpeg_quality = 95
 # Longest edge of the picks, in pixels. A smaller video isn't scaled up.
 long_edge = 1600
-# Seconds of kept video per pick, when that gives more than the preset's base_picks.
-seconds_per_pick = 2
+# Seconds of kept video per pick, when that gives more than the preset's base_picks. It was 2: on
+# the 259 s room video of job 20261201-151810-29e9b7 that gave 150 picks, a median 1.3 s and up to
+# 6.3 s apart. Picks under 1 s apart shared a median 205 of the camera solve's points, picks more
+# than 2.5 s apart only 12, 12 picks weren't placed, and the splat smeared. Job
+# 20261129-105457-d0e425 had one pick every 0.39 s and came out sharp. At 0.6, a clip of 4 minutes
+# or more gets max_picks.
+seconds_per_pick = 0.6
 # Most picks a job gets.
 max_picks = 400
 # Fewest picks a job can go on with.
