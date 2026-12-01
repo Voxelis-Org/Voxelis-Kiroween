@@ -254,7 +254,7 @@ function createGroup(device, material, node, format, shape, capacity) {
 //   before                  the element the game's button goes in front of
 //
 // Returns { active, destroy() }. active is true while a round or its score is on screen.
-export function createPumpkinSmash({ app, container, canvas, view, place, path, splat, resource, touch, announce, stopTour, haunt, before }) {
+export function createPumpkinSmash({ app, container, canvas, view, place, path, splat, resource, touch, announce, stopTour, haunt, before, layout = null, staged = false, onChange = () => {} }) {
     addStyles();
     const device = app.graphicsDevice;
     const world = app.scene.layers.getLayerById(pc.LAYERID_WORLD);
@@ -783,6 +783,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
 
     function showButton() {
         const on = mode === 'on';
+        // On a page with its own Play button (stage.js) the game's button shows only while a
+        // game runs, to end it.
+        button.hidden = staged && !on;
+        onChange();
         button.textContent = on ? '■ End smash' : '🎃 Pumpkin smash';
         button.setAttribute('aria-pressed', String(on));
         button.setAttribute('aria-label', on
@@ -1255,6 +1259,11 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     return {
         get active() {
             return mode === 'on';
+        },
+        play() {
+            if (mode !== 'on') {
+                begin();
+            }
         },
         destroy() {
             cleanups.forEach((cleanup) => cleanup());

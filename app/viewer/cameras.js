@@ -21,6 +21,35 @@ const LEVELLED_UP = [0, -1, 0];
 // tall portrait video or a very wide one still gives a usable view, in degrees.
 const MIN_FOV = 30;
 const MAX_FOV = 90;
+// The viewer keeps a horizontal field of view, as games do, so a wider window shows more to the
+// sides and a taller one more above and below. It's kept in this range, in degrees: the same
+// range a showcase entry may set (config.toml's showcase_fov_min and showcase_fov_max).
+export const MIN_HORIZONTAL_FOV = 60;
+export const MAX_HORIZONTAL_FOV = 120;
+// Drawing needs a vertical field of view under 180 degrees; a very tall, narrow window is held
+// at this.
+const MAX_VERTICAL_FOV = 150;
+
+const toRadians = (degrees) => (degrees * Math.PI) / 180;
+const toDegrees = (radians) => (radians * 180) / Math.PI;
+
+export function clampHorizontalFov(degrees) {
+    const value = Number.isFinite(degrees) ? degrees : MIN_HORIZONTAL_FOV;
+    return Math.max(MIN_HORIZONTAL_FOV, Math.min(MAX_HORIZONTAL_FOV, value));
+}
+
+// The vertical field of view, in degrees, that shows a horizontal one on a width by height
+// window: tan(v/2) = tan(h/2) * height / width.
+export function verticalFov(horizontal, width, height) {
+    const aspect = Math.max(width, 1) / Math.max(height, 1);
+    const v = toDegrees(2 * Math.atan(Math.tan(toRadians(horizontal) / 2) / aspect));
+    return Math.min(MAX_VERTICAL_FOV, v);
+}
+
+// The picture's own horizontal field of view, in degrees, kept in the viewer's range.
+export function pictureHorizontalFov(camera) {
+    return clampHorizontalFov(toDegrees(2 * Math.atan(camera.width / 2 / camera.fx)));
+}
 // With no cameras file, the camera starts this many bounding radii from the splat's centre.
 const FALLBACK_DISTANCE = 2.5;
 
@@ -233,6 +262,8 @@ export function viewerPoses(cameras) {
 //   position       [x, y, z]
 //   yaw, pitch     degrees, as yawPitchOf gives them
 //   fov            vertical field of view in degrees
+//   horizontalFov  the picture's horizontal field of view in degrees, which the viewer keeps on
+//                  every window shape unless a showcase entry sets its own
 //   sceneRotation  the splat entity's rotation, a quaternion [x, y, z, w]
 //   sceneLength    a length that fits the scene, from the camera centres
 //   centre         the middle of the scene, the centre of the camera centres' bounding box
@@ -246,6 +277,7 @@ export function startView(cameras) {
         yaw,
         pitch,
         fov: Math.max(MIN_FOV, Math.min(MAX_FOV, vertical)),
+        horizontalFov: pictureHorizontalFov(cameras.camera),
         sceneRotation: matrixToQuaternion(s),
         sceneLength: fit,
         centre: scale([lo[0] + hi[0], lo[1] + hi[1], lo[2] + hi[2]], 0.5),
@@ -264,6 +296,7 @@ export function fallbackView(centre, halfExtents) {
         yaw: 0,
         pitch: 0,
         fov: 60,
+        horizontalFov: 80,
         sceneRotation: matrixToQuaternion(FLIP_Z),
         sceneLength: radius * 2,
         centre: middle,

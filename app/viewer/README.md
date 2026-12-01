@@ -57,7 +57,11 @@ A Halloween game for any filmed place, played like a PC game on a laptop. Glowin
 
 | File | What it is |
 |---|---|
-| `viewer.js` | `mountViewer(container, sources)`: the engine, the canvas, loading, the buttons and the input |
+| `viewer.js` | `mountViewer(container, sources, options)`: the engine, the canvas, loading, the buttons and the input. `options.settings` is a showcase entry's settings, and the handle it returns plays the tour or the game and gives the camera's view |
+| `settings.js` | A showcase entry's settings from its `settings.json`, checked and clamped: the horizontal field of view, the start view, full screen, tour, haunted mode, move speed, Pumpkin smash and its layout |
+| `stage.js`, `stage-controls.js`, `stage.css` | The full-window stage for laptops: the top bar that hides after 3 seconds, "Click to explore", full screen with WebKit's fallback, F and the help. `stage-controls.js` holds its pure parts |
+| `stage-page.js` | A public showcase entry's page, `/showcase/<job id>`: reads its settings and opens the stage |
+| `wisp.svg` | Wisp, Pumpkin smash's ghost and the public site's mascot |
 | `params.js` | Which files to load, from a URL parameter or from data attributes |
 | `cameras.js` | Reads `out/cameras.json` and works out the starting camera, the middle of the scene and every camera in the viewer's frame |
 | `navigate.js` | The engine's camera controls set up for a splat: orbit and walk mode, the orbit's point, focusing, keeping the keys inside the viewer, double taps, the joysticks' places and who drives the camera |

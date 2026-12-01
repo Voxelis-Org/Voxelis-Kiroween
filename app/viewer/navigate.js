@@ -76,10 +76,11 @@ export function leftButtonFor(mode, shift) {
 // The controls' speeds and ranges for a scene of the given length, and the parts that don't
 // change with the mode: the right and middle buttons pan, and a touch screen's walk mode has two
 // joysticks. Vec2 is the engine's.
-export function configure(controls, sceneLength, Vec2) {
-    controls.moveSpeed = MOVE_SPEED * sceneLength;
-    controls.moveFastSpeed = MOVE_SPEED * FAST * sceneLength;
-    controls.moveSlowSpeed = MOVE_SPEED * SLOW * sceneLength;
+// speed is a factor on the normal move speed, like a showcase entry's move speed.
+export function configure(controls, sceneLength, Vec2, speed = 1) {
+    controls.moveSpeed = MOVE_SPEED * speed * sceneLength;
+    controls.moveFastSpeed = MOVE_SPEED * FAST * speed * sceneLength;
+    controls.moveSlowSpeed = MOVE_SPEED * SLOW * speed * sceneLength;
     controls.zoomRange = new Vec2(ZOOM_RANGE[0] * sceneLength, ZOOM_RANGE[1] * sceneLength);
     controls.pitchRange = new Vec2(-MAX_PITCH, MAX_PITCH);
     controls.middleButton = 'pan';

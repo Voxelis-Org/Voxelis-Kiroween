@@ -7,7 +7,7 @@
 
 import * as pc from './vendor/playcanvas.min.mjs';
 import { CameraControls } from './vendor/camera-controls.mjs';
-import { CamerasError, fallbackView, parseCameras, startView, viewerPoses } from './cameras.js';
+import { CamerasError, fallbackView, parseCameras, startView, verticalFov, viewerPoses } from './cameras.js';
 import { WALK_KEYS, dolly, pinchLengths, turn, walk, wheelLengths } from './controls.js';
 import { createHaunt, tapCounter } from './haunt.js';
 import { loadingProgress } from './loading.js';
@@ -15,13 +15,15 @@ import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
+import { viewerSettings } from './settings.js';
 import { createPumpkinSmash } from './smash.js';
 import { buildTourPath, createTour } from './tour.js';
 
-// Drawing at the screen's full pixel ratio costs a phone a lot for little gain on a splat, so a
-// touch screen draws at most 1.5 pixels per CSS pixel, and a mouse screen at most 2.
+// Drawing at the screen's full pixel ratio costs a phone, or a laptop's integrated GPU, a lot for
+// little gain on a splat, so every screen draws at most 1.5 pixels per CSS pixel. On a laptop's
+// 2x screen that's about half the pixels, which keeps a filmed room above 30 frames a second.
 const MAX_PIXEL_RATIO_TOUCH = 1.5;
-const MAX_PIXEL_RATIO_MOUSE = 2;
+const MAX_PIXEL_RATIO_MOUSE = 1.5;
 // The clip planes, in scene lengths (the spread of the camera centres).
 const NEAR_CLIP = 0.002;
 const FAR_CLIP = 1000;
@@ -115,9 +117,22 @@ function loadSplat(app, url, onProgress) {
 }
 
 // Fills container with the viewer. sources is { splatUrls, camerasUrl }, as params.js's
-// viewerSources gives it. Returns { destroy } at once; loading goes on in the background and
-// shows its progress and any error in the container.
-export function mountViewer(container, sources) {
+// viewerSources gives it. options, all optional:
+//   settings    a showcase entry's settings, as settings.js reads them: field of view, start
+//               view, tour, haunted mode, move speed, Pumpkin smash and its layout
+//   staged      true when a page around the viewer has its own Tour and Play buttons (stage.js),
+//               so the viewer leaves out its own
+//   onReady()   called once the splat has loaded
+//   onChange()  called when the tour starts or stops, or a game starts or ends
+// Returns the viewer's handle at once; loading goes on in the background and shows its progress
+// and any error in the container. The handle:
+//   destroy()      takes the viewer down
+//   toggleTour()   plays or pauses the tour
+//   playGame()     opens Pumpkin smash, from its opening
+//   currentView()  { position, yaw, pitch } of the camera now, or null before it loads
+//   touring, hasTour, hasGame, gameOn
+export function mountViewer(container, sources, options = {}) {
+    const settings = viewerSettings(options.settings ?? null);
     const touch = window.matchMedia('(pointer: coarse)').matches;
     const canvas = element('canvas', 'splat-viewer-canvas');
     const status = element('p', 'splat-viewer-status');
@@ -257,6 +272,7 @@ export function mountViewer(container, sources) {
         play.textContent = on ? '❚❚ Pause' : '▶ Tour';
         play.setAttribute('aria-label', on ? 'Pause the tour' : 'Play the tour of the filmed path');
         play.setAttribute('aria-pressed', String(on));
+        options.onChange?.();
     };
     // Moving with the controls takes the camera back from the tour, where the tour left it.
     // Turning doesn't: that looks around while the tour walks on.
@@ -314,15 +330,21 @@ export function mountViewer(container, sources) {
         }
         device.maxPixelRatio = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
 
-        const options = new pc.AppOptions();
-        options.graphicsDevice = device;
-        options.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem, pc.ScriptComponentSystem];
-        options.resourceHandlers = [pc.TextureHandler, pc.GSplatHandler];
+        const appOptions = new pc.AppOptions();
+        appOptions.graphicsDevice = device;
+        appOptions.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem, pc.ScriptComponentSystem];
+        appOptions.resourceHandlers = [pc.TextureHandler, pc.GSplatHandler];
         app = new pc.AppBase(canvas);
-        app.init(options);
+        app.init(appOptions);
         app.setCanvasFillMode(pc.FILLMODE_NONE);
         app.setCanvasResolution(pc.RESOLUTION_AUTO);
-        const resize = () => app.resizeCanvas(container.clientWidth, container.clientHeight);
+        // The horizontal field of view stays put on every window shape, so the vertical one is
+        // worked out again whenever the window changes.
+        let fitFov = () => {};
+        const resize = () => {
+            app.resizeCanvas(container.clientWidth, container.clientHeight);
+            fitFov();
+        };
         const sizer = new ResizeObserver(resize);
         sizer.observe(container);
         cleanups.push(() => sizer.disconnect());
@@ -368,6 +390,18 @@ export function mountViewer(container, sources) {
             const half = box ? [box.halfExtents.x, box.halfExtents.y, box.halfExtents.z] : [1, 1, 1];
             view = fallbackView(centre, half);
         }
+        // A showcase entry's owner can choose where it starts, and how wide it looks.
+        if (settings.startView !== null) {
+            view.position = [...settings.startView.position];
+            view.yaw = settings.startView.yaw;
+            view.pitch = settings.startView.pitch;
+        }
+        const horizontal = settings.fov ?? view.horizontalFov;
+        fitFov = () => {
+            view.fov = verticalFov(horizontal, container.clientWidth, container.clientHeight);
+            camera.camera.fov = view.fov;
+            app.renderNextFrame = true;
+        };
         // The alpha clip applies only to the shadow, pick and depth passes, and the viewer draws
         // no shadows or depth, so it changes only what a double-click can land on.
         app.scene.gsplat.alphaClip = PICK_ALPHA;
@@ -375,7 +409,7 @@ export function mountViewer(container, sources) {
         splat.addComponent('gsplat', { asset });
         splat.setLocalRotation(new pc.Quat(...view.sceneRotation));
         app.root.addChild(splat);
-        camera.camera.fov = view.fov;
+        fitFov();
         camera.camera.nearClip = Math.max(view.sceneLength * NEAR_CLIP, 1e-4);
         camera.camera.farClip = view.sceneLength * FAR_CLIP;
 
@@ -392,7 +426,7 @@ export function mountViewer(container, sources) {
         // The engine's camera controls, starting in orbit mode at the starting camera.
         camera.addComponent('script');
         const controls = camera.script.create(CameraControls);
-        configure(controls, view.sceneLength, pc.Vec2);
+        configure(controls, view.sceneLength, pc.Vec2, settings.moveSpeed);
         nav = createNavigation({ controls, camera, Vec3: pc.Vec3, view, centre: view.centre, touch, place });
         nav.setMode('orbit');
         // _desktopInput is the controls' keyboard and mouse source, pinned with the engine.
@@ -400,26 +434,34 @@ export function mountViewer(container, sources) {
         driver = cameraDriver(() => nav.attach());
 
         if (path !== null) {
-            tour = createTour(path);
             haunt.setPath(path, view);
+        }
+        if (path !== null && settings.tour) {
+            tour = createTour(path);
             updatePlay();
-            play.hidden = false;
+            play.hidden = Boolean(options.staged);
             hint.textContent += touch ? HINT_TOUR_TOUCH : HINT_TOUR_MOUSE;
         }
         bindInput(camera, place);
-        if (path !== null) {
+        if (path !== null && settings.smash) {
             smash = createPumpkinSmash({
                 app, container, canvas, view, place, path, splat, resource: asset.resource, touch, announce,
-                stopTour: takeOver, haunt, before: play,
+                stopTour: takeOver, haunt, before: play, layout: settings.layout, staged: Boolean(options.staged),
+                onChange: () => options.onChange?.(),
             });
             // A round drives the camera with its own look and movement, and the controls take
             // it back when the round ends.
             borrowers.push(smash);
             cleanups.push(() => smash.destroy());
         }
+        if (settings.haunted && !haunt.on) {
+            haunt.toggle(view);
+        }
         walkButton.hidden = false;
         loading.hidden = true;
         hint.hidden = false;
+        options.onReady?.();
+        options.onChange?.();
     }
 
     // The point of the splat under a spot on the canvas, in CSS pixels, or null over nothing.
@@ -622,12 +664,35 @@ export function mountViewer(container, sources) {
         show(error instanceof ViewerError ? error.message : "The 3D viewer stopped because of an error. Try reloading the page.");
     });
 
+    if (options.staged) {
+        container.classList.add('is-staged');
+    }
+
     return {
         destroy() {
             destroyed = true;
             cleanups.forEach((cleanup) => cleanup());
             app?.destroy();
             app = null;
+        },
+        toggleTour: togglePlay,
+        playGame() {
+            smash?.play();
+        },
+        currentView() {
+            return view === null ? null : { position: [...view.position], yaw: view.yaw, pitch: view.pitch };
+        },
+        get touring() {
+            return tour !== null && tour.playing;
+        },
+        get hasTour() {
+            return tour !== null;
+        },
+        get hasGame() {
+            return smash !== null;
+        },
+        get gameOn() {
+            return smash?.active ?? false;
         },
     };
 }

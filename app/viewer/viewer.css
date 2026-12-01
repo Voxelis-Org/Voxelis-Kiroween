@@ -309,6 +309,17 @@ html:has(.splat-viewer-page),
   height: 100%;
 }
 
+/* A showcase owner's "Use this view", under the viewer on the job's page (embed.js). */
+.splat-viewer-use-view {
+  margin-top: 0.75rem;
+}
+
+.splat-viewer-use-view-status {
+  min-height: 1.3em;
+  margin: 0.4rem 0 0;
+  font-size: 0.88rem;
+}
+
 /* Pumpkin smash's button, above the Tour button. The game's other styles are in smash.css. */
 .splat-viewer-smash {
   position: absolute;
