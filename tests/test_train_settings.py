@@ -93,7 +93,7 @@ REAL_SHARED = {
 # The Preset_Settings in each Preset table of the real [train] (Req 9.3).
 REAL_PRESETS = {
     "fast": {"steps": 7000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
-    "default": {"steps": 15000, "max_splats": 2000000, "min_gpu_memory_gb": 24},
+    "default": {"steps": 15000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
     "quality": {"steps": 30000, "max_splats": 3000000, "min_gpu_memory_gb": 48},
 }
 # The test config's Preset_Settings in each Preset table, as tests/conftest.py writes them.

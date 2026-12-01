@@ -58,8 +58,10 @@ QUALITY_FALLBACK = ("g6e.4xlarge", "g6e.2xlarge")
 
 # Each Preset's minutes as (expected, cap). The caps are Q2's (Req 2.5, 2.6). The expected times
 # rose from Q2's 30, 60 and 120 to cover the walls step's time (walls D19), and the caps stay, so the
-# website's reservations don't change.
-PRESET_MINUTES = {"fast": (50, 120), "default": (100, 180), "quality": (180, 360)}
+# website's reservations don't change. default's fell from 100 to 95 when its splat budget went from
+# 2,000,000 to 1,000,000, which trains about a quarter faster: about 6 of a real job's 23 training
+# minutes.
+PRESET_MINUTES = {"fast": (50, 120), "default": (95, 180), "quality": (180, 360)}
 # The smoke test's and the image build's minutes as (expected, cap), settled in Q2.
 SMOKE_MINUTES = (10, 30)
 IMAGE_MINUTES = (75, 120)

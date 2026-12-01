@@ -838,7 +838,7 @@ def test_the_cloud_section_states_the_new_expected_times_and_the_walls_steps_cos
     names = ("fast", "default", "quality")
     expected = [presets[name]["expected_minutes"] for name in names]
     caps = [presets[name]["cap_minutes"] for name in names]
-    assert expected == [50, 100, 180], "The real expected_minutes should be 50, 100 and 180"
+    assert expected == [50, 95, 180], "The real expected_minutes should be 50, 95 and 180"
     assert caps == [120, 180, 360], "The real cap_minutes should stay 120, 180 and 360"
     walls = [config["walls"][name]["max_minutes"] for name in names]
     assert walls == [45, 90, 150], "The real [walls] max_minutes should be 45, 90 and 150"
