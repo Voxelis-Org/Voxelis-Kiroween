@@ -17,3 +17,7 @@ node_modules/
 /app/viewer/vendor/
 
 # Never ignore .kiro/. The judges need to see it.
+
+# Cloudflare's staged site and local tooling.
+/dist/
+.wrangler/

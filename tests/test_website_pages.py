@@ -56,7 +56,8 @@ def test_values_are_escaped_everywhere(value: str) -> None:
     for page in built:
         hostile, safe = page(value), page(plain)
         assert tags(hostile) == tags(safe)
-        assert "<script>alert" not in hostile and "<img" not in hostile
+        assert "<script>alert" not in hostile
+        assert "<img" not in hostile.replace('<img class="brand-mark" src="/voxelis.svg" alt="">', "")
 
 
 def test_every_page_has_the_viewport_and_the_stylesheet_and_no_inline_script() -> None:

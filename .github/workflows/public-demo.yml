@@ -1,0 +1,78 @@
+name: Public demo
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test and build the demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test the viewer
+        run: node --test tests/viewer/*.test.mjs
+      - name: Validate the Cloudflare build
+        run: ./scripts/deploy_site.sh --dry-run
+
+  deploy:
+    name: Deploy to kiroween.voxelis.in
+    needs: verify
+    if: github.repository == 'Voxelis-Org/Voxelis-Kiroween' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: kiroween-production
+      url: https://kiroween.voxelis.in/
+    concurrency:
+      group: kiroween-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Publish the tested commit and check the live site
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          latest="$(git ls-remote origin refs/heads/main | cut -f1)"
+          if [[ -z "$latest" ]]; then
+            echo "::error::Could not resolve main on GitHub."
+            exit 1
+          fi
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "Skipping $GITHUB_SHA because main has advanced to $latest."
+            exit 0
+          fi
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the kiroween-production environment."
+            exit 1
+          fi
+          ./scripts/deploy_site.sh --publish-version "gh-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "GitHub $GITHUB_SHA"
+          curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 15 \
+            https://kiroween.voxelis.in/ --output /dev/null

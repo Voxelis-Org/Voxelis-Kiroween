@@ -14,6 +14,7 @@ from app.statuses import DONE, FINAL, JobView, status_text
 _SECONDS_PER_MINUTE = 60
 _ID_TIME = "%Y%m%d-%H%M%S"           # a Job ID starts with its UTC start time
 _NAV = (("/jobs", "Jobs"), ("/start", "Start"), ("/showcase", "Showcase"))
+_BRAND_MARK = '<img class="brand-mark" src="/voxelis.svg" alt="">'
 
 
 def esc(value: object) -> str:
@@ -48,7 +49,8 @@ def layout(title: str, body: str, *, csrf: str | None, signed_in: bool,
             '<meta name="color-scheme" content="dark">',
             '<meta name="theme-color" content="#0f0d14">',
             f"<title>{esc(title)} · Voxelis</title>",
-            '<link rel="icon" href="/favicon.ico">',
+            '<link rel="icon" href="/favicon.ico" sizes="32x32">',
+            '<link rel="icon" href="/voxelis.svg" type="image/svg+xml">',
             '<link rel="stylesheet" href="/static/style.css">']
     if viewer_base:
         head.append(f'<link rel="stylesheet" href="{esc(viewer_base)}/viewer.css">')
@@ -67,7 +69,7 @@ def layout(title: str, body: str, *, csrf: str | None, signed_in: bool,
 
 
 def _header(csrf: str | None, current: str | None) -> str:
-    brand = '<a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Voxelis</a>'
+    brand = f'<a class="brand" href="/">{_BRAND_MARK}Voxelis</a>'
     menu = ""
     if csrf is not None:
         menu = ('<button type="button" class="menu-button" aria-expanded="false" '
@@ -102,7 +104,7 @@ def signin_page(token: str, error: str | None = None) -> str:
                     f'<span><strong>{name}</strong> {text}</span></li>'
                     for n, (name, text) in enumerate(_STEPS, start=1))
     hero = ('<section class="auth-hero" aria-label="About Voxelis">'
-            '<p class="auth-brand"><span class="brand-mark" aria-hidden="true"></span>Voxelis</p>'
+            f'<p class="auth-brand">{_BRAND_MARK}Voxelis</p>'
             '<p class="auth-tagline">Film a room on your phone. '
             'Get a 3D tour anyone can walk through.</p>'
             f'<ol class="auth-steps">{steps}</ol>'
@@ -217,7 +219,7 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
     viewer_base = viewer.base if viewer else None
     if shared:
         body = ('<div class="shared-label"><h1>Room tour</h1>'
-                '<p class="made-with"><span class="brand-mark" aria-hidden="true"></span>'
+                f'<p class="made-with">{_BRAND_MARK}'
                 f'Made with Voxelis</p></div>{_viewer_slot(viewer)}')
         return layout("Room tour", body, csrf=None, signed_in=False, viewer_base=viewer_base,
                       page="shared", heading=False, header=False)

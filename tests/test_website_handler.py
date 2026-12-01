@@ -267,12 +267,12 @@ def test_the_start_page_after_the_stop_time(deps) -> None:
 UPLOAD = "0123456789abcdef0123456789abcdef"
 KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/download",
                f"/jobs/{JOB_ID}/share", f"/jobs/{JOB_ID}/share/off", "/showcase", "/static/app.js",
-               "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout",
+               "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout", "/voxelis.svg",
                "/api/precheck", "/api/uploads", f"/api/uploads/{UPLOAD}/parts/1",
                f"/api/uploads/{UPLOAD}/complete", f"/api/uploads/{UPLOAD}/abort", "/api/jobs",
                f"/api/jobs/{JOB_ID}/status", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js"]
 OPEN = {("GET", "/signin"), ("POST", "/signin"), ("GET", "/static/style.css"),
-        ("GET", "/favicon.ico")}
+        ("GET", "/favicon.ico"), ("GET", "/voxelis.svg")}
 COOKIE_KINDS = ("none", "malformed", "unknown", "ended", "expired", "stale", "removed")
 SHARE_KINDS = ("random", "revoked", "malformed")
 
@@ -379,6 +379,9 @@ def test_the_lambda_entry_builds_its_deps_from_the_bundle(tmp_path: Path) -> Non
     deps = build_deps({"WEBSITE_TABLE": "table-x"}, tmp_path)
     assert deps.aws.table == "table-x" and deps.aws.region == "us-east-1"
     assert deps.baked.commit == "a" * 40 and deps.baked.code().uv_lock_hash == UV_HASH
-    assert set(deps.static) == {"/static/style.css", "/favicon.ico", "/static/app.js"}
+    assert set(deps.static) == {"/static/style.css", "/favicon.ico", "/voxelis.svg", "/static/app.js"}
+    logo = handle(event("GET", "/voxelis.svg"), deps, deps.clock())
+    assert logo["statusCode"] == 200
+    assert logo["headers"]["Content-Type"] == "image/svg+xml"
     page = handle(event("GET", "/signin"), deps, deps.clock())
     assert page["statusCode"] == 200
