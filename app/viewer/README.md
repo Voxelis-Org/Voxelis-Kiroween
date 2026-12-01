@@ -56,6 +56,7 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 | File | What it is |
 |---|---|
 | `viewer.js` | `mountViewer(container, sources, options)`: the engine, the canvas, loading, the buttons and the input. `options.settings` is a showcase entry's settings, and the handle it returns plays the tour or the game and gives the camera's view |
+| `motion.js` | Half resolution while the camera moves: every frame's end compares the camera's world transform with the last frame's, drops the canvas to half the resting pixel ratio (1.5 at most) while it moves, and brings it back 250 ms after it stops. Drags, keys, the tour, walk mode and game rounds all count, and it's never stored |
 | `settings.js` | A showcase entry's settings from its `settings.json`, checked and clamped: the horizontal field of view, the start view, full screen, tour, haunted mode, move speed, Pumpkin smash and its layout |
 | `stage.js`, `stage-controls.js`, `stage.css` | The full-window stage for laptops: the top bar that hides after 3 seconds, "Click to explore", full screen with WebKit's fallback, F and the help. `stage-controls.js` holds its pure parts |
 | `stage-page.js` | A public showcase entry's page, `/showcase/<job id>`: reads its settings and opens the stage |

@@ -11,6 +11,7 @@ import { CamerasError, fallbackView, parseCameras, startView, verticalFov, viewe
 import { WALK_KEYS, dolly, pinchLengths, turn, walk, wheelLengths } from './controls.js';
 import { createHaunt, tapCounter } from './haunt.js';
 import { loadingProgress } from './loading.js';
+import { createMotionScale, transformMoved } from './motion.js';
 import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
@@ -328,7 +329,8 @@ export function mountViewer(container, sources, options = {}) {
             device.destroy();
             return;
         }
-        device.maxPixelRatio = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
+        const resting = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
+        device.maxPixelRatio = resting;
 
         const appOptions = new pc.AppOptions();
         appOptions.graphicsDevice = device;
@@ -362,6 +364,28 @@ export function mountViewer(container, sources, options = {}) {
         const camera = new pc.Entity('camera');
         camera.addComponent('camera', { clearColor: BACKGROUND });
         app.root.addChild(camera);
+
+        // Half resolution while the camera moves (motion.js). Every frame's end compares the
+        // camera's world transform with the last frame's: moving, the canvas drops to half the
+        // resting ratio; still for STILL_MS, it goes back and that frame is drawn. Frames keep
+        // coming while it waits, so the full picture always returns.
+        const motion = createMotionScale(resting);
+        const lastTransform = new Float32Array(16);
+        let seen = false;
+        app.on('frameend', () => {
+            const now = camera.getWorldTransform().data;
+            const moved = seen && transformMoved(now, lastTransform, view?.sceneLength ?? 1);
+            lastTransform.set(now);
+            seen = true;
+            const state = motion.step(moved, performance.now());
+            if (state.changed) {
+                device.maxPixelRatio = state.ratio;
+                resize();
+            }
+            if (state.changed || state.waiting) {
+                app.renderNextFrame = true;
+            }
+        });
         app.start();
 
         const splatUrl = await pickSplat(sources.splatUrls);
