@@ -1,6 +1,6 @@
 # Project status
 
-Last reviewed 30 November 2026 against `main` and the open pull requests.
+Last reviewed 1 December 2026 against `main` and the open pull requests.
 
 ## On main
 
@@ -8,6 +8,7 @@ Last reviewed 30 November 2026 against `main` and the open pull requests.
 | --- | --- |
 | Capture and camera solve | Pick sharp, well-spaced frames from a phone video, solve camera intrinsics and poses with COLMAP, and level the scene. |
 | Depth and training | Produce optional MoGe depth priors and train a 3D Gaussian splat with gsplat. A job can continue if depth estimation fails. |
+| Wall depth correction | Refine depth priors on walls before training: fit planar facets, correct the priors there, and keep the other pixels. |
 | Output | Write the training PLY, remove unsupported splats when cleanup succeeds, and export a compressed SOG for the web. |
 | AWS jobs | Launch one GPU instance per job, record progress and reports, enforce an instance deadline, and support status checks and downloads from the CLI. |
 | Signed-in app | Accept a direct multipart S3 upload, present fast/default/quality presets, reserve quota before launch, show live status, and provide a finished-job download, showcase, and revocable share link. |
@@ -18,8 +19,7 @@ Last reviewed 30 November 2026 against `main` and the open pull requests.
 
 | Work | Status |
 | --- | --- |
-| Wall depth correction | [PR #22](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/22) adds a wall-specific refinement stage before training. It estimates planar wall facets, corrects depth priors in those areas, and preserves other pixels. |
-| Viewer controls and Pumpkin Smash | [PR #24](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/24) adds orbit and walk modes, pan, focus picking, mobile joysticks, and Pumpkin Smash. |
+| Showcase and game | The `feat/showcase-game` pull request replaces #24. It brings #24's orbit and walk modes, pan, focus picking and mobile joysticks, and adds the public showcase the account owner curates in the app, the full-window laptop viewer, the new landing page, and Pumpkin Smash as a template for any scene, hosted by Wisp the ghost. Wisp's voice clips wait for a Sarvam key. |
 | Website verification | The [website checklist](../.kiro/specs/website/tasks.md) still tracks additional property tests, compliance checks and integration coverage. A full signed-in run with a real upload and AWS GPU needs an account and approved job spend. |
 
 The public demo exercises the rendering and camera path without uploading footage or starting an AWS job. The [AWS setup guide](aws-setup.md) explains how to deploy and verify the reconstruction app in your account.
