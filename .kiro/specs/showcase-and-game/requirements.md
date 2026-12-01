@@ -42,10 +42,10 @@ The judges open kiroween.voxelis.in on their laptops on 1 December. This spec ma
 ## 5. Pumpkin smash
 
 5.1 After Play (the click that allows sound) the scene dims, Wisp floats in and a haunted paper unrolls. The rules appear on it line by line as Wisp says each one, as real text. Buttons: Start, Skip, Mute. With reduced motion there is no sway and every line shows at once.
-5.2 Start gives a 3-2-1 countdown, then 3 rounds: still pumpkins; pumpkins that hop between spots; then also lantern pumpkins that need 2 hits and a rare golden pumpkin (+5 s, double points).
+5.2 Start gives a 3-2-1 countdown, then 3 levels, each adding to the one before: level 1 is the original chase, with pumpkins that come after you and come back after a smash; level 2 adds pumpkins that hop between spots; level 3 adds lantern pumpkins that need 2 hits and a rare golden pumpkin (+5 s, double points). A pumpkin that catches you costs a point, and the score never goes below 0. The light stays steady, with no flicker or flash.
 5.3 Smashes within 1.5 s of each other build a combo. Candy corn is limited per round and candy bowls refill it.
 5.4 Wisp pops in between rounds and is never a target. No shooting, guns or killing words.
-5.5 The paper comes back as the score sheet: score, 1 to 3 stars, round breakdown and a local best, while Wisp says one of 3 end lines. Buttons: Play again, Back to exploring.
+5.5 The paper comes back as the score sheet: score, 1 to 3 stars from the whole game's score, level breakdown and a local best, while Wisp says one of 3 end lines. Buttons: Play again, Back to exploring.
 5.6 Everything scene-specific is data. With no Layout the game places pumpkins near the camera path as `smash-place.js` does. The Lantern Room has a hand-made Layout, and a showcase entry can carry its own.
 5.7 `docs/pumpkin-smash.md` and the manual steering file `.kiro/steering/pumpkin-smash.md` tell a later chat how to fit the game to a new scene.
 

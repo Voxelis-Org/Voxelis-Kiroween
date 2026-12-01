@@ -13,9 +13,10 @@ import {
     FOREARM, HUMAN_PARTS, SHIN, THIGH, THROW_POSE, UPPER_ARM, humanPose, humanShapes, rightHand,
 } from '../../app/viewer/smash-human.js';
 import {
-    EYE_SHARE, STEP_SHARE, bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, floorUnder,
-    followCamera, mouseLook, rescueBody, stepBody,
+    COYOTE_SECONDS, EYE_SHARE, STEP_SHARE, bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, floorUnder,
+    followCamera, mouseLook, rescueBody, stepBody, viewDepth,
 } from '../../app/viewer/smash-physics.js';
+import { openestStart } from '../../app/viewer/smash-layout.js';
 import { MIN_CLUMP, buildOpenGrid, isOpen, openDepth, solidAt } from '../../app/viewer/smash-place.js';
 import {
     MAX_PARTICLES, PIECE_SECONDS, bitAt, blankBit, blankPose,
@@ -217,6 +218,72 @@ test('a jump goes up and comes back down, and flying ignores gravity but not the
     assert.ok(eyeOf(shape, body)[1] + shape.radius <= 3 + 1e-9, 'under the ceiling');
 });
 
+test('a body pushed into a wall walks straight out of it instead of being stuck', () => {
+    const { grid, path, length } = world;
+    const shape = bodyFor(grid, path, length);
+    // Feet on the floor, half inside the pillar's side, where the old body had no move that fit.
+    const body = createBody(shape, [0.32, shape.eye, 0]);
+    body.feet[1] = 0;
+    body.onGround = true;
+    body.airTime = 0;
+    assert.equal(bodyFits(grid, shape, body.feet, false), false);
+    const start = [...body.feet];
+    for (let n = 0; n < 60; n++) {
+        stepBody(grid, shape, body, [0.6 / 60, 0, 0], 1 / 60);
+    }
+    assert.ok(body.feet[0] - start[0] > 0.3, `moved ${body.feet[0] - start[0]}`);
+    assert.equal(bodyFits(grid, shape, body.feet, false), true);
+});
+
+test('a jump pressed just after walking off an edge still works, and only once', () => {
+    const { grid, path, length } = world;
+    const shape = bodyFor(grid, path, length);
+    const body = createBody(shape, [-1.5, 1.5, -1.5]);
+    settle(shape, body, grid, 0.5);
+    // Off the floor for a moment, as on a bump: within COYOTE_SECONDS a jump still works.
+    body.feet[1] += 0.02;
+    body.onGround = false;
+    body.airTime = COYOTE_SECONDS / 2;
+    body.vy = -0.1;
+    stepBody(grid, shape, body, [0, 0, 0], 1 / 60, true);
+    assert.ok(body.vy > 0, 'it jumped');
+    const rising = body.vy;
+    stepBody(grid, shape, body, [0, 0, 0], 1 / 60, true);
+    assert.ok(body.vy < rising, 'no second jump in the air');
+    // Long after leaving the floor, no jump.
+    const late = createBody(shape, [-1.5, 1.5, -1.5]);
+    late.feet[1] += 1;
+    late.onGround = false;
+    late.airTime = COYOTE_SECONDS * 3;
+    late.vy = -1;
+    stepBody(grid, shape, late, [0, 0, 0], 1 / 60, true);
+    assert.ok(late.vy < 0);
+});
+
+test('a wisp of fog overhead doesn\'t stop a jump, but a ceiling does', () => {
+    // A thin, dense layer of splats just above the head, a little to one side, as fog leaves:
+    // the head's wide sphere going sideways touches it, the jump's tight one doesn't.
+    const fog = [];
+    for (let x = -1.9; x <= -1.4; x += 0.02) {
+        for (let z = -1.75; z <= -1.65; z += 0.02) {
+            fog.push([x, 2.05, z]);
+        }
+    }
+    const { grid, path, length } = room(fog);
+    const shape = bodyFor(grid, path, length);
+    const body = createBody(shape, [-1.5, 1.5, -1.5]);
+    settle(shape, body, grid, 0.5);
+    const floor = body.feet[1];
+    stepBody(grid, shape, body, [0, 0, 0], 1 / 60, true);
+    let top = floor;
+    for (let t = 0; t < 1.2; t += 1 / 60) {
+        stepBody(grid, shape, body, [0, 0, 0], 1 / 60);
+        top = Math.max(top, body.feet[1]);
+    }
+    assert.ok(top - floor > 0.15, `jumped ${top - floor}`);
+    assert.ok(body.onGround, 'and landed');
+});
+
 test('property: walking at random never leaves the body inside a wall or the floor', () => {
     const { grid, path, length } = world;
     const shape = bodyFor(grid, path, length);
@@ -322,6 +389,28 @@ test('the camera behind you stays out of the wall at your back', () => {
     // Looking up or down doesn't lift the camera out of the room.
     const pitched = followCamera(grid, [-1.5, 1.5, 1.0], { yaw: 0, pitch: -60 }, 0.8, 0.2);
     assert.ok(dist(pitched, free) < 1e-9);
+});
+
+test('a game starts facing open room, not a thin door that isn\'t solid', () => {
+    // Two splats in every cube of a thin sheet 0.6 in front of the path's left half: too sparse to
+    // be a wall, but the eye would see nothing else.
+    const sheet = [];
+    const { lo, cell } = world.grid;
+    const iz = Math.floor((-2.1 - lo[2]) / cell);
+    for (let iy = Math.floor((0.8 - lo[1]) / cell); iy <= Math.floor((2.2 - lo[1]) / cell); iy++) {
+        for (let ix = Math.floor((-3 - lo[0]) / cell); ix <= Math.floor((-0.2 - lo[0]) / cell); ix++) {
+            const centre = [lo[0] + (ix + 0.5) * cell, lo[1] + (iy + 0.5) * cell, lo[2] + (iz + 0.5) * cell];
+            sheet.push(centre, [centre[0] + cell * 0.1, centre[1], centre[2]]);
+        }
+    }
+    const { grid, path } = room(sheet);
+    assert.equal(solidAt(grid, [-1, 1.5, -2.1]), false);
+    const facingSheet = viewDepth(grid, [-1.5, 1.5, -1.5], 0, 3);
+    const facingWall = viewDepth(grid, [1.5, 1.5, -1.5], 0, 3);
+    assert.ok(facingSheet < 0.8, `facing the sheet ${facingSheet}`);
+    assert.ok(facingWall > 1.2, `facing the wall ${facingWall}`);
+    const i = openestStart(path, (p, f) => viewDepth(grid, p, 0, 3));
+    assert.ok(path.positions[i][0] > 0, `start at ${path.positions[i]}`);
 });
 
 test('Q and E go down and up in the viewer, and WASD stays level', () => {

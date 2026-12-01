@@ -227,29 +227,31 @@ function dropClumps(grid, minClump) {
     }
 }
 
-// Whether the cube holding point p is solid. Outside the grid counts as solid, as nothing is known
-// about it.
+// Whether the cube holding point p is solid. Outside the grid counts as open: no splats were
+// counted there, so nothing stands in the way, and a player who steps past the grid's edge, as in
+// a scene filmed from outside, is never stopped by walls that aren't there.
 export function solidAt(grid, p) {
     const ix = Math.floor((p[0] - grid.lo[0]) / grid.cell);
     const iy = Math.floor((p[1] - grid.lo[1]) / grid.cell);
     const iz = Math.floor((p[2] - grid.lo[2]) / grid.cell);
     const [nx, ny, nz] = grid.dims;
     if (ix < 0 || iy < 0 || iz < 0 || ix >= nx || iy >= ny || iz >= nz) {
-        return true;
+        return false;
     }
     return grid.mask[(iz * ny + iy) * nx + ix] === 1;
 }
 
-// Whether no solid cube comes within clearance of point p. With no grid, everything is open.
+// Whether no solid cube comes within clearance of point p. With no grid, everything is open, and
+// the cubes outside the grid are open too.
 export function isOpen(grid, p, clearance) {
     if (grid === null) {
         return true;
     }
     const { lo, cell, dims, mask } = grid;
-    const from = [0, 1, 2].map((c) => Math.floor((p[c] - clearance - lo[c]) / cell));
-    const to = [0, 1, 2].map((c) => Math.floor((p[c] + clearance - lo[c]) / cell));
-    if (from.some((value) => value < 0) || to.some((value, c) => value >= dims[c])) {
-        return false;
+    const from = [0, 1, 2].map((c) => Math.max(0, Math.floor((p[c] - clearance - lo[c]) / cell)));
+    const to = [0, 1, 2].map((c) => Math.min(dims[c] - 1, Math.floor((p[c] + clearance - lo[c]) / cell)));
+    if (from.some((value, c) => value > to[c])) {
+        return true;
     }
     const limit = clearance * clearance;
     for (let iz = from[2]; iz <= to[2]; iz++) {

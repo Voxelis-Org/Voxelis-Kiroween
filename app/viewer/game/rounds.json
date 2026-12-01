@@ -1,20 +1,21 @@
 {
-  "version": 1,
-  "note": "Pumpkin smash's round settings, for every scene. A scene's layout can change any round with its own \"rounds\". See docs/pumpkin-smash.md.",
+  "version": 2,
+  "note": "Pumpkin smash's levels, for every scene: level 1 is the chase, level 2 adds hoppers, level 3 adds lanterns that take two hits and a golden pumpkin. A smashed or caught pumpkin comes back after respawn_seconds. A scene's layout can change any level with its own \"rounds\". See docs/pumpkin-smash.md.",
   "countdown_seconds": 3,
   "between_seconds": 3.5,
   "combo_window": 1.5,
   "combo_max": 5,
   "golden_bonus_seconds": 5,
   "golden_multiplier": 2,
-  "golden_seconds": 5,
+  "golden_seconds": 6,
   "lantern_hits": 2,
   "bowl_cooldown": 6,
-  "two_stars_share": 0.6,
-  "points": { "pumpkin": 1, "lantern": 3 },
+  "two_stars_score": 25,
+  "three_stars_score": 50,
+  "points": { "pumpkin": 1, "lantern": 3, "caught": 1 },
   "rounds": [
-    { "name": "Still pumpkins", "seconds": 30, "pumpkins": 6, "lanterns": 0, "golden": 0, "candy": 14, "bowl_refill": 6, "hop_seconds": 0 },
-    { "name": "Hopping pumpkins", "seconds": 30, "pumpkins": 6, "lanterns": 0, "golden": 0, "candy": 14, "bowl_refill": 6, "hop_seconds": 2.4 },
-    { "name": "Lanterns and gold", "seconds": 35, "pumpkins": 5, "lanterns": 2, "golden": 1, "candy": 16, "bowl_refill": 6, "hop_seconds": 3 }
+    { "name": "The chase", "seconds": 45, "pumpkins": 5, "lanterns": 0, "golden": 0, "candy": 40, "bowl_refill": 12, "hop_seconds": 0, "respawn_seconds": 1.2, "chase": true },
+    { "name": "Hoppers", "seconds": 45, "pumpkins": 6, "lanterns": 0, "golden": 0, "candy": 24, "bowl_refill": 8, "hop_seconds": 2.6, "respawn_seconds": 1.2, "chase": true },
+    { "name": "Lanterns and gold", "seconds": 50, "pumpkins": 5, "lanterns": 2, "golden": 1, "candy": 24, "bowl_refill": 8, "hop_seconds": 3, "respawn_seconds": 1.5, "chase": true }
   ]
 }

@@ -31,7 +31,7 @@ The entry item `showcase` / `job#<id>` keeps `title`, `licence`, `credit`, `adde
 
 ## Game (app/viewer/smash-*.js)
 
-- `smash-rules.js` (pure): the 3 rounds, clock, score, combo, candy, bowls, golden bonus, lantern hits, stars and the local best.
+- `smash-rules.js` (pure): the 3 levels (the chase first, then hoppers, then lanterns and gold), clock, respawns, catches, score, combo, candy, bowls, golden bonus, lantern hits, stars and the local best.
 - `smash-layout.js` (pure): checks a Layout and turns it into spots; with none, it asks `smash-place.js` for spots near the camera path.
 - `smash-story.js` (DOM): Wisp, the haunted paper, the voice lines with subtitles, countdown, Wisp between rounds, and the score sheet.
 - `smash.js` keeps the engine parts (meshes, light, throws, bursts, walking) and runs the rules.

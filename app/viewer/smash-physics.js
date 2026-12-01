@@ -8,6 +8,7 @@
 // and opens everything the phone moved through. Without a grid there are no walls and no floor,
 // so the player flies freely.
 
+import { forwardOf } from './cameras.js';
 import { isOpen, openDepth } from './smash-place.js';
 
 // The body, as shares of the player's height: the phone was held at EYE_SHARE of it, the body is
@@ -23,10 +24,15 @@ export const HEAD_RADIUS = 1.8;
 // The eye height is looked for between these shares of the scene length.
 export const MIN_EYE = 0.12;
 export const MAX_EYE = 0.6;
-// Gravity pulls at GRAVITY_SHARE player heights a second squared (about 9.8 m/s² for 1.7 m), and
+// Gravity pulls at GRAVITY_SHARE player heights a second squared (about 9.8 m/sÂ² for 1.7 m), and
 // a jump rises JUMP_SHARE of the height.
 export const GRAVITY_SHARE = 5.8;
 export const JUMP_SHARE = 0.25;
+// A jump still works this long after the feet left the floor, in seconds, so walking off a small
+// bump doesn't swallow the key ("coyote time"). Feet within GROUND_SNAP player heights above the
+// floor stand on it, so an uneven floor doesn't count as falling.
+export const COYOTE_SECONDS = 0.15;
+export const GROUND_SNAP = 0.04;
 // A floor is looked for this many player heights below the feet, and at least this share of the
 // path's samples must find one for gravity to be trusted.
 const FLOOR_SEARCH = 2;
@@ -128,6 +134,7 @@ export function createBody(shape, eye) {
         feet: [eye[0], eye[1] - shape.eye, eye[2]],
         vy: 0,
         onGround: false,
+        airTime: Infinity,
         flying: shape.gravity === null,
     };
 }
@@ -140,21 +147,24 @@ export function eyeOf(shape, body, out = [0, 0, 0]) {
 }
 
 // Whether the body fits with its feet at feet: walking, a waist and a head sphere; flying, the head
-// sphere alone.
-export function bodyFits(grid, shape, feet, flying) {
+// sphere alone. head is the head sphere's radius in body radii: HEAD_RADIUS keeps the eye off the
+// walls going sideways, and a jump checks with 1, so a wisp of fog overhead doesn't stop it.
+export function bodyFits(grid, shape, feet, flying, head = HEAD_RADIUS) {
     if (grid === null) {
         return true;
     }
-    const head = [feet[0], feet[1] + shape.eye, feet[2]];
+    const top = [feet[0], feet[1] + shape.eye, feet[2]];
     if (flying) {
-        return isOpen(grid, head, shape.radius * HEAD_RADIUS);
+        return isOpen(grid, top, shape.radius * head);
     }
     const waist = [feet[0], feet[1] + shape.height * WAIST_SHARE, feet[2]];
-    return isOpen(grid, waist, shape.radius) && isOpen(grid, head, shape.radius * HEAD_RADIUS);
+    return isOpen(grid, waist, shape.radius) && isOpen(grid, top, shape.radius * head);
 }
 
 // Moves feet by (dx, dy, dz) in small steps, sliding along whatever is in the way: when a step
-// doesn't fit, it tries each axis on its own. Returns how far it got, as [dx, dy, dz].
+// doesn't fit, it tries each axis on its own. A body that's already somewhere it doesn't fit, like
+// inside a clump of splats it was pushed into, moves freely until it fits again, so it can never
+// be stuck there. Returns how far it got, as [dx, dy, dz].
 function slide(grid, shape, feet, move, flying) {
     const length = Math.hypot(move[0], move[1], move[2]);
     if (length === 0) {
@@ -166,6 +176,12 @@ function slide(grid, shape, feet, move, flying) {
     const start = [...feet];
     const tryAt = [0, 0, 0];
     for (let n = 0; n < steps; n++) {
+        if (!bodyFits(grid, shape, feet, flying)) {
+            for (let c = 0; c < 3; c++) {
+                feet[c] += step[c];
+            }
+            continue;
+        }
         const options = [step, [step[0], 0, 0], [0, 0, step[2]], [0, step[1], 0]];
         let moved = false;
         for (const option of options) {
@@ -202,8 +218,11 @@ export function stepBody(grid, shape, body, move, dt, jump = false) {
         return body;
     }
     slide(grid, shape, body.feet, [move[0], 0, move[2]], false);
-    if (jump && body.onGround) {
+    // A jump works from the floor, or just after leaving it, and only once.
+    if (jump && body.vy <= 0 && (body.onGround || body.airTime <= COYOTE_SECONDS)) {
         body.vy = shape.jump;
+        body.onGround = false;
+        body.airTime = Infinity;
     }
     body.vy -= shape.gravity * dt;
     const fall = body.vy * dt;
@@ -214,17 +233,21 @@ export function stepBody(grid, shape, body, move, dt, jump = false) {
     }
     if (fall <= 0) {
         const next = body.feet[1] + fall;
-        if (floor !== null && next <= floor) {
+        if (floor !== null && next <= floor + GROUND_SNAP * shape.height) {
             body.feet[1] = floor;
             body.vy = 0;
             body.onGround = true;
+            body.airTime = 0;
         } else {
             body.feet[1] = next;
             body.onGround = false;
+            body.airTime = (Number.isFinite(body.airTime) ? body.airTime : COYOTE_SECONDS + 1) + dt;
         }
     } else {
+        // Going up, the head checks a tighter sphere, so fog or a floater overhead doesn't stop
+        // the jump; a real ceiling still does.
         const tryAt = [body.feet[0], body.feet[1] + fall, body.feet[2]];
-        if (bodyFits(grid, shape, tryAt, false)) {
+        if (bodyFits(grid, shape, tryAt, false, 1)) {
             body.feet[1] = tryAt[1];
         } else {
             body.vy = 0;
@@ -362,6 +385,23 @@ export function cameraDepth(grid, origin, direction, maxDistance, skip = 0) {
         }
     }
     return maxDistance;
+}
+
+// The level look around a heading that viewDepth averages over: straight ahead, VIEW_SPREAD_YAW
+// degrees either side and VIEW_SPREAD_PITCH degrees up and down.
+export const VIEW_SPREAD_YAW = 15;
+export const VIEW_SPREAD_PITCH = 8;
+
+// How far the eye sees from eye looking level along yaw (degrees), up to reach: cameraDepth's
+// distance to the first cube with any splats, averaged over a small cone. It counts thin walls and
+// doors that aren't solid, so a start picked by it never faces one at point-blank range.
+export function viewDepth(grid, eye, yaw, reach) {
+    const looks = [[0, 0], [-VIEW_SPREAD_YAW, 0], [VIEW_SPREAD_YAW, 0], [0, -VIEW_SPREAD_PITCH], [0, VIEW_SPREAD_PITCH]];
+    let sum = 0;
+    for (const [dy, dp] of looks) {
+        sum += cameraDepth(grid, eye, forwardOf(yaw + dy, dp), reach, 0);
+    }
+    return sum / looks.length;
 }
 
 // The camera behind and a little to the right of the player's head, level with it whatever the

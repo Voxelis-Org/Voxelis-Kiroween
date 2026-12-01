@@ -13,14 +13,14 @@ import { readBest, saveBest } from './smash-rules.js';
 // Wisp's lines, the same as audio/lines.json, for when that file can't load.
 export const DEFAULT_LINES = Object.freeze({
     intro_1: "Boo! Welcome to my haunted room. I'm Wisp.",
-    intro_2: 'These pumpkins have been sneaking around all night.',
+    intro_2: "These pumpkins sneak around all night, and they'll come after you.",
     intro_3: 'Throw candy corn to smash them before the clock runs out.',
     intro_4: 'Gold pumpkins give you bonus time, and glowing lanterns need two hits.',
     intro_5: 'Smash them quickly to build a combo, and grab a candy bowl when you run low.',
     intro_6: "Press Start when you're ready.",
     countdown: 'Three, two, one, go!',
-    round_2: "Round two! Now they're hopping.",
-    round_3: 'Final round! Keep an eye out for gold.',
+    round_2: "Level two! Now they're hopping.",
+    round_3: 'Final level! Watch out for lanterns, and look for gold.',
     end_great: 'A perfect haunt! You smashed every pumpkin in the room.',
     end_good: 'Nice throwing! Those pumpkins will think twice before coming back.',
     end_try: 'The pumpkins won this round. Want another go?',
@@ -326,8 +326,8 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
             const table = element('ol', 'smash-rounds');
             results.forEach((round, i) => {
                 const row = element('li', 'smash-round');
-                row.append(element('span', 'smash-round-name', `Round ${i + 1}: ${round.name}`),
-                    element('span', 'smash-round-score', `${round.smashed} of ${round.total} smashed · ${round.points} pts${round.golden ? ' · gold!' : ''}`));
+                row.append(element('span', 'smash-round-name', `Level ${i + 1}: ${round.name}`),
+                    element('span', 'smash-round-score', `${round.smashed} smashed${round.caught ? ` · caught ${round.caught}` : ''} · ${round.points} pts${round.golden ? ' · gold!' : ''}`));
                 table.append(row);
             });
             const bestLine = element('p', 'smash-best', isNew ? `New best here: ${best}!` : `Best here: ${best}`);

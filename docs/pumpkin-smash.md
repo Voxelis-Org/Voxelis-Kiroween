@@ -34,10 +34,10 @@ Everything is in the viewer's frame: +y up, in the scene's own units (COLMAP's, 
 - `pumpkins`: up to 64 spots, each with the surface's outward `normal`. A pumpkin's centre sits one `radius` out along it, so a floor spot has `[0, 1, 0]`, a shelf too, and a wall spot points out of the wall. Give at least 4 more spots than the busiest round has targets (today 7), so hoppers have somewhere to go. Keep spots more than 2 radii apart.
 - `bowls`: candy bowl spots, on a floor or a table, where a player can reach or click them. Two is right for a room.
 - `radius`: the pumpkins' radius. Without it, 0.035 of the scene length. A lantern is 2.4 radii tall and a bowl 1.5 radii across.
-- `start`: where a game starts, so the pumpkins are in view and in reach. Optional; the camera stays where it is without it.
+- `start`: where a game starts, so the pumpkins are in view and in reach. Optional. Without it, the game starts at the point of the filmed path whose eye, looking level, sees furthest before any splats (averaged over a small cone, so a thin door that isn't solid still counts), facing the way the phone did.
 - `wisp`: where Wisp floats in from on screen. Optional; from the right without it.
 - `bounds`: the box the player may walk and fly in. Optional.
-- `rounds`: up to three objects, each changing that round's settings in `rounds.json` for this scene only. Optional.
+- `rounds`: up to three objects, one per level, each changing that level's settings in `rounds.json` for this scene only, like `pumpkins`, `seconds`, `candy`, `hop_seconds`, `respawn_seconds` (how soon a smashed or caught pumpkin comes back; 0 for never) or `chase` (whether pumpkins come after the player). Optional. Keep level 1 simple: the chase alone.
 - `scene` names the scene for the local best score. `note` is free text.
 
 The website checks a showcase entry's layout when its owner saves it (size, spot counts, numbers, field names), and the viewer checks it again and leaves out anything it can't use.

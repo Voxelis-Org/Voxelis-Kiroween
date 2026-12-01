@@ -12,7 +12,7 @@ import {
     DEFAULT_RULES, MAX_TARGETS, createGame, endLine, readBest, readRules, roundLine, roundTargets, saveBest, starsFor,
 } from '../../app/viewer/smash-rules.js';
 import {
-    HOP_HEIGHT, HOP_SECONDS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, readLayout, seat,
+    HOP_HEIGHT, HOP_SECONDS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, openestStart, readLayout, seat,
 } from '../../app/viewer/smash-layout.js';
 import {
     CAPTION_LINGER_MS, CAPTION_SPEAKER, DEFAULT_LINES, INTRO, lineSeconds, readLines, starText,
@@ -49,78 +49,126 @@ const smashAll = (game) => {
     }
 };
 
-// ---- the rounds ----
+// ---- the levels ----
 
-test('the file and the defaults agree, and a game is three rounds', () => {
+// No respawns, so a level can be cleared, for the tests that walk through a whole game.
+const CLEARABLE = readRules({ ...DEFAULT_RULES, rounds: DEFAULT_RULES.rounds.map((r) => ({ ...r, respawn_seconds: 0 })) });
+
+test('the file and the defaults agree, and a game is three levels', () => {
     assert.deepEqual(RULES, readRules(DEFAULT_RULES));
     assert.equal(RULES.rounds.length, 3);
     assert.equal(RULES.combo_window, 1.5);
     assert.equal(RULES.golden_bonus_seconds, 5);
     assert.equal(RULES.golden_multiplier, 2);
     assert.equal(RULES.lantern_hits, 2);
+    assert.deepEqual(RULES.points, { pumpkin: 1, lantern: 3, caught: 1 });
 });
 
-test('round 1 is still pumpkins, round 2 hops, round 3 adds lanterns and a golden one', () => {
+test('level 1 is the chase the first game had, and each level adds to it', () => {
     const [one, two, three] = RULES.rounds;
+    // Level 1: pumpkins that come after you and come back once smashed, no hops, plenty of candy.
+    assert.equal(one.chase, true);
+    assert.ok(one.respawn_seconds > 0);
     assert.equal(one.hop_seconds, 0);
     assert.equal(one.lanterns + one.golden, 0);
-    assert.ok(two.hop_seconds > 0 && two.lanterns === 0 && two.golden === 0);
-    assert.ok(three.lanterns > 0 && three.golden === 1 && three.hop_seconds > 0);
-    const targets = roundTargets(RULES, 2);
-    assert.equal(targets.filter((t) => t.kind === 'lantern').length, three.lanterns);
-    assert.ok(targets.filter((t) => t.kind === 'lantern').every((t) => t.hitsLeft === 2));
-    assert.ok(targets.every((t) => t.kind !== 'golden'));            // gold comes later
+    // Level 2 adds hoppers and less candy.
+    assert.ok(two.chase && two.hop_seconds > 0 && two.lanterns === 0 && two.golden === 0);
+    assert.ok(two.candy < one.candy);
+    // Level 3 adds lanterns that take two hits and a golden pumpkin.
+    assert.ok(three.chase && three.hop_seconds > 0 && three.lanterns > 0 && three.golden === 1);
+    const lanterns = roundTargets(RULES, 2).filter((t) => t.kind === 'lantern');
+    assert.equal(lanterns.length, three.lanterns);
+    assert.ok(lanterns.every((t) => t.hitsLeft === 2));
     for (const round of RULES.rounds) {
         assert.ok(round.pumpkins + round.lanterns + round.golden <= MAX_TARGETS);
     }
 });
 
-test('a game counts down 3, 2, 1, plays three rounds with Wisp between, then ends', () => {
-    const game = createGame(RULES, seeded(1));
+test('a game counts down 3, 2, 1, plays three levels with Wisp between, then ends', () => {
+    const game = createGame(CLEARABLE, seeded(1));
     assert.equal(game.state, 'ready');
     game.start();
     const events = runUntil(game, 'playing');
     assert.deepEqual(events.filter((e) => e.type === 'count').map((e) => e.n), [3, 2, 1]);
     assert.deepEqual(events.at(-1), { type: 'go', round: 0 });
+    assert.equal(game.chasing, true);
     const lines = [];
     for (let round = 0; round < 3; round++) {
         assert.equal(game.round, round);
-        assert.equal(game.timeLeft, RULES.rounds[round].seconds);
+        assert.equal(game.timeLeft, CLEARABLE.rounds[round].seconds);
         smashAll(game);
         const after = round < 2 ? runUntil(game, 'playing') : runUntil(game, 'over');
         assert.deepEqual(after[0], { type: 'round-end', round, cleared: true });
         lines.push(...after.filter((e) => e.type === 'between').map((e) => e.line));
-        if (round === 2) {
-            assert.deepEqual(after.at(-1), { type: 'over', stars: 3, line: 'end_great' });
-        }
     }
     assert.deepEqual(lines, ['round_2', 'round_3']);
+    assert.equal(game.chasing, false);
     assert.deepEqual(game.step(1), []);
 });
 
-test('a round ends when its time runs out, with what was left unsmashed', () => {
+test('a smashed pumpkin comes back somewhere else after respawn_seconds, all level long', () => {
     const game = createGame(RULES, seeded(2));
     game.start();
     runUntil(game, 'playing');
-    game.hit(game.targets[0].id);
-    const events = runUntil(game, 'between');
-    assert.deepEqual(events.find((e) => e.type === 'round-end'), { type: 'round-end', round: 0, cleared: false });
-    assert.equal(game.results[0].smashed, 1);
-    assert.equal(game.results[0].total, RULES.rounds[0].pumpkins);
-    assert.equal(game.targets.length, 0);
+    const first = game.targets[0];
+    game.hit(first.id);
+    assert.equal(game.targets.filter((t) => t.alive).length, RULES.rounds[0].pumpkins - 1);
+    const spawned = [];
+    for (let i = 0; i < 10 && spawned.length === 0; i++) {
+        spawned.push(...game.step(0.2).filter((e) => e.type === 'spawn'));
+    }
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].target.kind, 'pumpkin');
+    assert.notEqual(spawned[0].target.id, first.id);
+    assert.equal(game.targets.filter((t) => t.alive).length, RULES.rounds[0].pumpkins);
+    // So the level runs its whole clock, however fast you are.
+    for (let k = 0; k < 20; k++) {
+        smashAll(game);
+        game.step(RULES.rounds[0].respawn_seconds + 0.01);
+        assert.equal(game.state, 'playing');
+    }
+    const end = runUntil(game, 'between');
+    assert.equal(end.find((e) => e.type === 'round-end').round, 0);
+    assert.ok(game.results[0].smashed >= 20);
 });
 
-test('round 2 pumpkins hop, and round 1 pumpkins never do', () => {
+test('a pumpkin that catches you costs a point and comes back, and the score never goes below 0', () => {
     const game = createGame(RULES, seeded(3));
     game.start();
-    const first = runUntil(game, 'playing');
+    runUntil(game, 'playing');
+    const [a, b, c] = game.targets;
+    assert.equal(game.caught(a.id), 0);                 // nothing to lose yet
+    assert.equal(game.score, 0);
+    game.hit(b.id);
+    game.step(0.1);
+    game.hit(c.id);
+    assert.equal(game.score, 3);                        // 1, then 2 with the combo
+    const d = game.targets.find((t) => t.alive);
+    assert.equal(game.caught(d.id), 1);
+    assert.equal(game.score, 2);
+    assert.equal(game.combo, 0);                        // a catch ends the combo
+    assert.equal(game.multiplierAt(), 1);
+    assert.equal(game.caught(d.id), null);              // already gone
+    assert.equal(game.results[0].caught, 2);
+    assert.equal(game.results[0].points, 2);
+    const back = [];
+    for (let i = 0; i < 10; i++) {
+        back.push(...game.step(0.2).filter((e) => e.type === 'spawn'));
+    }
+    assert.equal(back.length, 4);                       // a, b, c and d all came back
+});
+
+test('level 2 pumpkins hop, and level 1 pumpkins never do', () => {
+    const game = createGame(CLEARABLE, seeded(4));
+    game.start();
+    runUntil(game, 'playing');
     const roundOne = [];
     for (let i = 0; i < 40; i++) {
         roundOne.push(...game.step(0.25));
     }
     assert.ok(!roundOne.some((e) => e.type === 'hop'));
     smashAll(game);
-    runUntil(game, 'playing', first);
+    runUntil(game, 'playing');
     const roundTwo = [];
     for (let i = 0; i < 40; i++) {
         roundTwo.push(...game.step(0.25));
@@ -134,7 +182,7 @@ test('round 2 pumpkins hop, and round 1 pumpkins never do', () => {
 // ---- scoring and the combo ----
 
 test('smashes within 1.5 s build a combo that multiplies the points, up to its cap', () => {
-    const game = createGame(RULES, seeded(4));
+    const game = createGame(RULES, seeded(5));
     game.start();
     runUntil(game, 'playing');
     const [a, b, c, d] = game.targets;
@@ -148,7 +196,7 @@ test('smashes within 1.5 s build a combo that multiplies the points, up to its c
     assert.equal(game.hit(d.id).multiplier, 1);
     assert.equal(game.hit(d.id), null);                 // already smashed
     assert.equal(game.score, 7);
-    const capped = createGame({ ...RULES, combo_max: 2 }, seeded(4));
+    const capped = createGame({ ...RULES, combo_max: 2 }, seeded(5));
     capped.start();
     runUntil(capped, 'playing');
     const m = capped.targets.map((t) => capped.hit(t.id).multiplier);
@@ -156,7 +204,7 @@ test('smashes within 1.5 s build a combo that multiplies the points, up to its c
 });
 
 test('a lantern pumpkin cracks on the first hit and smashes on the second for its points', () => {
-    const game = createGame(RULES, seeded(5));
+    const game = createGame(CLEARABLE, seeded(6));
     game.start();
     runUntil(game, 'playing');
     smashAll(game);
@@ -173,20 +221,23 @@ test('a lantern pumpkin cracks on the first hit and smashes on the second for it
     assert.equal(smash.points, RULES.points.lantern * smash.multiplier);
 });
 
-test('the golden pumpkin comes once in round 3, gives 5 s and double points, and leaves if missed', () => {
-    const game = createGame(RULES, seeded(6));
-    game.start();
-    runUntil(game, 'playing');
-    smashAll(game);
-    runUntil(game, 'playing');
-    smashAll(game);
-    const before = runUntil(game, 'playing');
-    assert.ok(!before.some((e) => e.type === 'golden'));
+test('the golden pumpkin comes once in level 3, gives 5 s and double points, and leaves if missed', () => {
+    const toLevel3 = (game) => {
+        game.start();
+        runUntil(game, 'playing');
+        smashAll(game);
+        runUntil(game, 'playing');
+        smashAll(game);
+        return runUntil(game, 'playing');
+    };
+    const game = createGame(CLEARABLE, seeded(7));
+    assert.ok(!toLevel3(game).some((e) => e.type === 'golden'));
     let golden = null;
     for (let i = 0; i < 400 && golden === null; i++) {
         golden = game.step(0.1).find((e) => e.type === 'golden')?.target ?? null;
     }
     assert.ok(golden !== null && golden.kind === 'golden');
+    assert.equal(game.caught(golden.id), null);        // gold never catches you
     const time = game.timeLeft;
     const hit = game.hit(golden.id);
     assert.equal(hit.bonusSeconds, 5);
@@ -194,16 +245,10 @@ test('the golden pumpkin comes once in round 3, gives 5 s and double points, and
     assert.equal(game.timeLeft, time + 5);
     assert.equal(game.results[2].golden, true);
     assert.equal(game.results[2].smashed, 0);           // gold is a bonus, not one of the room's
-    // Missed, it goes after golden_seconds.
-    const other = createGame(RULES, seeded(6));
-    other.start();
-    runUntil(other, 'playing');
-    smashAll(other);
-    runUntil(other, 'playing');
-    smashAll(other);
-    runUntil(other, 'playing');
+    const other = createGame(CLEARABLE, seeded(7));
+    toLevel3(other);
     const seen = [];
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 600; i++) {
         seen.push(...other.step(0.1));
     }
     assert.equal(seen.filter((e) => e.type === 'golden').length, 1);
@@ -213,8 +258,8 @@ test('the golden pumpkin comes once in round 3, gives 5 s and double points, and
 // ---- candy and bowls ----
 
 test('candy corn runs out, and a bowl refills it once until it fills again', () => {
-    const game = createGame(RULES, seeded(7));
-    assert.equal(game.throwCandy(), false);               // not before a round
+    const game = createGame(RULES, seeded(8));
+    assert.equal(game.throwCandy(), false);             // not before a level
     game.start();
     runUntil(game, 'playing');
     const candy = RULES.rounds[0].candy;
@@ -225,31 +270,34 @@ test('candy corn runs out, and a bowl refills it once until it fills again', () 
     assert.equal(game.throwCandy(), false);
     assert.equal(game.grabBowl(0), RULES.rounds[0].bowl_refill);
     assert.equal(game.bowlFull(0), false);
-    assert.equal(game.grabBowl(0), 0);                    // empty for a while
+    assert.equal(game.grabBowl(0), 0);                  // empty for a while
     assert.equal(game.grabBowl(1), RULES.rounds[0].bowl_refill);
     game.step(RULES.bowl_cooldown + 0.1);
     assert.equal(game.bowlFull(0), true);
     assert.equal(game.candy, 2 * RULES.rounds[0].bowl_refill);
 });
 
-test('property: the score is the sum of the points the hits gave, and candy never goes below 0', () => {
+test('property: the score is what the hits gave less the catches, never below 0, and candy never below 0', () => {
     for (let run = 0; run < 25; run++) {
         const random = seeded(100 + run);
         const game = createGame(RULES, random);
         game.start();
         let total = 0;
-        for (let i = 0; i < 2000 && game.state !== 'over'; i++) {
+        for (let i = 0; i < 3000 && game.state !== 'over'; i++) {
             const roll = random();
+            const alive = game.targets.filter((t) => t.alive);
             if (roll < 0.3) {
                 game.throwCandy();
             } else if (roll < 0.35) {
                 game.grabBowl(Math.floor(random() * 3));
-            } else if (roll < 0.6 && game.targets.length > 0) {
-                const target = game.targets[Math.floor(random() * game.targets.length)];
-                total += game.hit(target.id)?.points ?? 0;
+            } else if (roll < 0.55 && alive.length > 0) {
+                total += game.hit(alive[Math.floor(random() * alive.length)].id)?.points ?? 0;
+            } else if (roll < 0.62 && alive.length > 0) {
+                const lost = game.caught(alive[Math.floor(random() * alive.length)].id);
+                total -= lost ?? 0;
             }
             game.step(random() * 0.3);
-            assert.ok(game.candy >= 0);
+            assert.ok(game.candy >= 0 && game.score >= 0);
             assert.equal(game.score, total);
         }
         assert.equal(game.results.reduce((sum, r) => sum + r.points, 0), game.score);
@@ -258,11 +306,13 @@ test('property: the score is the sum of the points the hits gave, and candy neve
 
 // ---- stars, lines and the best ----
 
-test('3 stars for every pumpkin, 2 for most, 1 otherwise, each with its end line', () => {
-    assert.equal(starsFor(17, 17, RULES), 3);
-    assert.equal(starsFor(11, 17, RULES), 2);
-    assert.equal(starsFor(10, 17, RULES), 1);
-    assert.equal(starsFor(0, 0, RULES), 1);
+test('stars come from the whole game score, each with its end line', () => {
+    assert.equal(starsFor(RULES.three_stars_score, RULES), 3);
+    assert.equal(starsFor(RULES.three_stars_score - 1, RULES), 2);
+    assert.equal(starsFor(RULES.two_stars_score, RULES), 2);
+    assert.equal(starsFor(RULES.two_stars_score - 1, RULES), 1);
+    assert.equal(starsFor(0, RULES), 1);
+    assert.ok(RULES.three_stars_score > RULES.two_stars_score);
     assert.deepEqual([3, 2, 1].map(endLine), ['end_great', 'end_good', 'end_try']);
     assert.deepEqual([0, 1, 2].map(roundLine), [null, 'round_2', 'round_3']);
     assert.equal(starText(2), '★★☆');
@@ -281,16 +331,19 @@ test('the local best is kept per scene and survives a storage that throws', () =
     assert.equal(readBest(undefined, 'x'), 0);
 });
 
-test('bad round settings fall back to the defaults, and a layout can change a round', () => {
-    const rules = readRules({ combo_window: 'soon', rounds: [{ seconds: -5, pumpkins: 99 }, {}, {}] });
+test('bad level settings fall back to the defaults, and a layout can change a level', () => {
+    const rules = readRules({ combo_window: 'soon', rounds: [{ seconds: -5, pumpkins: 99, chase: 'yes' }, {}, {}] });
     assert.equal(rules.combo_window, DEFAULT_RULES.combo_window);
     assert.equal(rules.rounds[0].seconds, 5);
     assert.ok(rules.rounds[0].pumpkins <= MAX_TARGETS);
+    assert.equal(rules.rounds[0].chase, true);
     assert.deepEqual(readRules(null), RULES);
-    const own = readRules(DEFAULT_RULES, [{ pumpkins: 3 }, null, { lanterns: 1 }]);
+    const own = readRules(DEFAULT_RULES, [{ pumpkins: 3, chase: false }, null, { lanterns: 1 }]);
     assert.equal(own.rounds[0].pumpkins, 3);
+    assert.equal(own.rounds[0].chase, false);
     assert.equal(own.rounds[1].pumpkins, RULES.rounds[1].pumpkins);
     assert.equal(own.rounds[2].lanterns, 1);
+    assert.ok(readRules({ two_stars_score: 40, three_stars_score: 10 }).three_stars_score > 40);
 });
 
 // ---- where things go ----
@@ -317,9 +370,9 @@ test("the Lantern Room's layout reads whole: pumpkin spots on surfaces, bowls, W
     }
 });
 
-test("the walls' grid still covers where the player stands in a scene filmed from outside", () => {
-    // A slab of splats, and a player well away from it: shrunk to the splats, the grid would leave
-    // the player outside it, where everything counts as solid and every throw stops at once.
+test("a player outside the walls' grid is never stuck, and a throw still meets the walls", () => {
+    // A slab of splats, and a player well away from it. Shrunk to the splats, the grid leaves the
+    // player outside it, which counts as open, so nothing there can hold the player in place.
     const centres = [];
     for (let x = 0; x <= 1; x += 0.05) {
         for (let z = 0; z <= 1; z += 0.05) {
@@ -330,7 +383,8 @@ test("the walls' grid still covers where the player stands in a scene filmed fro
     const box = { lo: [-5, -5, -5], hi: [5, 5, 5] };
     const player = [0.5, 1.5, 4];
     const shrunk = buildOpenGrid(new Float32Array(centres), identity, box, { minClump: 1 });
-    assert.equal(isOpen(shrunk, player, 0.1), false);
+    assert.equal(isOpen(shrunk, player, 0.1), true);
+    assert.ok(openDepth(shrunk, player, [0, -0.6, -0.8], 10) > 2);
     const grid = buildOpenGrid(new Float32Array(centres), identity, box, { minClump: 1, include: [player, [1.5, 2.5, 5]] });
     assert.equal(isOpen(grid, player, 0.1), true);
     const down = openDepth(grid, player, [0, -0.6, -0.8], 10);
@@ -367,6 +421,17 @@ test('every target gets its own spot, and a hop never lands on a taken one', () 
     }
     assert.deepEqual(dealSpots(3, 2, random).filter((i) => i < 0).length, 1);
     assert.equal(freeSpot(2, new Set([0, 1]), random), -1);
+});
+
+test('with no layout, a game starts at the filmed spot that sees the most open room', () => {
+    const path = { positions: Array.from({ length: 40 }, (_, i) => [i, 0, 0]), forwards: Array.from({ length: 40 }, () => [0, 0, -1]) };
+    // Facing a door everywhere but sample 30, which looks down a corridor.
+    const ahead = (p) => (p[0] === 30 ? 5 : 0.2);
+    assert.equal(openestStart(path, ahead), 30);
+    // Every 7th sample is tried, 30 isn't one of them, and with ties the first wins.
+    assert.equal(openestStart(path, ahead, 7), 0);
+    assert.equal(openestStart(path, (p) => (p[0] === 28 ? 5 : 0.2), 7), 28);
+    assert.equal(openestStart(null, ahead), 0);
 });
 
 test('a hop arcs up and lands where it was going', () => {

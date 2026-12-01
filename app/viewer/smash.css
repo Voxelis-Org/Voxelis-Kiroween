@@ -69,6 +69,15 @@
   color: #ffd27a;
 }
 
+/* A soft orange glow at the edges when a pumpkin catches you, fading over half a second. */
+.splat-viewer-smash-caught {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 120, 30, 0) 55%, rgba(255, 100, 20, 0.6) 100%);
+  pointer-events: none;
+}
+
 /* The aim dot in the middle while the mouse is locked. */
 .splat-viewer-smash-aim {
   position: absolute;

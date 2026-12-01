@@ -43,7 +43,12 @@ def world(tmp_path: Path):
     folder = tmp_path / "audio"
     folder.mkdir()
     lines = folder / "lines.json"
-    shutil.copy(REPO_ROOT / "app" / "viewer" / "audio" / "lines.json", lines)
+    # The repo's lines with no voice picked yet, so the tests don't depend on the one we chose.
+    data = json.loads((REPO_ROOT / "app" / "viewer" / "audio" / "lines.json").read_text(encoding="utf-8"))
+    data["speaker"] = ""
+    for key in ("pitch", "pace", "effect"):
+        data.pop(key, None)
+    lines.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return {"lines": lines, "folder": folder, "voice": tmp_path / ".voice",
             "env_file": tmp_path / ".env"}
 

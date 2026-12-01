@@ -30,15 +30,18 @@ import { projectPoint } from './haunt.js';
 import { GRID_MARGIN, PATH_OPEN, boxAround, buildOpenGrid, openDepth, screenFit } from './smash-place.js';
 import { WEDGES, pumpkinParts, shapes } from './smash-meshes.js';
 import { HUMAN_PARTS, humanPose, humanShapes, rightHand } from './smash-human.js';
-import { bodyFor, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody } from './smash-physics.js';
 import {
-    CANDY_SIZE, FURY_SMASH, FURY_THROW, LANTERN_HIT, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
-    blankBit, blankPose, bitAt, clockText, createPool, createThrow, flashOf, flicker, furyAfter, furyKick,
+    bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody, viewDepth,
+} from './smash-physics.js';
+import {
+    CANDY_SIZE, FURY_CAUGHT, FURY_SMASH, FURY_THROW, LANTERN_HIT, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
+    blankBit, blankPose, bitAt, chaseSpeed, clockText, createPool, createThrow, furyAfter, furyKick,
     launchParts, launchShards, launchSweets, lightingFor, partPose, pointAlong, quatAxis, screenRay, smoothstep,
     throwAt, throwHit, throwStart,
 } from './smash-play.js';
 import { DEFAULT_RULES, MAX_TARGETS, createGame, readRules } from './smash-rules.js';
-import { AUTO_BOWLS, HOP_SECONDS, SPARE_SPOTS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, readLayout, seat } from './smash-layout.js';
+import { AUTO_BOWLS, SPARE_SPOTS, autoSpots, freeSpot, hopAt, inBounds, openestStart, readLayout, seat } from './smash-layout.js';
+import { yawPitchOf } from './cameras.js';
 import { createStory } from './smash-story.js';
 import { createSounds } from './smash-sound.js';
 
@@ -84,6 +87,26 @@ const PIECES = 8 * (WEDGES + 1);
 const THROWS = 8;
 const STYLE_ID = 'splat-viewer-smash-style';
 const SWEETS_PER_BOWL = 5;
+// The chase, as the first game had it: a pumpkin notices you once it's on screen with nothing in
+// the way, looked at every SEE_EVERY seconds, or once you're within HEAR scene lengths. It waits
+// NOTICE seconds, then comes after you around the walls. A new one appears at least KEEP_AWAY
+// scene lengths from you, so it doesn't catch you at once.
+const SEE_EVERY = 0.2;
+const HEAR = 0.25;
+const NOTICE = 0.8;
+const KEEP_AWAY = 0.35;
+// The light: steady, with no flicker. A pumpkin's light fades in as it pops up and out over
+// LIGHT_FADE seconds once it's smashed, and how fired up you are moves the room's light only
+// slowly, over about FURY_SMOOTH seconds, so nothing blinks.
+const LIGHT_FADE = 0.5;
+const FURY_SMOOTH = 1.2;
+// A jump pressed up to JUMP_BUFFER seconds before landing still happens. With a move key held but
+// the body going nowhere for UNSTICK seconds, the body slips through whatever holds it, so it can
+// never be stuck.
+const JUMP_BUFFER = 0.15;
+const UNSTICK = 0.5;
+// The soft orange glow at the edges when a pumpkin catches you, in seconds.
+const CAUGHT_GLOW = 0.5;
 
 const LIGHTS = Array.from({ length: MAX_TARGETS }, (_, i) => `uSmashLight${i}`);
 const sum = (names, reach) => names.map((name) => `smashLight(${name}, center, ${reach})`).join('\n        + ');
@@ -155,6 +178,7 @@ void main(void) {
 const FLOATS = 12;
 const WHITE = [1, 1, 1];
 const DIM = [0.45, 0.4, 0.5];
+const ANGRY_FACE = [1, 0.72, 0.5];
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -309,7 +333,9 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         element('p', 'splat-viewer-smash-note', 'Click to carry on. Esc or End smash ends the game.'),
     );
     container.insertBefore(button, before ?? null);
-    container.append(aim, hud, pop, keys, paused);
+    const caughtGlow = element('div', 'splat-viewer-smash-caught');
+    caughtGlow.hidden = true;
+    container.append(caughtGlow, aim, hud, pop, keys, paused);
 
     const cleanups = [];
     const listen = (target, type, handler, options) => {
@@ -334,7 +360,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     let roomOn = false;
     let level = 0;
     let thirdPerson = false;
-    let jumpWanted = false;
+
     let locked = false;
     let everLocked = false;
     let lockFailed = false;
@@ -348,6 +374,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     let shown = '';
     let spots = [];
     let bowls = [];
+    let jumpUntil = -Infinity;
+    let stuckFor = 0;
+    let caughtAt = -Infinity;
+    let shownFury = 0;
     const avatar = { phase: 0, stride: 0, throwAt: -Infinity, pose: null, lastFeet: null };
     const eye = [0, 0, 0];
     const chest = [0, 0, 0];
@@ -370,6 +400,11 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         born: 0,
         burstAt: -Infinity,
         burstCentre: [0, 0, 0],
+        lastGlow: 0,
+        chasing: false,
+        chaseFrom: 0,
+        nextLook: 0,
+        memory: { side: 1 },
         pose: { centre: [0, 0, 0], turn: [0, 0, 0, 1], radius: 0 },
     });
     const slots = Array.from({ length: MAX_TARGETS }, newSlot);
@@ -459,12 +494,11 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             rows: [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]],
             offset: [m[12], m[13], m[14]],
         };
-        // The grid covers the filmed path and, with a Layout, every spot and the play bounds too:
-        // outside the grid counts as solid, and a scene filmed from outside, like the Lantern
-        // Room, has its far side beyond the path's box.
+        // The grid covers the filmed path and, with a Layout, every pumpkin and bowl spot, so the
+        // walls between them are counted. Outside the grid counts as open, so the play bounds
+        // and the start needn't be in it, which keeps its cubes small and the walls true.
         const extra = scene === null ? [] : [...scene.pumpkins.map((spot) => spot.position),
-            ...scene.bowls.map((spot) => spot.position), ...(scene.bounds ? [scene.bounds.min, scene.bounds.max] : []),
-            ...(scene.start ? [scene.start.position] : [])];
+            ...scene.bowls.map((spot) => spot.position)];
         const include = [...path.positions, ...extra];
         return buildOpenGrid(centres, toViewer, boxAround(include, GRID_MARGIN * length), {
             include,
@@ -507,9 +541,13 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         template.update();
     }
 
-    function writeRoom() {
+    // The light, steady: each pumpkin's glow rises as it pops up and sinks over LIGHT_FADE once it's
+    // gone, with no flicker and no flash, and the room's own light follows how fired up you are
+    // only slowly (shownFury), so it never blinks.
+    function writeRoom(dt) {
         const k = smoothstep(dark);
-        const light = lightingFor(level);
+        shownFury += (level - shownFury) * Math.min(1, dt / FURY_SMOOTH);
+        const light = lightingFor(shownFury);
         for (let c = 0; c < 3; c++) {
             room[c] = 1 + (light.keep[c] - 1) * k;
         }
@@ -520,16 +558,20 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         playerLight[3] = (mode === 'on' ? light.playerStrength : 0) * k;
         slots.forEach((slot, i) => {
             const out = lights[i];
-            const burst = flashOf(now - slot.burstAt);
             const glowing = slot.alive && now >= slot.born;
+            const strength = slot.kind === 'lantern' ? LANTERN_LIGHT : slot.kind === 'golden' ? 1.4 : light.pumpkinGain;
+            let own;
+            if (glowing) {
+                own = Math.min(1, (now - slot.born) / POP_IN) * strength;
+                slot.lastGlow = own;
+            } else {
+                own = slot.lastGlow * Math.max(0, 1 - (now - slot.burstAt) / LIGHT_FADE);
+            }
             const at = glowing ? slot.pose.centre : slot.burstCentre;
-            const steady = still ? 0.95 : flicker(now, slot.phase);
-            const strength = slot.kind === 'lantern' ? LANTERN_LIGHT : slot.kind === 'golden' ? 1.6 : light.pumpkinGain;
-            const own = glowing ? steady * Math.min(1, (now - slot.born) / POP_IN) * strength : 0;
             out[0] = at[0];
             out[1] = at[1];
             out[2] = at[2];
-            out[3] = (own + burst) * k;
+            out[3] = own * k;
         });
         // The template material's changes reach the splat's own material on its next update.
         template.update();
@@ -555,20 +597,31 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
 
     // Takes how far the viewer's controls moved the camera this frame and moves your body that
     // far, through the walls' physics, inside the Layout's play bounds. Paused, it puts the camera back.
+    // Two rules keep the body from ever being stuck: a body that doesn't fit where it is moves
+    // freely until it does (stepBody), and one that's asked to move but has gone nowhere for
+    // UNSTICK seconds slips through whatever holds it, this frame with no walls.
     function moveBody(step) {
         const move = [view.position[0] - lastCam[0], view.position[1] - lastCam[1], view.position[2] - lastCam[2]];
         if (step > 0) {
             const before = [...body.feet];
-            stepBody(grid, shape, body, move, step, jumpWanted);
+            const asked = Math.hypot(move[0], move[2]);
+            const free = stuckFor >= UNSTICK;
+            stepBody(free ? null : grid, shape, body, move, step, now < jumpUntil);
+            if (body.vy > 0) {
+                jumpUntil = -Infinity;   // the jump happened
+            }
             if (scene?.bounds) {
                 body.feet = inBounds(body.feet, scene.bounds);
             }
             const moved = Math.hypot(body.feet[0] - before[0], body.feet[2] - before[2]);
+            stuckFor = asked > 1e-6 && moved < 0.2 * asked ? stuckFor + step : 0;
+            if (free && bodyFits(grid, shape, body.feet, body.flying || shape.gravity === null)) {
+                stuckFor = 0;
+            }
             const target = Math.min(1, moved / step / (0.4 * length));
             avatar.stride += (target - avatar.stride) * Math.min(1, step * 8);
             avatar.phase += (moved / (0.9 * shape.height)) * 2 * Math.PI;
         }
-        jumpWanted = false;
         setCamera();
     }
 
@@ -611,10 +664,16 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         slot.cracked = false;
         slot.phase = random();
         slot.born = now + delay;
+        slot.chasing = false;
+        slot.nextLook = now + delay + POP_IN;
+        slot.memory = { side: 1 };
         face(slot);
     }
 
     function hop(slot) {
+        if (slot.chasing) {
+            return;
+        }
         const next = freeSpot(spots.length, takenSpots(), random, slot.spot);
         if (next < 0) {
             return;
@@ -660,9 +719,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         popUntil = now + POP;
     }
 
-    function burst(slot, flash = true) {
+    // A target goes: its pieces fly and its light fades out over LIGHT_FADE, never all at once.
+    function burst(slot) {
         slot.alive = false;
-        slot.burstAt = flash ? now : -Infinity;
+        slot.burstAt = now;
         slot.burstCentre = [...slot.pose.centre];
         if (slot.kind === 'lantern') {
             launchShards(slot.pose.centre, Math.max(slot.pose.radius, lanternSize * 0.5), random, now, (at) => particles.spawn(at));
@@ -700,12 +760,74 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         for (const slot of slots) {
             if (slot.alive) {
                 if (flash) {
-                    burst(slot, false);
+                    burst(slot);
                 } else {
                     slot.alive = false;
+                    slot.lastGlow = 0;
                 }
             }
         }
+    }
+
+    // A chasing pumpkin reached you: the rules take their point, and it bursts at your feet with a
+    // soft orange glow at the edges of the view.
+    function caughtBy(slot) {
+        const lost = game.caught(slot.id);
+        if (lost === null) {
+            return;
+        }
+        level = furyKick(level, FURY_CAUGHT);
+        caughtAt = now;
+        sounds.caughtSound();
+        burst(slot);
+        showPop(lost > 0 ? `−${lost} caught!` : 'Caught!', false);
+    }
+
+    // The chase, as the first game had it: a pumpkin that sees you, or hears you close by, waits
+    // NOTICE seconds, then comes after you round the walls, slow at first and quicker as the level
+    // goes on. Hoppers stop hopping once they chase.
+    function chase(slot, step) {
+        if (!game.chasing || now < slot.born || slot.kind === 'golden' || slot.hop !== null) {
+            return;
+        }
+        if (!slot.chasing && now >= slot.nextLook) {
+            slot.nextLook = now + SEE_EVERY;
+            const width = canvas.clientWidth;
+            const height = canvas.clientHeight;
+            const spot = projectPoint(view, slot.home, width, height);
+            const onScreen = spot !== null && spot.x >= 0 && spot.x <= width && spot.y >= 0 && spot.y <= height;
+            const near = Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]) < HEAR * length;
+            if (near || (onScreen && canSee(grid, view.position, slot.home, radius))) {
+                slot.chasing = true;
+                slot.chaseFrom = now + NOTICE;
+            }
+        }
+        if (slot.chasing && now >= slot.chaseFrom) {
+            const speed = chaseSpeed(game.elapsed, game.roundSeconds) * length * (slot.kind === 'lantern' ? 0.6 : 1);
+            chaseStep(grid, slot.home, chest, speed, sizeOf(slot.kind) * 0.9, step, slot.memory);
+            slot.yaw = Math.atan2(chest[0] - slot.home[0], chest[2] - slot.home[2]);
+            // Caught once it reaches your chest or your eyes, so it never sits in the camera.
+            const gap = Math.min(
+                Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]),
+                Math.hypot(slot.home[0] - eye[0], slot.home[1] - eye[1], slot.home[2] - eye[2]));
+            if (gap < sizeOf(slot.kind) + 1.5 * shape.radius) {
+                poseTarget(slot);
+                caughtBy(slot);
+            }
+        }
+    }
+
+    // A free spot for a new target, away from you when one is, so it can't catch you at once.
+    function spotAwayFromYou() {
+        const taken = takenSpots();
+        const away = [];
+        for (let i = 0; i < spots.length; i++) {
+            const p = spots[i].position;
+            if (!taken.has(i) && Math.hypot(p[0] - chest[0], p[1] - chest[1], p[2] - chest[2]) >= KEEP_AWAY * length) {
+                away.push(i);
+            }
+        }
+        return away.length > 0 ? away[Math.floor(random() * away.length)] : freeSpot(spots.length, taken, random);
     }
 
     // ---- the bowls ----
@@ -826,7 +948,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             return;
         }
         shown = text;
-        roundText.textContent = `Round ${game.round + 1}/3`;
+        roundText.textContent = `Level ${game.round + 1}/3`;
         scoreText.textContent = `🎃 ${game.score}`;
         scoreText.setAttribute('aria-label', `Score: ${game.score}`);
         comboText.textContent = multiplier > 1 ? `×${multiplier}` : '';
@@ -848,7 +970,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         button.setAttribute('aria-pressed', String(on));
         button.setAttribute('aria-label', on
             ? 'End pumpkin smash and put the room back'
-            : 'Play pumpkin smash: throw candy corn at the pumpkins in three rounds');
+            : 'Play pumpkin smash: three levels of throwing candy corn at the pumpkins that come after you');
         onChange();
     }
 
@@ -866,16 +988,23 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     // Sets up the engine parts and your body once, and the room's light. Returns false when
     // the scene has nowhere to put a pumpkin.
     function prepare() {
-        // A Layout can say where a game starts, so the pumpkins are in reach.
-        if (scene !== null && scene.start !== null) {
-            view.position = [...scene.start.position];
-            view.yaw = scene.start.yaw;
-            view.pitch = scene.start.pitch;
-        }
         meshes ??= buildMeshes();
         if (grid === undefined) {
             grid = buildGrid();
             shape = bodyFor(grid, path, length);
+        }
+        // A Layout can say where a game starts, so the pumpkins are in reach. With none, the game
+        // starts at the filmed spot that sees the most open room, level, never nose to a wall.
+        if (scene !== null && scene.start !== null) {
+            view.position = [...scene.start.position];
+            view.yaw = scene.start.yaw;
+            view.pitch = scene.start.pitch;
+        } else if (grid !== null) {
+            const reach = MISS_DISTANCE * length * 2;
+            const i = openestStart(path, (p, f) => viewDepth(grid, p, yawPitchOf(f).yaw, reach));
+            view.position = [...path.positions[i]];
+            view.yaw = yawPitchOf(path.forwards[i]).yaw;
+            view.pitch = 0;
         }
         thirdPerson = false;
         body = createBody(shape, view.position);
@@ -927,6 +1056,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         mode = 'on';
         counted = false;
         level = 0;
+        shownFury = 0;
+        stuckFor = 0;
+        jumpUntil = -Infinity;
+        caughtAt = -Infinity;
         isPaused = false;
         paused.hidden = true;
         pieces.clear();
@@ -958,16 +1091,18 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             } else if (event.type === 'go') {
                 story.countdown(0);
                 goUntil = now + GO_SECONDS;
-                const targets = game.targets;
-                const dealt = dealSpots(targets.length, spots.length, random);
-                targets.forEach((target, i) => putTarget(target, dealt[i], i * POP_STAGGER));
+                // Each one on its own spot, away from you where the scene has room.
+                game.targets.forEach((target, i) => putTarget(target, spotAwayFromYou(), i * POP_STAGGER));
+            } else if (event.type === 'spawn') {
+                // A smashed or caught one's place is filled somewhere away from you.
+                putTarget(event.target, spotAwayFromYou(), 0);
             } else if (event.type === 'golden') {
-                putTarget(event.target, freeSpot(spots.length, takenSpots(), random), 0);
+                putTarget(event.target, spotAwayFromYou(), 0);
                 showPop('A golden pumpkin!', true);
             } else if (event.type === 'golden-gone') {
                 const slot = slotOf(event.id);
                 if (slot) {
-                    burst(slot, false);
+                    burst(slot);
                 }
             } else if (event.type === 'hop') {
                 const slot = slotOf(event.id);
@@ -1053,12 +1188,14 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
                 continue;
             }
             const tint = slot.kind === 'golden' ? GOLD : WHITE;
-            const glow = slot.kind === 'golden' ? 0.35 : 0;
+            // A chasing pumpkin glows a little hotter and its face turns angry, so you see it coming.
+            const glow = slot.kind === 'golden' ? 0.35 : slot.chasing ? 0.22 : 0;
             for (const part of parts) {
                 partPose(slot.pose, part, pose);
                 (part.kind === 'stem' ? groups.stem : groups.wedge).add(pose.position, pose.size, pose.turn, tint, glow);
             }
-            groups.face.add(slot.pose.centre, slot.pose.radius, slot.pose.turn, slot.kind === 'golden' ? GOLD : WHITE);
+            groups.face.add(slot.pose.centre, slot.pose.radius, slot.pose.turn,
+                slot.kind === 'golden' ? GOLD : slot.chasing ? ANGRY_FACE : WHITE);
         }
     }
 
@@ -1113,6 +1250,17 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             }
             moveBody(mode === 'on' ? step : 0);
             walkToBowls();
+        }
+        if (playing() && step > 0) {
+            for (const slot of slots) {
+                if (slot.alive) {
+                    chase(slot, step);
+                }
+            }
+        }
+        caughtGlow.hidden = now - caughtAt > CAUGHT_GLOW;
+        if (!caughtGlow.hidden) {
+            caughtGlow.style.opacity = String(0.7 * (1 - (now - caughtAt) / CAUGHT_GLOW));
         }
         if (now > goUntil && goUntil > 0) {
             goUntil = -Infinity;
@@ -1190,7 +1338,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             avatar.pose = null;
         }
 
-        writeRoom();
+        writeRoom(real);
         Object.values(groups).forEach((g) => g.flush());
 
         const popLeft = popUntil - now;
@@ -1327,7 +1475,11 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         } else if (event.code === 'Space') {
             if (!(event.target instanceof HTMLButtonElement)) {
                 event.preventDefault();
-                jumpWanted = !event.repeat;
+                // Held for one frame only, a press could fall between the frames that stand on the
+                // floor; buffered, it jumps on landing if it came up to JUMP_BUFFER seconds early.
+                if (!event.repeat) {
+                    jumpUntil = now + JUMP_BUFFER;
+                }
             }
         } else if (key === 'g' && !event.repeat) {
             if (shape.gravity === null) {
@@ -1379,7 +1531,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
                 meshes = null;
             }
             sounds.destroy();
-            for (const node of [button, hud, pop, aim, keys, paused]) {
+            for (const node of [button, hud, pop, aim, keys, paused, caughtGlow]) {
                 node.remove();
             }
         },

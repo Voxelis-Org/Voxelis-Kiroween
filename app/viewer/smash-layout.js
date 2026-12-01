@@ -106,6 +106,24 @@ export function autoSpots({ path, grid, view, radius, count, random = Math.rando
     return spots;
 }
 
+// Where a game starts in a scene with no Layout: the sample of the filmed path that sees the most
+// open room ahead of it, so the player doesn't start nose to a wall or a door. openAhead(p, f) is
+// how far the room is open from p along f; every `every`-th sample is tried. Returns the sample's
+// index, or 0 with no path.
+export function openestStart(path, openAhead, every = 10) {
+    let best = 0;
+    let bestDepth = -Infinity;
+    const count = path?.positions?.length ?? 0;
+    for (let i = 0; i < count; i += Math.max(1, every)) {
+        const depth = openAhead(path.positions[i], path.forwards[i]);
+        if (depth > bestDepth) {
+            bestDepth = depth;
+            best = i;
+        }
+    }
+    return best;
+}
+
 // A spot for a target to go to: one no other target holds, never the one it's leaving. Returns
 // its index, or -1 when every spot is taken.
 export function freeSpot(count, taken, random = Math.random, leaving = -1) {

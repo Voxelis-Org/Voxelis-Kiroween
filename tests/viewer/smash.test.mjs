@@ -162,7 +162,10 @@ function nearestSurface(points, p) {
 test('the grid counts walls as solid and the air as open', () => {
     const { points, path } = room();
     const g = grid(points, path, 6);
-    assert.equal(solidAt(g, [0, 0, -5]), true);
+    // The far wall at z = -5 is past the grid's box around the path, and outside the grid counts
+    // as open, so nothing stops a player at an edge no splat was counted at.
+    assert.equal(solidAt(g, [0, 0, -5]), false);
+    assert.equal(isOpen(g, [0, 0, -50], 0.3), true);
     assert.equal(solidAt(g, [0.25, 0, -1.5]), true);
     assert.equal(solidAt(g, [2, 0, 2]), false);
     assert.equal(isOpen(g, [2, 0, 2], 0.3), true);
