@@ -435,6 +435,7 @@ CLEAN_SHARED: dict[str, object] = {
     # real: 3600. So the real splat-transform run has a timeout, like every other subprocess in
     # the suite (Req 10.7).
     "splat_transform_timeout_seconds": 60,
+    "sog_min_opacity": 0.05,
 }
 # real: 3 bands in each Preset, and 10, 10 and 20 iterations. With 0, 1 and 3 bands, the
 # argument-list test sees a different band count for each Preset, and a test can reach the

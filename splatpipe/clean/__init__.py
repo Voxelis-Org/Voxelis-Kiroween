@@ -19,7 +19,7 @@ step is STEP_LIST's last entry, an optional one, and it also runs on its own thr
 `work` runs in four phases, and what out/ holds after a failure depends only on the phase it
 stopped in (Req 4.8 to 4.13):
 
-1. `check_settings` checks the nineteen settings before anything in the Job_Folder is opened,
+1. `check_settings` checks the twenty settings before anything in the Job_Folder is opened,
    written or removed, so a refused setting leaves the earlier outputs as they were (Req 6.9).
 2. `remove_outputs` removes the earlier out/clean.sog, then the earlier out/clean.ply. A file it
    can't remove stops the step and leaves the files it hadn't removed yet.
@@ -58,7 +58,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from splatpipe.clean.export import export_sog
+from splatpipe.clean.export import export_sog, sog_splat_count
 from splatpipe.clean.filters import run_filters
 from splatpipe.clean.limits import check_limits, check_source_count
 from splatpipe.clean.ply_read import read_header, read_splat
@@ -103,6 +103,9 @@ def work(step: StepContext) -> None:
     with step.timed("export_sog"):
         sog_bytes = export_sog(written.ply, sog, bands, s, log_file)
     step.add_count("clean_sog_bytes", sog_bytes)
+    sog_splats = sog_splat_count(sog)  # the Viewer_Copy's own count, when its meta.json gives it
+    if sog_splats is not None:
+        step.add_count("clean_sog_splats", sog_splats)
     move_outputs([(written.ply, ply_out), (sog, sog_out)])  # the last thing work does
 
 
