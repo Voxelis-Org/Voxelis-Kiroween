@@ -29,6 +29,61 @@ def test_the_redirects_and_headers_are_staged() -> None:
     assert "cp deploy/cloudflare/{_headers,_redirects} \"$out/\"" in STAGE
 
 
+SITE = REPO_ROOT / "site"
+INDEX = (SITE / "index.html").read_text(encoding="utf-8")
+# What the landing page loads before any 3D: the page, its stylesheet and script, the logo, the
+# favicon, the poster, Wisp, and the two stylesheets demo.js links for the stage.
+FIRST_LOAD = [SITE / "index.html", SITE / "site.css", SITE / "demo.js", SITE / "assets" / "lantern-room.webp",
+              REPO_ROOT / "app" / "static" / "voxelis.svg", REPO_ROOT / "app" / "static" / "favicon.ico",
+              VIEWER / "wisp.svg", VIEWER / "viewer.css", VIEWER / "stage.css"]
+
+
+def test_the_landing_page_has_the_four_ways_in() -> None:
+    assert 'href="#explore" data-open="explore">Explore the demo</a>' in INDEX
+    assert 'href="#play" data-open="play"><span aria-hidden="true">🎃</span> Play Pumpkin smash</a>' in INDEX
+    assert 'href="/showcase">See the showcase</a>' in INDEX
+    assert 'href="/app">Make your own <span class="hint">sign in</span></a>' in INDEX
+
+
+def test_the_landing_page_says_what_is_procedural_and_what_is_filmed() -> None:
+    assert "The Lantern Room is a procedural demo scene, built in code." in INDEX
+    assert "The scenes in the showcase come from real phone videos." in INDEX
+    assert "A procedural demo scene, not filmed" in INDEX
+
+
+def test_the_landing_page_keeps_how_it_works_and_adds_built_with_kiro() -> None:
+    assert INDEX.count('class="step-label">') == 6
+    for step in ("1 · Capture", "2 · Reconstruct", "3 · Explore"):
+        assert step in INDEX
+    for folder in ("specs", "hooks", "steering"):
+        assert f"github.com/Voxelis-Org/Voxelis-Kiroween/tree/main/.kiro/{folder}" in INDEX
+    assert "docs/kiro-usage.md" in INDEX
+
+
+def test_the_landing_page_shows_the_logo_and_wisp() -> None:
+    assert '<img src="/voxelis.svg"' in INDEX and 'src="/viewer/wisp.svg"' in INDEX
+    wisp = (VIEWER / "wisp.svg").read_text(encoding="utf-8")
+    assert 'aria-label="Wisp the ghost"' in wisp and "<script" not in wisp
+
+
+def test_the_landing_page_is_under_1_mb_before_any_3d_and_the_poster_under_300_kb() -> None:
+    assert sum(path.stat().st_size for path in FIRST_LOAD) < 1_000_000
+    assert (SITE / "assets" / "lantern-room.webp").stat().st_size < 300_000
+    assert "lantern-room.ply" not in INDEX and "playcanvas" not in INDEX
+
+
+def test_the_landing_page_has_no_inline_script_or_style_and_respects_reduced_motion() -> None:
+    assert "<script>" not in INDEX and "style=" not in INDEX and "onclick" not in INDEX
+    css = (SITE / "site.css").read_text(encoding="utf-8")
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert 'name="viewport" content="width=device-width, initial-scale=1' in INDEX
+
+
+def test_the_site_policy_lets_the_voice_play() -> None:
+    headers = (REPO_ROOT / "deploy" / "cloudflare" / "_headers").read_text(encoding="utf-8")
+    assert "media-src 'self'" in headers and "worker-src blob:" in headers
+
+
 def imported(module: str) -> set[str]:
     """Every viewer file a module imports, by name, followed through the imports."""
     seen: set[str] = set()
@@ -47,7 +102,7 @@ def imported(module: str) -> set[str]:
 
 
 def test_every_module_the_viewer_imports_is_staged() -> None:
-    assert "cp app/viewer/*.js app/viewer/*.css \"$out/viewer/\"" in STAGE
+    assert "cp app/viewer/*.js app/viewer/*.css app/viewer/*.svg \"$out/viewer/\"" in STAGE
     for name in imported("viewer.js"):
         if name.startswith("vendor/"):
             continue

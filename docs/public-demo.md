@@ -6,7 +6,9 @@
 
 Select **Explore the demo** to open the Lantern Room. Drag to turn, scroll or pinch to zoom, and use **Tour** to follow the authored path. A desktop keyboard can also move forward, back, and sideways while the viewer has focus. The sample is a fictional room generated directly as Gaussian splats by [`scripts/build_demo_scene.py`](../scripts/build_demo_scene.py). The poster shows that same scene. A browser with WebGL 2 can load the interactive version.
 
-Video upload, job history, downloads, the curated showcase, and share links run in the [signed-in AWS app](aws-setup.md#the-website).
+**Explore the demo** and **Play Pumpkin smash** open the Lantern Room in the full-window stage. "Click to explore" enters full screen, F toggles it and Esc leaves it, and the top bar's Help lists the controls. Play opens Wisp's opening and the game. `#explore` and `#play` at the end of the address open the room straight away, which is where an empty public showcase sends people.
+
+**See the showcase** and **Make your own** go to the AWS app: [`deploy/cloudflare/_redirects`](../deploy/cloudflare/_redirects) sends `/showcase`, `/showcase/*`, `/app` and `/app/*` to the app's function URL with a 302. The public showcase needs no sign-in and shows only the entries its owner shows; video upload, job history, downloads and share links run in the [signed-in AWS app](aws-setup.md#the-website).
 
 ## Contribute and deploy
 
@@ -29,7 +31,7 @@ These commands require Python 3.11+, Node.js 22+, and access to the Cloudflare a
 
 Wrangler uses the account's existing login. The [Worker configuration](../deploy/cloudflare/wrangler.jsonc) maps only `kiroween.voxelis.in` as a custom domain. Cloudflare manages the hostname's DNS and TLS.
 
-[`scripts/stage_site.sh`](../scripts/stage_site.sh) stages an explicit list of public pages and viewer modules under `dist/kiroween-site/`. It copies the E2 logo and favicon from `app/static/`, generates the sample PLY and cameras JSON, and fetches the pinned PlayCanvas engine and its MIT licence. AWS job files, uploads, account data and credentials are outside that list.
+[`scripts/stage_site.sh`](../scripts/stage_site.sh) stages the public pages, `_headers`, `_redirects`, and every viewer module, stylesheet and drawing, with the game's layouts and Wisp's voice, under `dist/kiroween-site/`. It copies the E2 logo and favicon from `app/static/`, generates the sample PLY and cameras JSON, and fetches the pinned PlayCanvas engine and its MIT licence. AWS job files, uploads, account data and credentials are outside that list.
 
 Use Wrangler to serve the staged files locally.
 

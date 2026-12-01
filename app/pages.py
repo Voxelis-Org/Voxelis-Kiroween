@@ -118,6 +118,7 @@ def signin_page(token: str, error: str | None = None) -> str:
                     f'<span><strong>{name}</strong> {text}</span></li>'
                     for n, (name, text) in enumerate(_STEPS, start=1))
     hero = ('<section class="auth-hero" aria-label="About Voxelis">'
+            f'<span class="wisp-mascot auth-wisp" aria-hidden="true">{WISP_SVG}</span>'
             f'<p class="auth-brand">{_BRAND_MARK}Voxelis</p>'
             '<p class="auth-tagline">Film a room on your phone. '
             'Get a 3D tour anyone can walk through.</p>'
