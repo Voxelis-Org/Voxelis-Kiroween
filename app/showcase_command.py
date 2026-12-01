@@ -39,13 +39,14 @@ def showcase_main(argv: Sequence[str], *, environ: Mapping[str, str],
             entry = check_entry(args.job_id, args.title, args.licence, args.credit, wc, now)
             aws, _ = stack_aws(config, make_aws, table=True, bucket=True)
             add_entry(aws, entry, config)
-            print(f"Added job {entry.job_id} to the showcase.", file=out)
+            print(f"Added job {entry.job_id} to the showcase, hidden. Show it from the showcase "
+                  "manager in the app (/owner/showcase).", file=out)
             return 0
         aws, _ = stack_aws(config, make_aws, table=True, bucket=False)
         if args.action == "list":
             for entry in list_entries(aws):
-                print("\t".join([entry.job_id, entry.title, entry.licence, entry.credit or ""]),
-                      file=out)
+                print("\t".join([entry.job_id, entry.title, entry.licence, entry.credit or "",
+                                 "shown" if entry.shown else "hidden"]), file=out)
             return 0
         if not remove_entry(aws, args.job_id):
             raise CloudError(f"Job {args.job_id} isn't in the showcase. See `list`.")
@@ -61,7 +62,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Add, list or remove the website's showcase entries. Run it only in AWS "
                     "CloudShell, signed in as the account owner.")
     actions = parser.add_subparsers(dest="action", required=True)
-    add = actions.add_parser("add", help="show a finished job to every signed-in account")
+    add = actions.add_parser("add", help="add a finished job, hidden until an owner shows it")
     add.add_argument("job_id")
     add.add_argument("--title", required=True)
     add.add_argument("--licence", required=True, choices=sorted(FOOTAGE_LICENCES))

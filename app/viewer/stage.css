@@ -1,0 +1,35 @@
+/* A page that is only the viewer, filling the window: a public showcase entry, or the Lantern
+   Room on the public site. */
+html:has(body.page-stage), body.page-stage {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #14101b;
+    color: #fff5e8;
+    font-family: system-ui, sans-serif;
+}
+.stage {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+}
+.stage > .splat-viewer {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    border-radius: 0;
+}
+.stage-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.stage-noscript {
+    padding: 24px;
+}

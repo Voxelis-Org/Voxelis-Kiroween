@@ -271,9 +271,24 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout", "/voxelis.svg",
                "/api/precheck", "/api/uploads", f"/api/uploads/{UPLOAD}/parts/1",
                f"/api/uploads/{UPLOAD}/complete", f"/api/uploads/{UPLOAD}/abort", "/api/jobs",
-               f"/api/jobs/{JOB_ID}/status", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js"]
+               f"/api/jobs/{JOB_ID}/status", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js",
+               "/showcase/featured", f"/showcase/{JOB_ID}", f"/showcase/{JOB_ID}/clean.sog",
+               f"/showcase/{JOB_ID}/cameras.json", f"/showcase/{JOB_ID}/settings.json",
+               f"/showcase/{JOB_ID}/viewer/embed.js", f"/showcase/{JOB_ID}/clean.ply",
+               f"/showcase/{JOB_ID}/train.ply", f"/showcase/{JOB_ID}/download",
+               "/owner/showcase", f"/owner/showcase/{JOB_ID}", f"/owner/showcase/{JOB_ID}/remove",
+               f"/api/showcase/{JOB_ID}/view"]
 OPEN = {("GET", "/signin"), ("POST", "/signin"), ("GET", "/static/style.css"),
         ("GET", "/favicon.ico"), ("GET", "/voxelis.svg")}
+# The public showcase's routes, which Samarth approved: the only other routes with no sign-in.
+PUBLIC = {("GET", "/showcase"), ("GET", "/showcase/featured"),
+          ("GET", "/showcase/(?P<job_id>[^/]+)"),
+          ("GET", "/showcase/(?P<job_id>[^/]+)/clean.sog"),
+          ("GET", "/showcase/(?P<job_id>[^/]+)/cameras.json"),
+          ("GET", "/showcase/(?P<job_id>[^/]+)/settings.json"),
+          ("GET", "/showcase/(?P<job_id>[^/]+)/viewer/(?P<file>[A-Za-z0-9_./-]+)")}
+SHARED = {("GET", "/shared/(?P<token>[^/]+)"),
+          ("GET", "/shared/(?P<token>[^/]+)/viewer/(?P<file>[A-Za-z0-9_./-]+)")}
 COOKIE_KINDS = ("none", "malformed", "unknown", "ended", "expired", "stale", "removed")
 SHARE_KINDS = ("random", "revoked", "malformed")
 
@@ -306,6 +321,10 @@ def signed_out_world():
                                                     "job_id": JOB_ID, "account": "judges",
                                                     "state": "off"}
     deps.aws.items[("account#judges", f"job#{JOB_ID}")]["share_hash"] = "0" * 64
+    # A showcase entry from before the public showcase: no "shown", so it stays hidden.
+    deps.aws.items[("showcase", f"job#{JOB_ID}")] = {"pk": "showcase", "sk": f"job#{JOB_ID}",
+                                                    "title": "Old mill", "licence": "own",
+                                                    "added_at": 0}
     deps.aws.calls.clear()
     return deps, cookies, revoked
 
@@ -349,6 +368,18 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
         assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
         assert set(ops) <= {"table_get"} and len(ops) <= 2
         return
+    if route is not None and route.kind == "public":
+        # The world's Job is in the showcase but hidden, so nothing about it is public: the list
+        # is empty, featured goes to the Lantern Room, and every page or file of it is the 404.
+        assert set(ops) <= {"table_get", "table_query"} and len(ops) <= 1
+        if path == "/showcase":
+            assert answer["statusCode"] == 200 and JOB_ID not in text(answer)
+        elif path == "/showcase/featured":
+            assert answer["statusCode"] == 302
+            assert answer["headers"]["Location"] == "https://kiroween.voxelis.in/#explore"
+        else:
+            assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
+        return
     if path.startswith("/api/"):
         assert answer["statusCode"] == 401 and json_body(answer) == {"error": "signed_out"}
     else:
@@ -358,10 +389,19 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
         assert ops == []
 
 
-def test_every_route_is_open_shared_page_or_script() -> None:
+def test_every_route_is_open_shared_public_page_or_script() -> None:
     kinds = {route.kind for route in ROUTES}
-    assert kinds == {"open", "shared", "page", "script"}
-    assert {(r.method, r.pattern.pattern.replace("\\", "")) for r in ROUTES if r.kind == "open"} == OPEN
+    assert kinds == {"open", "shared", "public", "page", "script"}
+
+    def listed(kind: str) -> set[tuple[str, str]]:
+        return {(r.method, r.pattern.pattern.replace("\\", "")) for r in ROUTES if r.kind == kind}
+
+    # Any route that runs without a sign-in must be on one of these lists, so a new one fails here
+    # until someone adds it on purpose.
+    assert listed("open") == OPEN
+    assert listed("shared") == SHARED
+    assert listed("public") == PUBLIC
+    assert all(r.method == "GET" for r in ROUTES if r.kind == "public")
     assert all(r.pattern.pattern.startswith("/api/") for r in ROUTES if r.kind == "script")
     assert STACK["BucketName"] in ORIGIN
 

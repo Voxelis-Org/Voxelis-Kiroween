@@ -1195,3 +1195,27 @@ cloudshell_modules = ["app.deploy", "app.account_command", "app.showcase_command
 deploy_folder = "/tmp/voxelis-website"
 # Largest unzipped website bundle, in bytes: Lambda's limit of 250 MB.
 max_bundle_bytes = 262144000
+# The accounts that get the showcase manager: they choose what the public showcase shows.
+showcase_owners = ["samarth"]
+# The public site, where an empty showcase sends people to the Lantern Room and its game.
+public_site = "https://kiroween.voxelis.in"
+# How long a public showcase entry's links to its clean.sog and cameras.json last, in seconds (1 hour).
+showcase_link_seconds = 3600
+# How long a browser may keep the redirect to a showcase clean.sog, in seconds (15 minutes). Less than showcase_link_seconds, so a kept redirect never points at a link that has run out.
+showcase_cache_seconds = 900
+# Narrowest horizontal field of view a showcase entry may set, in degrees, as in games.
+showcase_fov_min = 60
+# A showcase entry's horizontal field of view until its owner sets one, in degrees.
+showcase_fov_default = 100
+# Widest horizontal field of view a showcase entry may set, in degrees.
+showcase_fov_max = 120
+# Slowest move speed a showcase entry may set, in percent of the viewer's normal speed.
+showcase_speed_min_percent = 25
+# Fastest move speed a showcase entry may set, in percent of the viewer's normal speed.
+showcase_speed_max_percent = 400
+# Highest place number in the showcase's order.
+showcase_max_order = 999
+# Largest game layout a showcase entry may carry, in bytes of JSON (16 KiB).
+showcase_layout_max_bytes = 16384
+# Most pumpkin spots, and separately candy bowl spots, in one game layout.
+showcase_layout_max_spots = 64

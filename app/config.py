@@ -46,10 +46,20 @@ _WHOLE_FLOORS: dict[str, int] = {
     "scrypt_p": 1, "scrypt_dklen": 16, "scrypt_salt_bytes": 8, "max_body_bytes": 1024,
     "max_listed_jobs": 1, "max_title_chars": 1, "max_credit_chars": 1, "max_name_chars": 1,
     "static_cache_seconds": 0, "max_bundle_bytes": 1,
+    "showcase_link_seconds": 1, "showcase_cache_seconds": 0, "showcase_fov_min": 1,
+    "showcase_fov_default": 1, "showcase_fov_max": 1, "showcase_speed_min_percent": 1,
+    "showcase_speed_max_percent": 1, "showcase_max_order": 0, "showcase_layout_max_bytes": 2,
+    "showcase_layout_max_spots": 1,
 }
 _DOLLAR_KEYS = ("daily_cost_usd", "total_cost_usd")
-_TEXT_KEYS = ("stop_starting_at", "deploy_folder")
-_LIST_KEYS = ("cloudshell_modules",)
+_TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site")
+_LIST_KEYS = ("cloudshell_modules", "showcase_owners")
+# The widest field of view a viewer may ask for, in degrees: a camera can't see half the world.
+_FOV_LIMIT = 180
+# The public site's address: https, a host, and no path, query or trailing slash.
+_SITE = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+# An Account name, as app/accounts.py checks it.
+_OWNER = re.compile(r"[a-z][a-z0-9-]{0,31}")
 KEYS = frozenset(_WHOLE_FLOORS) | frozenset(_DOLLAR_KEYS) | frozenset(_TEXT_KEYS) | frozenset(_LIST_KEYS)
 
 
@@ -99,6 +109,18 @@ class WebsiteConfig:
     cloudshell_modules: tuple[str, ...]
     deploy_folder: PurePosixPath
     max_bundle_bytes: int
+    showcase_owners: tuple[str, ...]
+    public_site: str
+    showcase_link_seconds: int
+    showcase_cache_seconds: int
+    showcase_fov_min: int
+    showcase_fov_default: int
+    showcase_fov_max: int
+    showcase_speed_min_percent: int
+    showcase_speed_max_percent: int
+    showcase_max_order: int
+    showcase_layout_max_bytes: int
+    showcase_layout_max_spots: int
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any], *,
@@ -114,6 +136,7 @@ class WebsiteConfig:
                                 "Check its spelling, or remove it.")
         whole = {key: _whole(data, key, floor) for key, floor in _WHOLE_FLOORS.items()}
         _check_links(whole)
+        _check_showcase(whole)
         _check_parts(whole["upload_part_bytes"], max_video_bytes)
         if whole["scrypt_n"] & (whole["scrypt_n"] - 1):
             raise PipelineError("[website] scrypt_n in config.toml must be a power of 2, like 32768.")
@@ -122,7 +145,8 @@ class WebsiteConfig:
                                 salt_bytes=whole.pop("scrypt_salt_bytes"))
         return cls(stop_starting_at=_stop_time(data), daily_cost_cents=_dollars(data, "daily_cost_usd"),
                    total_cost_cents=_dollars(data, "total_cost_usd"), scrypt=scrypt,
-                   cloudshell_modules=_modules(data), deploy_folder=_deploy_folder(data), **whole)
+                   cloudshell_modules=_modules(data), deploy_folder=_deploy_folder(data),
+                   showcase_owners=_owners(data), public_site=_public_site(data), **whole)
 
 
 def load_website_config(path: Path | None = None) -> WebsiteConfig:
@@ -206,6 +230,40 @@ def _deploy_folder(data: Mapping[str, Any]) -> PurePosixPath:
         raise PipelineError("[website] deploy_folder in config.toml must be a folder inside /tmp, "
                             f'like "/tmp/voxelis-website", but it is {value!r}.')
     return folder
+
+
+def _owners(data: Mapping[str, Any]) -> tuple[str, ...]:
+    value = _present(data, "showcase_owners")
+    if not isinstance(value, list) or not all(isinstance(name, str) and _OWNER.fullmatch(name)
+                                              for name in value):
+        raise PipelineError("[website] showcase_owners in config.toml must be a list of account "
+                            'names, like ["samarth"], or [] for no owners.')
+    return tuple(value)
+
+
+def _public_site(data: Mapping[str, Any]) -> str:
+    value = _present(data, "public_site")
+    if not isinstance(value, str) or not _SITE.fullmatch(value):
+        raise PipelineError("[website] public_site in config.toml must be the public site's https "
+                            f'address with no path, like "https://kiroween.voxelis.in", but it is {value!r}.')
+    return value
+
+
+def _check_showcase(whole: Mapping[str, int]) -> None:
+    low, default, high = (whole[f"showcase_fov_{name}"] for name in ("min", "default", "max"))
+    if not low <= default <= high < _FOV_LIMIT:
+        raise PipelineError("[website] showcase_fov_min, showcase_fov_default and showcase_fov_max "
+                            f"in config.toml must go up in that order and stay under {_FOV_LIMIT} "
+                            "degrees, like 60, 100 and 120.")
+    if not whole["showcase_speed_min_percent"] <= 100 <= whole["showcase_speed_max_percent"]:
+        raise PipelineError("[website] showcase_speed_min_percent in config.toml must be at most "
+                            "100 and showcase_speed_max_percent at least 100, so the normal speed fits.")
+    if whole["showcase_link_seconds"] > S3_MAX_LINK_SECONDS:
+        raise PipelineError(f"[website] showcase_link_seconds in config.toml must be at most "
+                            f"{S3_MAX_LINK_SECONDS} seconds (7 days), S3's longest link.")
+    if whole["showcase_cache_seconds"] >= whole["showcase_link_seconds"]:
+        raise PipelineError("[website] showcase_cache_seconds in config.toml must be less than "
+                            "showcase_link_seconds, so a browser never keeps a link that has run out.")
 
 
 def _check_links(whole: Mapping[str, int]) -> None:

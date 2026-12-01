@@ -897,6 +897,48 @@ main[data-job-id] #viewer-slot:not(:has(.splat-viewer))::after {
 .page-message .page-title { font-size: 1.6rem; }
 .page-message main > p { color: var(--muted); }
 
+/* The owners' showcase manager. */
+.head-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+select, textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+}
+textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.checks { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 12px; }
+label.check { display: inline-flex; align-items: center; gap: 8px; margin: 6px 0; font-weight: 500; }
+label.check input { width: auto; accent-color: var(--accent); }
+.owner-add, .owner-entry {
+  margin: 24px 0;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.owner-entry h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 0; }
+.owner-entry form + form { margin-top: 12px; }
+
+/* The public showcase, with Wisp. */
+.showcase-hero { display: flex; align-items: center; gap: 24px; margin: 24px 0 8px; }
+.showcase-hero .page-title { margin: 4px 0 8px; }
+.eyebrow { margin: 0; font-size: 0.75rem; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.wisp-mascot { flex: none; width: 96px; }
+.wisp-mascot svg { display: block; width: 100%; height: auto; animation: wisp-float 5s ease-in-out infinite; }
+@keyframes wisp-float { 50% { transform: translateY(-8px) rotate(-2deg); } }
+.public-nav { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.public-nav a { color: var(--muted); }
+.public-nav a:hover, .public-nav a[aria-current="page"] { color: var(--accent); }
+.empty-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+@media (max-width: 560px) {
+  .showcase-hero { flex-direction: column; align-items: flex-start; }
+  .wisp-mascot { width: 72px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation: none !important; }
   .card:hover, button:hover, .button:hover, .preset-card:hover { transform: none; }
