@@ -11,7 +11,7 @@ Use this when changing Pumpkin smash or fitting it to a scene. The how-to is [do
 - Wisp the ghost hosts the game and is never a target. Wisp lives on the page, not in the scene, so nothing can hit Wisp. Never add a ghost, a person or an animal as something to hit.
 - Players throw candy corn and smash pumpkins. No shooting, guns, bullets, weapons or killing, in code comments, words on screen, voice lines or docs.
 - Three rounds: still pumpkins; pumpkins that hop; then glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A combo for smashes within 1.5 s. Limited candy corn, refilled at candy bowls.
-- Sound only after the Play click, with a mute button. The words always show, on the paper or in Wisp's bubble.
+- Sound only after the Play click, with a mute button. The words always show: every spoken line is captioned along the bottom, in time with the voice and with the sound off, for listeners whose first language isn't English.
 - With reduced motion, nothing sways or floats and every rule shows at once.
 - Text is system fonts styled with CSS. A web font needs Samarth's OK and a licence row.
 

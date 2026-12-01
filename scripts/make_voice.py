@@ -1,14 +1,23 @@
 """Make Wisp's voice clips for Pumpkin smash, once, offline. The browser never calls Sarvam.
 
-The lines are app/viewer/audio/lines.json. Each clip goes beside it as <line id>.mp3, mono and
-under MAX_CLIP_BYTES.
+Wisp is a ghost for an international audience: a deep, slow, clear voice. The lines are
+app/viewer/audio/lines.json. Each clip goes beside it as <line id>.mp3, mono and under
+MAX_CLIP_BYTES.
 
-    uv run python scripts/make_voice.py --audition
-        intro_1 in each of AUDITION_SPEAKERS, into .voice/audition/, to listen to and pick one.
-    uv run python scripts/make_voice.py --speaker aditi_en_stories
-        every line in that voice, into app/viewer/audio/, and the voice's name into lines.json.
+    uv run python scripts/make_voice.py --screen
+        intro_1 in every voice of SCREEN_SPEAKERS at Sarvam's plain settings, into .voice/screen/,
+        with each one's measured voice pitch in hertz and its speaking rate, deepest first.
+    uv run python scripts/make_voice.py --audition [--speakers a,b,c] [--effect haunt]
+        intro_1 in each of those voices with Wisp's tone (GHOST_PITCH, GHOST_PACE), into
+        .voice/audition/, to listen to and pick one.
+    uv run python scripts/make_voice.py --speaker <id> [--effect haunt]
+        every line in that voice and tone, into app/viewer/audio/, and the voice, the tone and the
+        effect into lines.json, so a later run matches.
     uv run python scripts/make_voice.py --from-folder
         the clips Samarth made himself, .voice/<line id>.mp3, copied in after the same checks.
+
+--pitch and --pace change the tone (Sarvam's ranges are -0.5 to 0.5 and 0.5 to 2.0). --effect
+haunt adds a light echo and evens the loudness with the ffmpeg command line, keeping every word clear.
 
 Sarvam's key comes only from SARVAM_API_KEY in the environment or in the gitignored .env, and is
 never printed, logged or written anywhere. Text-to-speech is Sarvam's REST API,
@@ -29,7 +38,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -41,11 +50,31 @@ KEY_NAME = "SARVAM_API_KEY"
 URL = "https://api.sarvam.ai/text-to-speech"
 MODEL = "bulbul:v4-flash"
 LANGUAGE = "en-IN"
-# English storyteller personas from Sarvam's Voices page, for the audition.
-AUDITION_SPEAKERS = ("aditi_en_stories", "chandrika_en_stories", "ishita_en_stories")
+# English voices from Sarvam's 62 (docs.sarvam.ai, Voices) that could be a ghost: the suspense,
+# documentary, narration, audiobook and late-night styles, and the two non-Indian accents.
+SCREEN_SPEAKERS = ("rustom_en_suspense", "varun_en_suspense", "girish_en_documentary",
+                   "girish_en_devotional", "sarang_en_narration", "shubh_en_audiobook",
+                   "shubh_en_narration", "amelia_en_conversational", "sophia_en_conversational",
+                   "neha_en_latenight", "ritu_en_latenight", "dev_en_conversational")
+# The voices the audition makes by default: the three deepest male voices of the screen with a
+# clear, measured style (about 83, 100 and 103 Hz at Sarvam's plain settings on 1 December 2026).
+AUDITION_SPEAKERS = ("varun_en_suspense", "girish_en_documentary", "sarang_en_narration")
 AUDITION_LINE = "intro_1"
-# A clip's sample rate in hertz, and the most bytes one may take, so the page stays light.
+# Wisp's tone: a little lower than the voice's own, and a little slower, so listeners whose first
+# language isn't English catch every word. Sarvam suggests pitch shifts of 0.1 to 0.2 and a pace of
+# 0.8 to 0.9 for accessibility.
+GHOST_PITCH = -0.2
+GHOST_PACE = 0.88
+PITCH_RANGE = (-0.5, 0.5)
+PACE_RANGE = (0.5, 2.0)
+EFFECTS = ("none", "haunt")
+# The haunt effect: two soft echoes, 70 and 140 ms behind, then the loudness evened out, in the
+# ffmpeg command line's own filter words.
+HAUNT_FILTER = "aecho=0.8:0.75:70|140:0.22|0.1,loudnorm=I=-16:TP=-1.5:LRA=11"
+# A clip's sample rate in hertz, the bit rate a re-encoded clip gets, and the most bytes one may
+# take, so the page stays light.
 SAMPLE_RATE = 22050
+BIT_RATE = "64k"
 MAX_CLIP_BYTES = 300_000
 TIMEOUT_SECONDS = 60
 # An MPEG audio frame header's channel mode, in its fourth byte's top two bits: 3 is mono.
@@ -53,6 +82,13 @@ MONO = 3
 _SYNC = 0xFF
 _SYNC_MASK = 0xE0
 _ID3_HEADER = 10
+# Measuring a voice's pitch: 16 kHz samples in 40 ms frames, looking for 60 to 400 Hz, counting a
+# frame as voiced when it's loud enough and its best lag repeats strongly enough.
+MEASURE_RATE = 16000
+FRAME = 640
+F0_LOW, F0_HIGH = 60, 400
+LOUD_SHARE = 0.25
+VOICED = 0.45
 
 
 class VoiceError(Exception):
@@ -80,8 +116,21 @@ def read_lines(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def write_lines(path: Path, data: Mapping) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def line_texts(data: Mapping) -> dict[str, str]:
     return {line["id"]: line["text"] for line in data["lines"]}
+
+
+def check_tone(pitch: float, pace: float, effect: str) -> None:
+    if not PITCH_RANGE[0] <= pitch <= PITCH_RANGE[1]:
+        raise VoiceError(f"--pitch must be from {PITCH_RANGE[0]} to {PITCH_RANGE[1]}, Sarvam's range.")
+    if not PACE_RANGE[0] <= pace <= PACE_RANGE[1]:
+        raise VoiceError(f"--pace must be from {PACE_RANGE[0]} to {PACE_RANGE[1]}, Sarvam's range.")
+    if effect not in EFFECTS:
+        raise VoiceError(f"--effect must be one of {', '.join(EFFECTS)}.")
 
 
 def http_post(url: str, body: bytes, headers: Mapping[str, str]) -> bytes:
@@ -90,10 +139,12 @@ def http_post(url: str, body: bytes, headers: Mapping[str, str]) -> bytes:
         return answer.read()
 
 
-def speak(text: str, speaker: str, key: str, post: Post) -> bytes:
+def speak(text: str, speaker: str, key: str, post: Post, *, pitch: float = 0.0,
+          pace: float = 1.0) -> bytes:
     """One clip from Sarvam, as mp3 bytes. An error never carries the key."""
     body = json.dumps({"text": text, "language_code": LANGUAGE, "model": MODEL, "speaker": speaker,
-                       "output_audio_codec": "mp3", "speech_sample_rate": SAMPLE_RATE}).encode()
+                       "pitch": pitch, "pace": pace, "output_audio_codec": "mp3",
+                       "speech_sample_rate": SAMPLE_RATE}).encode()
     headers = {"api-subscription-key": key, "Content-Type": "application/json"}
     try:
         answer = json.loads(post(URL, body, headers))
@@ -125,44 +176,111 @@ def channel_mode(data: bytes) -> int | None:
     return None
 
 
-def make_small(data: bytes, name: str) -> bytes:
-    """The clip as it is when it's mono and small enough, else made so with the ffmpeg command line."""
-    if channel_mode(data) == MONO and len(data) <= MAX_CLIP_BYTES:
-        return data
+def _ffmpeg(name: str, why: str) -> str:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
-        raise VoiceError(f"{name} is stereo or over {MAX_CLIP_BYTES} bytes, and there's no ffmpeg "
-                         "to make it mono and smaller. Install ffmpeg, or make it mono yourself.")
+        raise VoiceError(f"{name} {why}, and there's no ffmpeg on this computer to do it. Install "
+                         "ffmpeg, or leave out --effect.")
+    return ffmpeg
+
+
+def _encode(ffmpeg: str, data: bytes, audio_filter: str | None) -> bytes:
     with tempfile.TemporaryDirectory() as folder:
         source, target = Path(folder) / "in.mp3", Path(folder) / "out.mp3"
         source.write_bytes(data)
-        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", str(source), "-ac", "1", "-ar",
-                        str(SAMPLE_RATE), "-b:a", "48k", str(target)], check=True)
-        small = target.read_bytes()
-    if len(small) > MAX_CLIP_BYTES:
-        raise VoiceError(f"{name} is still over {MAX_CLIP_BYTES} bytes. Shorten its line.")
-    return small
+        command = [ffmpeg, "-v", "error", "-y", "-i", str(source)]
+        if audio_filter:
+            command += ["-af", audio_filter]
+        command += ["-ac", "1", "-ar", str(SAMPLE_RATE), "-b:a", BIT_RATE, str(target)]
+        subprocess.run(command, check=True)
+        return target.read_bytes()
 
 
-def audition(key: str, data: Mapping, voice: Path, post: Post, out: Callable[[str], None]) -> None:
+def finish(data: bytes, name: str, effect: str = "none") -> bytes:
+    """The clip ready for the game: with its effect, mono and small enough, re-encoded with the
+    ffmpeg command line only when it has to be."""
+    if effect == "haunt":
+        data = _encode(_ffmpeg(name, "needs the haunt effect"), data, HAUNT_FILTER)
+    elif channel_mode(data) != MONO or len(data) > MAX_CLIP_BYTES:
+        data = _encode(_ffmpeg(name, f"is stereo or over {MAX_CLIP_BYTES} bytes"), data, None)
+    if channel_mode(data) != MONO:
+        raise VoiceError(f"{name} isn't mono.")
+    if len(data) > MAX_CLIP_BYTES:
+        raise VoiceError(f"{name} is over {MAX_CLIP_BYTES} bytes. Shorten its line.")
+    return data
+
+
+# Kept for older callers: the checks alone, with no effect.
+def make_small(data: bytes, name: str) -> bytes:
+    return finish(data, name)
+
+
+def measure(path: Path) -> tuple[float | None, float]:
+    """A clip's median voice pitch in hertz (None when none is found) and its length in seconds,
+    decoded with the ffmpeg command line."""
+    import numpy as np
+
+    ffmpeg = _ffmpeg(path.name, "needs measuring")
+    raw = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(MEASURE_RATE),
+                          "-f", "s16le", "-"], check=True, capture_output=True).stdout
+    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float64)
+    seconds = len(samples) / MEASURE_RATE
+    frames = [samples[i:i + FRAME] for i in range(0, len(samples) - FRAME, FRAME // 2)]
+    if not frames:
+        return None, seconds
+    loud = LOUD_SHARE * max(float(np.sqrt(np.mean(f ** 2))) for f in frames)
+    lags = range(MEASURE_RATE // F0_HIGH, MEASURE_RATE // F0_LOW)
+    pitches = []
+    for frame in frames:
+        frame = frame - frame.mean()
+        if float(np.sqrt(np.mean(frame ** 2))) < loud:
+            continue
+        energy = float(np.dot(frame, frame))
+        scores = [float(np.dot(frame[:-lag], frame[lag:])) / energy for lag in lags]
+        best = int(np.argmax(scores))
+        if scores[best] >= VOICED:
+            pitches.append(MEASURE_RATE / lags[best])
+    return (float(np.median(pitches)) if pitches else None), seconds
+
+
+def screen(key: str, data: Mapping, voice: Path, speakers: Sequence[str], post: Post,
+           out: Callable[[str], None]) -> None:
+    folder = voice / "screen"
+    folder.mkdir(parents=True, exist_ok=True)
+    text = line_texts(data)[AUDITION_LINE]
+    rows = []
+    for speaker in speakers:
+        path = folder / f"{AUDITION_LINE}-{speaker}.mp3"
+        path.write_bytes(finish(speak(text, speaker, key, post), path.name))
+        pitch, seconds = measure(path)
+        rows.append((pitch if pitch is not None else float("inf"), speaker, seconds))
+    for pitch, speaker, seconds in sorted(rows):
+        hertz = "no pitch found" if pitch == float("inf") else f"{pitch:5.0f} Hz"
+        out(f"{speaker:28} {hertz}  {len(text.split()) / seconds * 60:4.0f} words a minute")
+
+
+def audition(key: str, data: Mapping, voice: Path, speakers: Sequence[str], post: Post,
+             out: Callable[[str], None], *, pitch: float, pace: float, effect: str) -> None:
     folder = voice / "audition"
     folder.mkdir(parents=True, exist_ok=True)
     text = line_texts(data)[AUDITION_LINE]
-    for speaker in AUDITION_SPEAKERS:
-        path = folder / f"{AUDITION_LINE}-{speaker}.mp3"
-        path.write_bytes(make_small(speak(text, speaker, key, post), path.name))
+    suffix = "" if effect == "none" else f"-{effect}"
+    for speaker in speakers:
+        path = folder / f"{AUDITION_LINE}-{speaker}{suffix}.mp3"
+        path.write_bytes(finish(speak(text, speaker, key, post, pitch=pitch, pace=pace), path.name, effect))
         out(f"Made {path.relative_to(voice.parent)}")
     out("Listen to them, then run again with --speaker <the one you like>.")
 
 
 def make_all(key: str, speaker: str, data: dict, lines: Path, folder: Path, post: Post,
-             out: Callable[[str], None]) -> None:
+             out: Callable[[str], None], *, pitch: float, pace: float, effect: str) -> None:
     for line in data["lines"]:
         path = folder / line["file"]
-        path.write_bytes(make_small(speak(line["text"], speaker, key, post), path.name))
+        clip = speak(line["text"], speaker, key, post, pitch=pitch, pace=pace)
+        path.write_bytes(finish(clip, path.name, effect))
         out(f"Made {path.name} ({path.stat().st_size} bytes)")
-    data["speaker"] = speaker
-    lines.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    data.update({"speaker": speaker, "pitch": pitch, "pace": pace, "effect": effect})
+    write_lines(lines, data)
     out(f"Wrote {speaker} into {lines.name}, so the game plays the clips.")
 
 
@@ -174,32 +292,52 @@ def from_folder(data: dict, lines: Path, folder: Path, voice: Path,
                          "there, named after its id.")
     for line in data["lines"]:
         path = folder / line["file"]
-        path.write_bytes(make_small((voice / line["file"]).read_bytes(), line["file"]))
+        path.write_bytes(finish((voice / line["file"]).read_bytes(), line["file"]))
         out(f"Copied {line['file']} ({path.stat().st_size} bytes)")
     data["speaker"] = data.get("speaker") or "own recording"
-    lines.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_lines(lines, data)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Make Wisp's voice clips for Pumpkin smash.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--screen", action="store_true",
+                       help=f"make {AUDITION_LINE} in every candidate voice, measured, into .voice/screen/")
+    group.add_argument("--audition", action="store_true",
+                       help=f"make {AUDITION_LINE} in a few voices with Wisp's tone, into .voice/audition/")
+    group.add_argument("--speaker", help="make every line in this Sarvam voice")
+    group.add_argument("--from-folder", action="store_true", help="use the clips in .voice/")
+    parser.add_argument("--speakers", help="for --screen or --audition: voices, comma-separated")
+    parser.add_argument("--pitch", type=float, help=f"Sarvam's pitch, default {GHOST_PITCH}")
+    parser.add_argument("--pace", type=float, help=f"Sarvam's pace, default {GHOST_PACE}")
+    parser.add_argument("--effect", choices=EFFECTS, help="haunt adds a light echo (needs ffmpeg)")
+    return parser
 
 
 def main(argv: list[str] | None = None, *, environ: Mapping[str, str] = os.environ,
          post: Post = http_post, lines: Path = LINES, folder: Path = OUT, voice: Path = VOICE,
          env_file: Path = ENV_FILE, out: Callable[[str], None] = print) -> int:
-    parser = argparse.ArgumentParser(description="Make Wisp's voice clips for Pumpkin smash.")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--audition", action="store_true",
-                       help=f"make {AUDITION_LINE} in {len(AUDITION_SPEAKERS)} voices, into .voice/audition/")
-    group.add_argument("--speaker", help="make every line in this Sarvam voice")
-    group.add_argument("--from-folder", action="store_true", help="use the clips in .voice/")
-    args = parser.parse_args(argv)
+    args = _parser().parse_args(argv)
     try:
         data = read_lines(lines)
         if args.from_folder:
             from_folder(data, lines, folder, voice, out)
             return 0
+        # A later run keeps the tone lines.json already names, unless told otherwise.
+        pitch = args.pitch if args.pitch is not None else float(data.get("pitch", GHOST_PITCH))
+        pace = args.pace if args.pace is not None else float(data.get("pace", GHOST_PACE))
+        effect = args.effect or str(data.get("effect", "none"))
+        check_tone(pitch, pace, effect)
+        speakers = tuple(s.strip() for s in args.speakers.split(",") if s.strip()) if args.speakers else None
         key = read_key(environ, env_file)
-        if args.audition:
-            audition(key, data, voice, post, out)
+        if args.screen:
+            screen(key, data, voice, speakers or SCREEN_SPEAKERS, post, out)
+        elif args.audition:
+            audition(key, data, voice, speakers or AUDITION_SPEAKERS, post, out, pitch=pitch,
+                     pace=pace, effect=effect)
         else:
-            make_all(key, args.speaker, data, lines, folder, post, out)
+            make_all(key, args.speaker, data, lines, folder, post, out, pitch=pitch, pace=pace,
+                     effect=effect)
     except VoiceError as error:
         print(f"make_voice: {error}", file=sys.stderr)
         return 1

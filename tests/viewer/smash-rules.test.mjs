@@ -14,7 +14,9 @@ import {
 import {
     HOP_HEIGHT, HOP_SECONDS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, readLayout, seat,
 } from '../../app/viewer/smash-layout.js';
-import { DEFAULT_LINES, INTRO, lineSeconds, readLines, starText } from '../../app/viewer/smash-story.js';
+import {
+    CAPTION_LINGER_MS, CAPTION_SPEAKER, DEFAULT_LINES, INTRO, lineSeconds, readLines, starText,
+} from '../../app/viewer/smash-story.js';
 
 const VIEWER = new URL('../../app/viewer/', import.meta.url);
 const json = (name) => JSON.parse(readFileSync(new URL(name, VIEWER), 'utf8'));
@@ -412,6 +414,19 @@ test("Wisp's lines in lines.json are the game's lines, each with its clip", () =
     assert.equal(readLines(null, base).intro_2.url, null);
     assert.equal(readLines(null, base).intro_2.text, DEFAULT_LINES.intro_2);
     assert.ok(lineSeconds('Three, two, one, go!') >= 1.4 && lineSeconds('x'.repeat(100)) > lineSeconds('x'));
+});
+
+test('every spoken line is captioned in time with the voice, and with the sound off too', () => {
+    assert.equal(CAPTION_SPEAKER, 'Wisp');
+    assert.ok(CAPTION_LINGER_MS > 0 && CAPTION_LINGER_MS < 2000);
+    const story = readFileSync(new URL('smash-story.js', VIEWER), 'utf8');
+    const say = story.slice(story.indexOf('const sayLine'), story.indexOf('const muteButton'));
+    // The caption goes up before the sound starts or the muted wait begins, and comes down after.
+    assert.ok(say.indexOf('showCaption(line.text)') < say.indexOf('if (muted() || !line.url)'));
+    assert.match(say, /hideCaption\(CAPTION_LINGER_MS\)/);
+    assert.doesNotMatch(story, /smash-bubble/);
+    const css = readFileSync(new URL('smash.css', VIEWER), 'utf8');
+    assert.match(css, /\.smash-caption \{/);
 });
 
 test('no line, rule or layout talks of shooting, guns or killing, and Wisp is never a target', () => {

@@ -164,18 +164,33 @@
   0%, 100% { translate: 0 0; }
   50% { translate: 0 -10px; }
 }
-.smash-bubble {
+/* The captions: what Wisp says, along the bottom in time with the voice, in large, plain,
+   high-contrast text for every listener. */
+.smash-caption {
   position: absolute;
-  top: calc(50% - 22vh - 5.5rem);
-  left: calc(50% - 28vw + 4rem);
-  max-width: min(22rem, 70vw);
+  z-index: 2;
+  left: 50%;
+  bottom: 3.4rem;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(44rem, calc(100% - 2rem));
   margin: 0;
-  padding: 0.7rem 1rem;
-  border-radius: 1rem 1rem 1rem 0.2rem;
-  background: rgba(255, 246, 228, 0.95);
-  color: #3b1d0c;
-  font: italic 600 1.05rem/1.35 Georgia, "Palatino Linotype", "Book Antiqua", serif;
-  box-shadow: 0 0 24px rgba(255, 170, 80, 0.45);
+  padding: 0.55rem 1rem;
+  border-radius: 0.5rem;
+  background: rgba(12, 6, 20, 0.86);
+  color: #fffaf0;
+  font: 600 clamp(1rem, 2.2vmin, 1.25rem)/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+.smash-caption-who {
+  margin-right: 0.5em;
+  color: #ffae63;
+  font-weight: 800;
+}
+.smash-caption-who::after {
+  content: ":";
 }
 
 /* The haunted paper: torn parchment that glows softly, unrolls from the top and sways a little.
@@ -302,11 +317,7 @@
   font-weight: 700;
   text-align: center;
 }
-.smash-said {
-  margin: 0.6rem 0 0;
-  font: italic 1.02rem/1.45 Georgia, "Palatino Linotype", serif;
-  text-align: center;
-}
+
 
 /* The 3-2-1. */
 .smash-count {

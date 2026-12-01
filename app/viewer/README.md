@@ -49,7 +49,7 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 - **Where things go:** a scene's Layout (`game/lantern-room.json` for the Lantern Room, or a showcase entry's own) lists pumpkin spots with their surface normals, candy bowl spots, where Wisp floats in from, where a game starts and the play bounds. A pumpkin sits one radius out from its spot along the normal. With no Layout, the spots come from `smash-place.js`: near the filmed path, short of the first wall and spread out.
 - **Wisp** lives on the page, never in the scene, so a throw can never reach it. There's no shooting, no guns and no killing: you throw candy corn and smash pumpkins.
 - **Walls and light:** the splat's centres are counted into a grid of cubes, and a cube with enough splats in it is solid, leaving out floaters and fog. You bump into walls, a candy corn stops at the first one, and gravity holds you to the floor. The room is dimmed and lit through the engine's `gsplatModifyVS` chunk, with flickering orange light from every pumpkin.
-- **Shapes and sound:** the pumpkins, lanterns, bowls, candy corn, bursts and your body are made in code as instanced meshes, and the throw, smash and glass sounds with Web Audio. The voice is mp3 clips in `audio/`, played through one audio element after the Play click, with the words always on the paper or in Wisp's bubble.
+- **Shapes and sound:** the pumpkins, lanterns, bowls, candy corn, bursts and your body are made in code as instanced meshes, and the throw, smash and glass sounds with Web Audio. The voice is mp3 clips in `audio/`, played through one audio element after the Play click, with every line also captioned along the bottom in time with the voice, and with the sound off too.
 
 ## Files
 

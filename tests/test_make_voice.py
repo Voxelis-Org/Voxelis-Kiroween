@@ -63,14 +63,54 @@ def test_the_request_is_bulbul_v4_flash_in_en_in_with_the_key_in_its_header(worl
     assert len(sarvam.calls) == len(data["lines"]) == 12
     url, body, headers = sarvam.calls[0]
     assert url == "https://api.sarvam.ai/text-to-speech"
+    # Wisp's tone: a little deeper and slower than the voice's own, for listeners everywhere.
     assert body == {"text": "Boo! Welcome to my haunted room. I'm Wisp.", "language_code": "en-IN",
-                    "model": "bulbul:v4-flash", "speaker": "aditi_en_stories",
-                    "output_audio_codec": "mp3", "speech_sample_rate": 22050}
+                    "model": "bulbul:v4-flash", "speaker": "aditi_en_stories", "pitch": -0.2,
+                    "pace": 0.88, "output_audio_codec": "mp3", "speech_sample_rate": 22050}
     assert headers["api-subscription-key"] == KEY
     for line in data["lines"]:
         assert (world["folder"] / line["file"]).read_bytes() == MONO_CLIP
-    assert data["speaker"] == "aditi_en_stories"
+    assert (data["speaker"], data["pitch"], data["pace"], data["effect"]) == (
+        "aditi_en_stories", -0.2, 0.88, "none")
     assert KEY not in "\n".join(said) and KEY not in world["lines"].read_text(encoding="utf-8")
+
+
+def test_a_later_run_keeps_the_tone_lines_json_names_unless_told_otherwise(world) -> None:
+    run(world, ["--speaker", "varun_en_suspense", "--pitch", "-0.3", "--pace", "0.9"])
+    sarvam = FakeSarvam()
+    run(world, ["--speaker", "varun_en_suspense"], post=sarvam)
+    assert {(b["pitch"], b["pace"]) for _, b, _ in sarvam.calls} == {(-0.3, 0.9)}
+
+
+@pytest.mark.parametrize("argv", [["--pitch", "-0.6"], ["--pitch", "0.51"], ["--pace", "0.4"],
+                                  ["--pace", "2.5"]])
+def test_a_tone_outside_sarvams_ranges_is_refused_before_any_call(world, argv, capsys) -> None:
+    sarvam = FakeSarvam()
+    assert run(world, ["--audition", *argv], post=sarvam)[0] == 1
+    assert sarvam.calls == [] and "Sarvam's range" in capsys.readouterr().err
+
+
+def test_the_haunt_effect_runs_the_echo_filter_through_ffmpeg(world, monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(make_voice.shutil, "which", lambda name: "ffmpeg")
+    monkeypatch.setattr(make_voice, "_encode", lambda ffmpeg, data, audio_filter: seen.append(audio_filter) or MONO_CLIP)
+    code, said = run(world, ["--audition", "--effect", "haunt"])
+    assert code == 0 and seen == [make_voice.HAUNT_FILTER] * len(make_voice.AUDITION_SPEAKERS)
+    assert "aecho" in make_voice.HAUNT_FILTER and "loudnorm" in make_voice.HAUNT_FILTER
+    assert all(name.endswith("-haunt.mp3") for name in (p.name for p in (world["voice"] / "audition").iterdir()))
+    monkeypatch.setattr(make_voice.shutil, "which", lambda name: None)
+    with pytest.raises(make_voice.VoiceError, match="ffmpeg"):
+        make_voice.finish(MONO_CLIP, "a.mp3", "haunt")
+
+
+def test_the_screen_lists_the_voices_deepest_first(world, monkeypatch) -> None:
+    pitches = {"low": 80.0, "mid": 120.0, "high": 220.0}
+    monkeypatch.setattr(make_voice, "measure", lambda path: (pitches[path.stem.split("-")[1]], 4.0))
+    code, said = run(world, ["--screen", "--speakers", "high,low,mid"])
+    assert code == 0
+    assert [line.split()[0] for line in said] == ["low", "mid", "high"]
+    assert "80 Hz" in said[0]
+    assert set(make_voice.AUDITION_SPEAKERS) <= set(make_voice.SCREEN_SPEAKERS)
 
 
 def test_the_audition_makes_intro_1_in_three_storyteller_voices(world) -> None:

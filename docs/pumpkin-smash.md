@@ -54,4 +54,4 @@ The website checks a showcase entry's layout when its owner saves it (size, spot
 
 ## Changing the words
 
-Wisp's lines are `app/viewer/audio/lines.json`. Edit the `text`, then make the clips again with `uv run python scripts/make_voice.py --speaker <id>` (see its `--help`), and update `DEFAULT_LINES` in `smash-story.js` to match: a test checks they agree. The lines never mention shooting, guns or killing, and a test checks that too.
+Wisp's lines are `app/viewer/audio/lines.json`. Edit the `text`, then make the clips again with `uv run python scripts/make_voice.py --speaker <id>` (see its `--help`). It keeps the voice, tone and effect `lines.json` names, so the new clip matches the rest. Wisp is a deep, slow ghost for an international audience: keep lines short, with plain words and commas for pauses, because Bulbul v4 Flash has no SSML. Every line is captioned in the game, and update `DEFAULT_LINES` in `smash-story.js` to match: a test checks they agree. The lines never mention shooting, guns or killing, and a test checks that too.

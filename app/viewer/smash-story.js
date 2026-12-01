@@ -26,6 +26,9 @@ export const DEFAULT_LINES = Object.freeze({
     end_try: 'The pumpkins won this round. Want another go?',
 });
 export const INTRO = ['intro_1', 'intro_2', 'intro_3', 'intro_4', 'intro_5', 'intro_6'];
+// Who the captions name, and how long a caption stays up after its line ends, in milliseconds.
+export const CAPTION_SPEAKER = 'Wisp';
+export const CAPTION_LINGER_MS = 600;
 
 // How long a line stays up without its clip, in seconds: about how long it takes to say.
 export function lineSeconds(text) {
@@ -95,9 +98,14 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     const wisp = element('img', 'smash-wisp');
     wisp.src = new URL('./wisp.svg', base).href;
     wisp.alt = 'Wisp the ghost';
-    const bubble = element('p', 'smash-bubble');
-    bubble.setAttribute('aria-live', 'polite');
-    bubble.hidden = true;
+    // The captions: whatever Wisp is saying, along the bottom, in time with the voice, and with
+    // the sound off too, so every listener can follow, whatever their first language.
+    const caption = element('p', 'smash-caption');
+    caption.setAttribute('aria-live', 'polite');
+    caption.hidden = true;
+    const captionWho = element('span', 'smash-caption-who', CAPTION_SPEAKER);
+    const captionText = element('span', 'smash-caption-text');
+    caption.append(captionWho, captionText);
     const paper = element('section', 'smash-paper');
     paper.setAttribute('aria-label', 'Pumpkin smash');
     const paperWrap = element('div', 'smash-paper-wrap');
@@ -106,7 +114,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     const count = element('p', 'smash-count');
     count.setAttribute('aria-live', 'assertive');
     count.hidden = true;
-    layer.append(wisp, bubble, paperWrap, count);
+    layer.append(wisp, paperWrap, count, caption);
     container.append(layer);
     if (still) {
         layer.classList.add('is-still');
@@ -118,6 +126,20 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     let timer = 0;
     let waiting = null;
     let sayTimer = 0;
+    let captionTimer = 0;
+
+    const showCaption = (text) => {
+        clearTimeout(captionTimer);
+        captionText.textContent = text;
+        caption.hidden = text === '';
+    };
+    // The caption stays up a moment after the voice ends, so a slow reader finishes it.
+    const hideCaption = (after = 0) => {
+        clearTimeout(captionTimer);
+        captionTimer = setTimeout(() => {
+            caption.hidden = true;
+        }, after);
+    };
 
     const stopVoice = () => {
         token += 1;
@@ -125,6 +147,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         voice.pause();
         waiting?.();
         waiting = null;
+        hideCaption();
     };
 
     // Says one line and resolves once it's done: when its clip ends, or after lineSeconds when
@@ -134,9 +157,13 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         const mine = token;
         const line = lines[id] ?? { text: '', url: '' };
         let done = false;
+        showCaption(line.text);
         const finish = () => {
             if (!done) {
                 done = true;
+                if (mine === token) {
+                    hideCaption(CAPTION_LINGER_MS);
+                }
                 clearTimeout(timer);
                 voice.onended = null;
                 voice.onerror = null;
@@ -200,7 +227,6 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         stopVoice();
         layer.hidden = true;
         paperWrap.hidden = true;
-        bubble.hidden = true;
         count.hidden = true;
         wisp.classList.remove('is-in');
         layer.classList.remove('is-reading', 'is-sheet');
@@ -275,16 +301,13 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
             }
         },
 
-        // Wisp pops in with a line, between rounds, and goes again after seconds.
+        // Wisp pops in with a line, between rounds, with its caption, and goes again after seconds.
         say(id, seconds) {
             layer.hidden = false;
-            bubble.textContent = lines[id]?.text ?? '';
-            bubble.hidden = false;
             bringWisp('is-pop');
             sayLine(id);
             clearTimeout(sayTimer);
             sayTimer = setTimeout(() => {
-                bubble.hidden = true;
                 wisp.classList.remove('is-in');
             }, seconds * 1000);
         },
@@ -308,12 +331,11 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
                 table.append(row);
             });
             const bestLine = element('p', 'smash-best', isNew ? `New best here: ${best}!` : `Best here: ${best}`);
-            const said = element('p', 'smash-said', lines[line]?.text ?? '');
             const again = button('Play again', 'is-main');
             const back = button('Back to exploring', '');
             const actions = element('div', 'smash-paper-actions');
             actions.append(again, back, muteButton());
-            paper.replaceChildren(title, starLine, total, table, bestLine, said, actions);
+            paper.replaceChildren(title, starLine, total, table, bestLine, actions);
             paperWrap.hidden = false;
             paperWrap.classList.remove('is-unrolled');
             requestAnimationFrame(() => requestAnimationFrame(() => paperWrap.classList.add('is-unrolled')));
@@ -338,6 +360,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         destroy() {
             stopVoice();
             clearTimeout(sayTimer);
+            clearTimeout(captionTimer);
             voice.removeAttribute('src');
             layer.remove();
         },
