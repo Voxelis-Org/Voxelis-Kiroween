@@ -862,8 +862,8 @@ min_gpu_memory_gb = 24
 [train.default]
 # Iterations the step trains for.
 steps = 15000
-# Most splats the step trains, MCMC's cap.
-max_splats = 2000000
+# Most splats the step trains, MCMC's cap. 1M, not 2M: on an earlier video of the same room, 1M scored 25.48 dB held out against 25.49 and drew at 29.9 fps against 20.8 on a MacBook Air M1.
+max_splats = 1000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 24
 
