@@ -44,8 +44,8 @@ as the Depth_Step would from fits with a scale of 1 and an offset of 0. plane_pr
 the first three images the plane's inverse depth and normal at a Prior_Size of 8 x 6, half the
 Training_Size, with one stored pixel left with no prior, and the fourth image gets no Prior.
 Writing the Priors here keeps these tests off the Depth_Step and its stand-in. The oracles are
-written here: the Brightness_Gradient from A12's formula and the taps from Req 10.6's, in
-Fractions. The broken Prior_Sets are that one with its depth.json cut short, and one written
+written here: the Brightness_Gradient from A12's formula and the stored pixel under each
+training pixel's centre from Req 10.6's, in Fractions. The broken Prior_Sets are that one with its depth.json cut short, and one written
 for an earlier camera solve, in which the second image sat 0.01 further along x. The runs with
 no depth.json, with no work/depth/ at all or with only Prior_Files in it, use the default scene,
 so their reports hold exactly the splat-training spec's counts, timings and warnings.
@@ -434,8 +434,8 @@ def test_a_nan_splat_from_the_trainer_is_dropped_with_the_warning_and_the_run_is
 
 # Training with and without depth priors (depth-priors spec, Req 10.1–10.4, 10.8, 14.3, 14.5)
 
-# The plane scene's Prior_Size here: half its 16 x 12 Training_Size on each side, so a training
-# pixel's bilinear sample draws on two stored pixels across and two down, and the scene's taps
+# The plane scene's Prior_Size here: half its 16 x 12 Training_Size on each side, so each stored
+# pixel is under the centres of two training pixels across and two down, and the scene's taps
 # show which Prior_Size they were worked out for.
 PRIOR_WIDTH, PRIOR_HEIGHT = PLANE_CAMERA.width // 2, PLANE_CAMERA.height // 2
 # The stored pixel, (x, y), where MoGe found no geometry in every Prior, so it has no prior.
@@ -551,34 +551,11 @@ def gradient_of(pixels: np.ndarray) -> np.ndarray:
     return np.hypot(across, down).astype(np.float32)
 
 
-def taps_oracle(stored: int, target: int) -> tuple[list[int], list[int], list[float], list[int]]:
-    """The taps of one axis from `stored` pixels up to `target`, with pixel centres aligned
-    (Req 10.6), in Fractions: training pixel X's centre sits at c = (X + 1/2) · S / T stored
-    pixels, so its sample is at c − 1/2, clamped at 0. i0 is that place's floor, i1 the next
-    pixel but no further than the last, and w1 the place's fraction, or 0 where i1 is i0. The
-    nearest stored pixel is the one under c. Gives i0, i1, w1 and the nearest, one per X."""
-    first, second, weight, nearest = [], [], [], []
-    for x in range(target):
-        centre = Fraction(2 * x + 1, 2 * target) * stored
-        place = max(centre - Fraction(1, 2), Fraction(0))
-        low = math.floor(place)
-        high = min(low + 1, stored - 1)
-        first.append(low)
-        second.append(high)
-        weight.append(float(place - low) if high > low else 0.0)
-        nearest.append(math.floor(centre))
-    return first, second, weight, nearest
-
-
-def assert_taps(axis: tuple[np.ndarray, np.ndarray, np.ndarray], nearest: np.ndarray,
-                stored: int, target: int) -> None:
-    """Check one axis of a Scene's PriorTaps, (i0, i1, w1) and the nearest stored pixels, against
-    taps_oracle(stored, target)."""
-    first, second, weight, closest = taps_oracle(stored, target)
-    assert np.array_equal(axis[0], first)
-    assert np.array_equal(axis[1], second)
-    assert np.array_equal(axis[2], np.array(weight, dtype=np.float32))
-    assert np.array_equal(nearest, closest)
+def nearest_oracle(stored: int, target: int) -> list[int]:
+    """The stored pixel under each of `target` training pixels' centres, with pixel centres
+    aligned (Req 10.6), in Fractions: training pixel X's centre sits at c = (X + 1/2) · S / T
+    stored pixels, and the stored pixel under it is c's floor."""
+    return [math.floor(Fraction(2 * x + 1, 2 * target) * stored) for x in range(target)]
 
 
 def test_a_prior_set_gives_the_trainer_each_prior_views_prior_and_gradient_and_the_taps(
@@ -612,8 +589,8 @@ def test_a_prior_set_gives_the_trainer_each_prior_views_prior_and_gradient_and_t
     ramp = next(view for view in scene.views if view.name == RAMP_IMAGE)
     assert ramp.prior.gradient.max() > 0
     # The taps scale the index's 8 x 6 Prior_Size up to the 16 x 12 Training_Size (Req 10.6).
-    assert_taps(scene.taps.rows, scene.taps.nearest_rows, PRIOR_HEIGHT, scene.height)
-    assert_taps(scene.taps.columns, scene.taps.nearest_columns, PRIOR_WIDTH, scene.width)
+    assert np.array_equal(scene.taps.nearest_rows, nearest_oracle(PRIOR_HEIGHT, scene.height))
+    assert np.array_equal(scene.taps.nearest_columns, nearest_oracle(PRIOR_WIDTH, scene.width))
 
 
 def cut_index_short(job_id: str) -> None:

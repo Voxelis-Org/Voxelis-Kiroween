@@ -633,15 +633,14 @@ PRIOR_TRAIN_KEYS = ("plain_gradient", "depth_gradient_falloff", "depth_weight_st
 # The five Prior_Terms the Trainer adds to the Loss_Table with a Prior_Set (Req 13.1).
 PRIOR_TERMS = ("depth", "normal", "flatten", "depth_normal", "normal_consistency")
 # The scale-up of a Prior to the Training_Size and the Prior_Pixels (Req 10.6, 10.7).
-SCALE_UP_PHRASES = ("scaled up bilinearly", "unit length", "scaled up nearest-neighbour",
-                    "counts as a prior pixel")
+SCALE_UP_PHRASES = ("unit length", "scaled up nearest-neighbour", "counts as a prior pixel")
 
 
 def test_the_train_section_names_the_prior_keys_and_counts_and_depth_names_the_scale_up() -> None:
     """Depth-priors spec, Req 17.2, 17.3, 17.9: ## Step: train names every new key of the real
     [train], the five Prior_Terms, the prior index, counts.prior_images,
     counts.backprojected_splats and the Req 10.3 warning, and the depth section's What it writes
-    part names the bilinear and nearest-neighbour scale-up."""
+    part names the nearest-neighbour scale-up."""
     real = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     absent = [key for key in PRIOR_TRAIN_KEYS if key not in real]
     assert not absent, f"The real [train] should hold {absent}"

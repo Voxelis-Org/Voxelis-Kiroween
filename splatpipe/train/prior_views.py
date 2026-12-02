@@ -15,24 +15,23 @@ functions (depth-priors spec, Req 10.6, 10.7, 10.9 and 11).
 - edge_weight (Req 11.5): the Edge_Weight w = exp(−depth_gradient_falloff × (|across| + |down|)).
 - depth_weight (Req 11.5, D2): w × max(depth_weight_floor × w, rate) on every pixel, with rate the
   Iteration's Depth_Schedule value, as the reference run of IMG_0653 weighed its depth loss.
-- upscale_taps and prior_taps (Req 10.6): the scale-up from the Prior_Size to the Training_Size,
-  one axis at a time, worked out in integers with pixel centres aligned. Training pixel X of T,
-  centred at (X + 0.5) / T of the edge, sits at stored coordinate (X + 0.5) · S / T − 0.5 of S
-  stored pixels, as COLMAP and MoGe place pixel centres. The nearest stored pixel is the one
-  under the training pixel's centre, (2X + 1) · S // (2T), as scene.keep_mask takes it.
-- upscale (Req 10.6): bilinear sampling of an (h, w) or (h, w, 3) Prior array at the Training_Size.
-  The Trainer sets each scaled-up normal to unit length itself.
-- prior_pixel_mask (Req 10.7, A13): the Prior_Pixels of a view: not Masked_Pixels, a true mask
-  at the nearest stored pixel, and a true mask at every stored pixel the bilinear sample draws on
-  with a weight above 0, so the 0s outside MoGe's mask never blend into the depth.
+- prior_taps (Req 10.6): the scale-up from the Prior_Size to the Training_Size, one axis at a
+  time, worked out in integers with pixel centres aligned. Training pixel X of T, centred at
+  (X + 0.5) / T of the edge, takes the stored pixel under its centre, (2X + 1) · S // (2T) of S
+  stored pixels, as COLMAP and MoGe place pixel centres and as scene.keep_mask takes it.
+- upscale (Req 10.6): nearest-neighbour sampling of an (h, w) or (h, w, 3) Prior array at the
+  Training_Size, as the reference run of IMG_0653 scaled its priors up. The Trainer sets each
+  scaled-up normal to unit length itself.
+- prior_pixel_mask (Req 10.7, A13): the Prior_Pixels of a view: not Masked_Pixels, with a true
+  mask at the stored pixel under the centre, so the 0s outside MoGe's mask never reach the depth.
 - view_prior (Req 10.8): a Prior_View's Prior as read, at the Prior_Size, and its
   Brightness_Gradient and Brightness_Edges at the Training_Size, for the view's View_Record.
 
 plain_pixels, edge_weight, depth_weight, upscale and prior_pixel_mask use only indexing,
 comparisons, arithmetic and, through `xp`, exp and where, so they take numpy arrays on the CPU
 and torch tensors on the GPU alike. The Trainer calls these same functions, so the rule the Test_Suite
-tests is the rule the Trainer uses (Req 11.7). The taps are numpy arrays here, and the Trainer
-can make a PriorTaps of tensors from them.
+tests is the rule the Trainer uses (Req 11.7). The taps are numpy index maps here, and the
+Trainer can make a PriorTaps of tensors from them.
 
 This module imports only the standard library, numpy and cv2, and from splatpipe only
 splatpipe.train.priors and splatpipe.train.settings for their types. It imports no torch.
@@ -117,36 +116,12 @@ def depth_weight(rate: float, weight: Array, settings: TrainSettings, xp: Any = 
 
 @dataclass(frozen=True)
 class PriorTaps:
-    """The scale-up from the Prior_Size to the Training_Size H × W, one axis each (Req 10.6).
+    """The scale-up from the Prior_Size to the Training_Size H × W, one axis each (Req 10.6):
+    the stored pixel under each training pixel's centre, which every Prior array is sampled at.
+    Until December 2026 each axis also held the taps of a bilinear sample."""
 
-    Each axis holds i0 and i1, the two stored pixels a training pixel's bilinear sample draws on,
-    and w1, the weight of i1, so i0's weight is 1 − w1. The nearest stored pixels are the ones
-    under each training pixel's centre, which the mask is sampled at.
-    """
-
-    rows: tuple[np.ndarray, np.ndarray, np.ndarray]  # i0, i1 int64 (H,), w1 float32 (H,)
-    columns: tuple[np.ndarray, np.ndarray, np.ndarray]  # i0, i1 int64 (W,), w1 float32 (W,)
     nearest_rows: np.ndarray  # (H,) int64
     nearest_columns: np.ndarray  # (W,) int64
-
-
-def upscale_taps(stored: int, target: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The bilinear taps of one axis, from `stored` pixels to `target` pixels, as (i0, i1, w1):
-    int64, int64 and float32 arrays of `target` values (Req 10.6).
-
-    Training pixel X sits at stored coordinate (X + 0.5) · S / T − 0.5, which is q / (2T) with
-    q = (2X + 1) · S − T, worked out in integers. Where q ≤ 0, i0 is 0 and w1 is 0, the clamp at
-    the first pixel. Elsewhere i0 is q // (2T) and w1 is (q mod 2T) / (2T), rounded to float32.
-    i1 is min(i0 + 1, S − 1), and w1 is 0 where i1 is i0, the clamp at the last pixel.
-    """
-    span = 2 * target
-    q = (2 * np.arange(target, dtype=np.int64) + 1) * stored - target
-    inside = q > 0
-    first = np.where(inside, q // span, 0)
-    remainder = np.where(inside, q % span, 0)
-    second = np.minimum(first + 1, stored - 1)
-    remainder[second == first] = 0
-    return first, second, (remainder / span).astype(np.float32)
 
 
 def _nearest(stored: int, target: int) -> np.ndarray:
@@ -158,53 +133,27 @@ def _nearest(stored: int, target: int) -> np.ndarray:
 def prior_taps(prior_width: int, prior_height: int, width: int, height: int) -> PriorTaps:
     """The PriorTaps from the Prior_Size `prior_width` × `prior_height` to the Training_Size
     `width` × `height`."""
-    return PriorTaps(rows=upscale_taps(prior_height, height),
-                     columns=upscale_taps(prior_width, width),
-                     nearest_rows=_nearest(prior_height, height),
+    return PriorTaps(nearest_rows=_nearest(prior_height, height),
                      nearest_columns=_nearest(prior_width, width))
 
 
-def _grid(taps: PriorTaps) -> tuple[Array, Array, Array, Array]:
-    """The four tap index arrays shaped to broadcast to (H, W): i0 and i1 of the rows as (H, 1),
-    and of the columns as (1, W)."""
-    (r0, r1, _), (c0, c1, _) = taps.rows, taps.columns
-    return r0[:, None], r1[:, None], c0[None, :], c1[None, :]
-
-
 def upscale(stored: Array, taps: PriorTaps) -> Array:
-    """The (h, w) or (h, w, 3) Prior array `stored`, sampled bilinearly at the Training_Size H × W
-    (Req 10.6).
-
-    The four taps are gathered with broadcast index arrays and blended across, then down:
-    top = a·(1 − wc) + b·wc, bottom = c·(1 − wc) + d·wc and value = top·(1 − wr) + bottom·wr, with
-    the weights shaped to broadcast over a channel axis.
-    """
-    rows0, rows1, columns0, columns1 = _grid(taps)
-    channels = (1,) * (stored.ndim - 2)
-    down = taps.rows[2].reshape((-1, 1, *channels))
-    across = taps.columns[2].reshape((1, -1, *channels))
-    top = stored[rows0, columns0] * (1 - across) + stored[rows0, columns1] * across
-    bottom = stored[rows1, columns0] * (1 - across) + stored[rows1, columns1] * across
-    return top * (1 - down) + bottom * down
+    """The (h, w) or (h, w, 3) Prior array `stored`, sampled nearest-neighbour at the
+    Training_Size H × W (Req 10.6): each training pixel takes the stored pixel under its centre,
+    gathered with broadcast index arrays, so no two stored pixels blend. The reference run of
+    IMG_0653 scaled its priors up this way. Until December 2026 inverse_depth and normal were
+    sampled bilinearly."""
+    return stored[taps.nearest_rows[:, None], taps.nearest_columns[None, :]]
 
 
 def prior_pixel_mask(mask: Array, keep: Array | None, taps: PriorTaps) -> Array:
     """The (H, W) bool Prior_Pixels of a view whose Prior has the (h, w) bool `mask` (Req 10.7).
 
     A training pixel is a Prior_Pixel when it isn't a Masked_Pixel, True in `keep`, or any pixel
-    when `keep` is None because the view has no Mask_File; when the stored pixel under its centre
-    has a Prior; and when every stored pixel its bilinear sample draws on with a weight above 0
-    has one. i0's weight, 1 − w1, is always above 0, and i1's is w1, so a stored pixel with no
-    Prior and a weight of 0 doesn't count (A13).
+    when `keep` is None because the view has no Mask_File, and when the stored pixel under its
+    centre, whose values upscale gives it, has a Prior (A13).
     """
-    rows0, rows1, columns0, columns1 = _grid(taps)
-    no_down = (taps.rows[2] == 0)[:, None]
-    no_across = (taps.columns[2] == 0)[None, :]
-    found = (mask[rows0, columns0]
-             & (no_across | mask[rows0, columns1])
-             & (no_down | mask[rows1, columns0])
-             & (no_down | no_across | mask[rows1, columns1])
-             & mask[taps.nearest_rows[:, None], taps.nearest_columns[None, :]])
+    found = upscale(mask, taps)
     return found if keep is None else found & keep
 
 

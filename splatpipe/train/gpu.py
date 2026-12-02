@@ -192,8 +192,8 @@ class _View:
     prior: _ViewPrior | None  # its Prior on the GPU, None for an empty prior
 
 
-# The scene's PriorTaps with its arrays as tensors on the GPU: the index maps int64 and the
-# weights float32. prior_views' upscale and prior_pixel_mask take them as they take numpy arrays.
+# The scene's PriorTaps with its index maps as int64 tensors on the GPU. prior_views' upscale
+# and prior_pixel_mask take them as they take numpy arrays.
 _Taps = PriorTaps
 
 
@@ -348,19 +348,10 @@ def _prior_set_up(scene: Scene, settings: TrainSettings
 
 
 def _taps_on_gpu(taps: PriorTaps) -> _Taps:
-    """`taps` with each index map as an int64 tensor and each weight as a float32 tensor on the
-    GPU, uploaded once (depth-priors spec, Req 10.6)."""
-    return PriorTaps(rows=_axis_on_gpu(taps.rows), columns=_axis_on_gpu(taps.columns),
-                     nearest_rows=_on_gpu(taps.nearest_rows, torch.int64),
+    """`taps` with each index map as an int64 tensor on the GPU, uploaded once (depth-priors
+    spec, Req 10.6)."""
+    return PriorTaps(nearest_rows=_on_gpu(taps.nearest_rows, torch.int64),
                      nearest_columns=_on_gpu(taps.nearest_columns, torch.int64))
-
-
-def _axis_on_gpu(axis: tuple[np.ndarray, np.ndarray, np.ndarray]
-                 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """One axis' taps, (i0, i1, w1), on the GPU as int64, int64 and float32."""
-    first, second, weight = axis
-    return (_on_gpu(first, torch.int64), _on_gpu(second, torch.int64),
-            _on_gpu(weight, torch.float32))
 
 
 def _rays(scene: Scene) -> torch.Tensor:
@@ -417,7 +408,9 @@ def _iterate(run: _Training, i: int, view: _View) -> None:
     on = active_terms(i, run.settings, run.has_priors, view.prior is not None)
     rgb, depth, info = _render(run, i, view, with_depth=view.prior is not None)
     fix = run.exposure[view.index]
-    corrected = rgb @ fix[:, :3].T + fix[:, 3]  # A·c + b at every pixel (Req 6.2)
+    # A·c + b at every pixel, clamped to the colour range 0 to 1 before the loss, as the reference
+    # run of IMG_0653 clamped its render (Req 6.2).
+    corrected = (rgb @ fix[:, :3].T + fix[:, 3]).clamp(0.0, 1.0)
     target = view.pixels.float() / 255
     # The render gives a Rendered_Depth exactly on a Prior_View.
     prior = None if depth is None else _prior_inputs(run, i, view, depth, on)
@@ -481,7 +474,7 @@ def _prior_inputs(run: _Training, i: int, view: _View, depth: torch.Tensor,
     11.5, 11.7, 13.10).
 
     prior_views' own functions run on the GPU's tensors: upscale scales the Prior up to the
-    Training_Size, its inverse_depth set to 1 outside the Prior_Pixels so no division there can
+    Training_Size nearest-neighbour, its inverse_depth set to 1 outside the Prior_Pixels so no division there can
     give an infinity, and its normal set to unit length with the safe step; prior_pixel_mask
     gives the Prior_Pixels with the view's keep mask; and depth_weight gives the Depth_Weight at
     Iteration i's Depth_Schedule value. The Normal_Render, with the pixels whose alpha is above
@@ -694,14 +687,12 @@ def _erank(inputs: _Inputs) -> torch.Tensor:
     finite for any finite log scale. So q · log q is 0 where q underflows to 0, and so is its
     gradient. erank = exp(−Σ q log q) is at least 1, so erank − 1 + erank_epsilon is at least
     erank_epsilon and its log is finite. The term is the mean over splats of
-    max(−log(erank − 1 + erank_epsilon), 0) + the splat's smallest scale divided by the
-    Scene_Extent (D7).
+    max(−log(erank − 1 + erank_epsilon), 0), as the reference run of IMG_0653 took it. Until
+    December 2026 it also added the splat's smallest scale divided by the Scene_Extent (D7).
     """
-    log_scales = inputs.params["scales"]
-    log_q = torch.log_softmax(2 * log_scales, dim=-1)
+    log_q = torch.log_softmax(2 * inputs.params["scales"], dim=-1)
     erank = torch.exp(-(log_q.exp() * log_q).sum(dim=-1))
-    penalty = torch.clamp(-torch.log(erank - 1 + inputs.settings.erank_epsilon), min=0)
-    return (penalty + torch.exp(log_scales).min(dim=-1).values / inputs.extent).mean()
+    return torch.clamp(-torch.log(erank - 1 + inputs.settings.erank_epsilon), min=0).mean()
 
 
 # The Prior_Terms, written fresh from the depth-priors spec's Requirement 13 (Req 13.17). The

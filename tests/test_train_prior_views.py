@@ -5,8 +5,8 @@ Every input is built in the test: a few RGB colours, small Brightness arrays wri
 masks of a few stored pixels and the sizes 2 to 4, 3 to 7 and 4 to 4 (Req 18.1, 18.13). Each
 oracle is worked out here and never calls the function it checks: OpenCV's own grey conversion
 for the Brightness, central differences with clamped indices for the Brightness_Gradient, and
-Fractions for where each training pixel's centre sits among the stored pixels, the weights of
-its bilinear sample and the stored pixel under its centre (Req 10.6, 10.7, 10.9).
+Fractions for the stored pixel under each training pixel's centre, which a Prior is scaled up
+from, nearest-neighbour (Req 10.6, 10.7, 10.9).
 
 Property 5 checks depth_weight against the test's own product, w × max(floor × w, r), worked
 out in the weight's own dtype with each Python value cast to that dtype first, as the Trainer's
@@ -32,7 +32,7 @@ from hypothesis import strategies as st
 from splatpipe.config import REPO_ROOT, load_config
 from splatpipe.train.prior_views import (brightness, brightness_edges, brightness_gradient,
                                          depth_weight, edge_weight, plain_pixels,
-                                         prior_pixel_mask, prior_taps, upscale, upscale_taps)
+                                         prior_pixel_mask, prior_taps, upscale)
 from splatpipe.train.schedules import depth_schedule
 from splatpipe.train.settings import TrainSettings, read_settings
 
@@ -232,149 +232,95 @@ def test_with_the_real_settings_a_plain_pixel_keeps_a_tenth_and_a_textured_one_f
 
 # The scale-up from the Prior_Size to the Training_Size
 
-def sources(stored: int, target: int) -> list[Fraction]:
-    """Where each of `target` training pixels' centres sits, in stored pixels: (X + 1/2) · S / T
-    − 1/2, clamped to the first and last stored pixels' centres."""
-    return [min(max((x + HALF) * stored / target - HALF, Fraction(0)), Fraction(stored - 1))
-            for x in range(target)]
-
-
-def oracle_taps(stored: int, target: int) -> list[tuple[int, int, Fraction]]:
-    """(i0, i1, w1) of each training pixel: the stored pixel at or before its clamped source, the
-    next one, kept at the last pixel, and the share of the next one, 0 when i1 is i0."""
-    taps = []
-    for source in sources(stored, target):
-        first = math.floor(source)
-        second = min(first + 1, stored - 1)
-        taps.append((first, second, source - first if second > first else Fraction(0)))
-    return taps
-
-
 def oracle_nearest(stored: int, target: int) -> list[int]:
     """The stored pixel whose extent holds each training pixel's centre: ⌊(X + 1/2) · S / T⌋."""
     return [math.floor((x + HALF) * stored / target) for x in range(target)]
 
 
-def assert_taps_match(taps: tuple[np.ndarray, np.ndarray, np.ndarray], stored: int,
-                      target: int) -> None:
-    """Check one axis's (i0, i1, w1) against the oracle: the indices as int64 and each weight as
-    the float32 nearest its Fraction."""
-    first, second, weight = taps
-    expected = oracle_taps(stored, target)
-    assert first.dtype == second.dtype == np.int64 and weight.dtype == np.float32
-    assert first.tolist() == [i0 for i0, _, _ in expected]
-    assert second.tolist() == [i1 for _, i1, _ in expected]
-    assert np.array_equal(weight, np.array([float(w1) for _, _, w1 in expected], np.float32))
-
-
 @pytest.mark.parametrize(("stored", "target"), [(2, 4), (3, 7), (4, 4)])
-def test_the_taps_put_each_training_pixels_centre_where_the_fractions_do(
+def test_the_taps_take_the_stored_pixel_under_each_training_pixels_centre(
         stored: int, target: int) -> None:
-    # 3 to 7 has weights of k/7, and training pixel 3's centre falls on stored pixel 1's, so its
-    # w1 is 0. 4 to 4 takes each stored pixel whole (Req 10.6).
-    assert_taps_match(upscale_taps(stored, target), stored, target)
-
-
-@pytest.mark.parametrize(("stored", "target"), [(2, 4), (3, 7), (4, 4)])
-def test_the_taps_clamp_at_the_first_and_the_last_stored_pixel(stored: int, target: int) -> None:
-    first, second, weight = upscale_taps(stored, target)
-    # The first training pixel's centre is at or before stored pixel 0's, so it takes pixel 0
-    # whole, and the last's at or after the last stored pixel's, so it takes that one whole.
-    assert (first[0], weight[0]) == (0, 0)
-    assert (first[-1], second[-1], weight[-1]) == (stored - 1, stored - 1, 0)
+    # 3 to 7: training pixel 3's centre falls on stored pixel 1's. 4 to 4 takes each stored pixel
+    # as it is (Req 10.6).
+    nearest = prior_taps(stored, stored, target, target).nearest_rows
+    assert nearest.dtype == np.int64
+    assert nearest.tolist() == oracle_nearest(stored, target)
 
 
 def test_prior_taps_take_the_rows_from_the_heights_and_the_columns_from_the_widths() -> None:
     taps = prior_taps(prior_width=2, prior_height=3, width=4, height=7)
-    assert_taps_match(taps.rows, 3, 7)
-    assert_taps_match(taps.columns, 2, 4)
     assert taps.nearest_rows.dtype == taps.nearest_columns.dtype == np.int64
     assert taps.nearest_rows.tolist() == oracle_nearest(3, 7)
     assert taps.nearest_columns.tolist() == oracle_nearest(2, 4)
 
 
-# A Prior of 3 × 2 stored pixels, scaled up to 7 × 4 training pixels: the columns have the 3 to
-# 7 weights and a centre on a stored centre, and the rows clamp at both ends.
+# A Prior of 3 × 2 stored pixels, scaled up to 7 × 4 training pixels: the columns have a centre
+# on a stored centre, and the rows take each stored row twice.
 PRIOR_WIDTH, PRIOR_HEIGHT, WIDTH, HEIGHT = 3, 2, 7, 4
 
 
 def test_upscale_of_a_constant_gives_the_constant() -> None:
-    # Powers of two, because then c·(1 − w) and c·w are exact and (1 − w) + w rounds to 1, so the
-    # blend gives c exactly. A value like 1e-7 can come out one float32 step off.
     taps = prior_taps(PRIOR_WIDTH, PRIOR_HEIGHT, WIDTH, HEIGHT)
-    flat = upscale(np.full((PRIOR_HEIGHT, PRIOR_WIDTH), 2.0, np.float32), taps)
-    assert flat.shape == (HEIGHT, WIDTH)
-    assert np.all(flat == 2.0)
+    flat = upscale(np.full((PRIOR_HEIGHT, PRIOR_WIDTH), 1e-7, np.float32), taps)
+    assert flat.shape == (HEIGHT, WIDTH) and flat.dtype == np.float32
+    assert np.all(flat == np.float32(1e-7))
     colour = np.array([0.5, 2.0, 4.0], np.float32)
     channels = upscale(np.broadcast_to(colour, (PRIOR_HEIGHT, PRIOR_WIDTH, 3)).copy(), taps)
     assert channels.shape == (HEIGHT, WIDTH, 3)
     assert np.all(channels == colour)
 
 
-def test_upscale_of_a_ramp_gives_the_ramps_values_at_the_training_pixels_centres() -> None:
-    # Bilinear sampling of a ramp gives the ramp itself, at each centre's clamped source. The
-    # weights and the blend are float32, so the values, up to 5, are within a few float32 steps.
+def test_upscale_gives_each_training_pixel_the_stored_pixel_under_its_centre() -> None:
+    # Nearest-neighbour, as the reference run of IMG_0653 scaled its priors up, so every value is
+    # one stored pixel's own and none is a blend of two (Req 10.6).
     taps = prior_taps(PRIOR_WIDTH, PRIOR_HEIGHT, WIDTH, HEIGHT)
     rows, columns = np.mgrid[0:PRIOR_HEIGHT, 0:PRIOR_WIDTH].astype(np.float32)
-    down, across = sources(PRIOR_HEIGHT, HEIGHT), sources(PRIOR_WIDTH, WIDTH)
+    down, across = oracle_nearest(PRIOR_HEIGHT, HEIGHT), oracle_nearest(PRIOR_WIDTH, WIDTH)
+    assert (down, across) == ([0, 0, 1, 1], [0, 0, 1, 1, 1, 2, 2])
 
     ramp = upscale(columns + 3 * rows, taps)
-    expected = np.array([[float(x + 3 * y) for x in across] for y in down])
-    np.testing.assert_allclose(ramp, expected, rtol=0, atol=1e-5)
+    expected = np.array([[x + 3 * y for x in across] for y in down], np.float32)
+    assert ramp.dtype == np.float32 and np.array_equal(ramp, expected)
 
-    # Three ramps, one per channel, so the row and column weights reach every channel alike.
+    # Three ramps, one per channel, so the rows and columns reach every channel alike.
     channels = upscale(np.stack([columns, rows, columns + rows], axis=-1), taps)
-    expected = np.array([[[float(x), float(y), float(x + y)] for x in across] for y in down])
-    np.testing.assert_allclose(channels, expected, rtol=0, atol=1e-5)
+    expected = np.array([[[x, y, x + y] for x in across] for y in down], np.float32)
+    assert channels.shape == (HEIGHT, WIDTH, 3) and np.array_equal(channels, expected)
+
+    # A step from 0 to 1 between two stored columns stays a step, with nothing in between.
+    step = upscale(np.array([[0, 0, 1], [0, 0, 1]], np.float32), taps)
+    assert np.unique(step).tolist() == [0.0, 1.0]
 
 
 # Prior_Pixels
 
-def oracle_weights(stored: int, target: int) -> list[dict[int, Fraction]]:
-    """The stored pixels each training pixel's bilinear sample draws on along one axis, with
-    their exact weights, 1 − f and f for the clamped source's fraction f, 0s left out."""
-    weights = []
-    for source in sources(stored, target):
-        first = math.floor(source)
-        drawn = {first: 1 - (source - first), first + 1: source - first}
-        weights.append({pixel: w for pixel, w in drawn.items() if w > 0})
-    return weights
-
-
 def oracle_prior_pixels(mask: np.ndarray, keep: np.ndarray | None, width: int,
                         height: int) -> np.ndarray:
-    """The Prior_Pixels, one training pixel at a time: not a Masked_Pixel, a true mask under its
-    centre, and a true mask at every stored pixel whose 2-D weight in its sample is above 0."""
+    """The Prior_Pixels, one training pixel at a time: not a Masked_Pixel, and a true mask at the
+    stored pixel under its centre."""
     stored_height, stored_width = mask.shape
-    rows, columns = oracle_weights(stored_height, height), oracle_weights(stored_width, width)
-    near_rows, near_columns = oracle_nearest(stored_height, height), oracle_nearest(stored_width,
-                                                                                    width)
+    near_rows = oracle_nearest(stored_height, height)
+    near_columns = oracle_nearest(stored_width, width)
     found = np.zeros((height, width), bool)
     for y in range(height):
         for x in range(width):
-            drawn = [(r, c) for r, wr in rows[y].items() for c, wc in columns[x].items()
-                     if wr * wc > 0]
-            found[y, x] = (all(mask[r, c] for r, c in drawn)
-                           and mask[near_rows[y], near_columns[x]]
+            found[y, x] = (mask[near_rows[y], near_columns[x]]
                            and (keep is None or keep[y, x]))
     return found
 
 
 @pytest.mark.parametrize("transposed", [False, True], ids=["right edge", "bottom edge"])
-def test_at_a_masks_edge_a_pixel_drawing_on_a_stored_pixel_with_no_prior_is_left_out(
+def test_at_a_masks_edge_only_the_pixels_over_a_stored_pixel_with_no_prior_are_left_out(
         transposed: bool) -> None:
     # 3 × 3 stored pixels to 7 × 7, with stored column 2 outside MoGe's mask, or stored row 2.
     taps = prior_taps(3, 3, 7, 7)
     mask = np.ones((3, 3), bool)
     mask[:, 2] = False
     expected = np.zeros((7, 7), bool)
-    expected[:, :4] = True
-    # Training column 3's centre falls on stored column 1's, so stored column 2 is its i1 with a
-    # weight of 0, and it's kept. Column 4's centre is over stored column 1, but its sample takes
-    # 3/7 of stored column 2, so it's left out, and so are 5, with 6/7, and 6, with all of it.
-    first, second, weight = taps.columns
-    assert (first[3], second[3], weight[3]) == (1, 2, 0)
-    assert taps.nearest_columns[4] == 1 and weight[4] == np.float32(3 / 7)
+    expected[:, :5] = True
+    # Training column 4's centre is over stored column 1, so it keeps its Prior, though a bilinear
+    # sample would take 3/7 of stored column 2. Columns 5 and 6 are over stored column 2.
+    assert taps.nearest_columns.tolist() == [0, 0, 1, 1, 1, 2, 2]
 
     if transposed:
         mask, expected = mask.T, expected.T
@@ -385,10 +331,9 @@ def test_at_a_masks_edge_a_pixel_drawing_on_a_stored_pixel_with_no_prior_is_left
 
 @pytest.mark.parametrize(("prior_width", "prior_height", "width", "height"),
                          [(3, 3, 7, 7), (3, 2, 7, 4), (2, 4, 4, 4)])
-def test_a_stored_pixel_with_no_prior_leaves_out_exactly_the_pixels_whose_sample_weighs_it(
+def test_a_stored_pixel_with_no_prior_leaves_out_exactly_the_pixels_over_it(
         prior_width: int, prior_height: int, width: int, height: int) -> None:
-    # Each stored pixel in turn is outside MoGe's mask, the corners included, so every tap of the
-    # bilinear sample, the diagonal one too, meets a pixel with no Prior somewhere.
+    # Each stored pixel in turn is outside MoGe's mask, the corners included.
     taps = prior_taps(prior_width, prior_height, width, height)
     for row in range(prior_height):
         for column in range(prior_width):
