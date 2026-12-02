@@ -251,13 +251,19 @@ def test_with_the_real_config_every_prior_term_comes_on_in_the_30_iterations() -
                   "depth_normal": from_7, "normal_consistency": from_7}
 
 
-def test_with_the_real_config_133_back_projected_splats_start_with_all_200_sparse_points(
+def test_with_the_real_config_29_back_projected_splats_start_with_all_200_sparse_points(
         tmp_path: Path) -> None:
-    """The Back_Project_Budget is ⌊400 / 3⌋ = 133, far below the Candidate_Pixels, so 133 start,
-    and the 200 Sparse_Points all fit in the 267 places left."""
+    """Each made-up Prior is the plane through the origin square to its camera, 1 away, and the
+    four cameras sit a quarter turn apart. So a start's depth in each of its two nearest other
+    views, a quarter turn away, is 1 ± its offset across the image, and only the grid column
+    nearest the centre, 0.5 / 64 off it, agrees within 3 %. With every 4th pixel of the plain
+    lower half, which starts at row 32, that's 7 starts in each view, rows 36 to 60, and an 8th,
+    row 32, in smoke_1.jpg, whose random row 31 happens to be near the grey there: 29, below the
+    Back_Project_Budget of ⌊400 / 3⌋ = 133, so all of them start, and the 200 Sparse_Points fit
+    in the 371 places left (depth-priors spec, Req 12.1, 12.2)."""
     model, _, _, scene, settings = scene_with_priors(tmp_path / PRIOR_FOLDER)
     start = start_points(model, scene, settings)
-    assert (start.back_projected, start.sparse, len(start.points)) == (133, 200, 333)
+    assert (start.back_projected, start.sparse, len(start.points)) == (29, 200, 229)
 
 
 # The check's run with the two stand-ins (Req 16.8, 16.9)
@@ -268,11 +274,11 @@ def test_the_check_writes_and_checks_train_ply_in_the_scratch_folder_and_gives_i
     gpu = FakeGpu()
     line = run_smoke_depth(real_config(weights), depth_sizes(), scratch, depth_gpu, gpu)
     assert line == ("MoGe-2 found geometry at 4,092 of 4,096 pixels; trained 30 iterations with "
-                    "depth priors, from 133 back-projected and 200 sparse splats, to 333 splats, "
+                    "depth priors, from 29 back-projected and 200 sparse splats, to 229 splats, "
                     "and the PLY check passed")
-    # Every splat the stand-in gave back, the 333 Start_Splats, is in the checked file.
+    # Every splat the stand-in gave back, the 229 Start_Splats, is in the checked file.
     assert gpu.start is not None
-    assert check_ply(scratch / "train.ply") == len(gpu.start) == 333
+    assert check_ply(scratch / "train.ply") == len(gpu.start) == 229
     assert (scratch / PRIOR_FOLDER / PRIOR_INDEX).is_file()
     # MoGe's part: the step's own calls, on the made-up image with W = fx = 64, then released.
     data = real_toml()

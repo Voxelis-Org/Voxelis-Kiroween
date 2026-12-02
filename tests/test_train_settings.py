@@ -50,7 +50,17 @@ NEW_SHARED = {
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
 }
-# The 51 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
+# The 6 Shared_Settings of the Back_Projected_Splats' choice, which match the reference run of
+# IMG_0653 (depth-priors spec, Req 12.1, 12.2, 14.1), right after backproject_max.
+BACKPROJECT_SHARED = {
+    "backproject_views": 96,
+    "backproject_stride": 4,
+    "backproject_clearance": 20,
+    "backproject_neighbours": 2,
+    "backproject_agreement": 0.03,
+    "backproject_cube_divisions": 1000,
+}
+# The 57 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
 # (Req 3.6) and the depth-priors spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
@@ -88,6 +98,7 @@ REAL_SHARED = {
     "save_margin_minutes": 5,
     "gpu_memory_slack": 0.9,
     **NEW_SHARED,
+    **BACKPROJECT_SHARED,
     "min_vcpus": 4,
     "min_memory_gb": 32,
 }
@@ -168,6 +179,12 @@ KINDS = {
     "depth_normal_start_fraction": ZERO_TO_1,
     "backproject_share": ZERO_TO_1,
     "backproject_max": WHOLE_0_OR_MORE,
+    "backproject_views": WHOLE_ABOVE_0,
+    "backproject_stride": WHOLE_ABOVE_0,
+    "backproject_clearance": ZERO_OR_MORE,
+    "backproject_neighbours": WHOLE_ABOVE_0,
+    "backproject_agreement": ZERO_OR_MORE,
+    "backproject_cube_divisions": WHOLE_ABOVE_0,
     "min_vcpus": WHOLE_ABOVE_0,
     "min_memory_gb": WHOLE_ABOVE_0,
     "steps": WHOLE_ABOVE_0,
@@ -223,13 +240,13 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_51_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_57_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 51
+    assert len(shared) == 57
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
@@ -237,19 +254,22 @@ def test_the_real_train_section_has_exactly_the_51_shared_settings_and_the_prese
 
 def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their_place() -> None:
     """The depth-priors spec's Req 14.1: the 15 new keys at that criterion's values, written in
-    its order right after gpu_memory_slack and right before min_vcpus."""
+    its order right after gpu_memory_slack, then the 6 keys of the Back_Projected_Splats' choice
+    (Req 12.1, 12.2), right before min_vcpus."""
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
-    assert len(NEW_SHARED) == 15
+    assert len(NEW_SHARED) == 15 and len(BACKPROJECT_SHARED) == 6
     assert typed({key: section[key] for key in NEW_SHARED}) == typed(NEW_SHARED)
+    assert typed({key: section[key] for key in BACKPROJECT_SHARED}) == typed(BACKPROJECT_SHARED)
     keys = list(section)
     after = keys.index("gpu_memory_slack") + 1
-    assert keys[after:after + len(NEW_SHARED) + 1] == [*NEW_SHARED, "min_vcpus"]
+    assert keys[after:after + len(NEW_SHARED) + len(BACKPROJECT_SHARED) + 1] == [
+        *NEW_SHARED, *BACKPROJECT_SHARED, "min_vcpus"]
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_54_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_exactly_the_60_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 54
+    assert len(settings) == 60
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 
@@ -331,6 +351,10 @@ NEW_EDGE_VALUES = [
     ("depth_normal_start_fraction", 1),
     ("backproject_share", 0),
     ("backproject_share", 1),
+    # 0 for the clearance, which keeps a start off no Observed_Point but the one it sits on, and
+    # for the agreement, which asks for the same depth exactly (Req 12.1, 12.2).
+    ("backproject_clearance", 0),
+    ("backproject_agreement", 0),
 ]
 
 

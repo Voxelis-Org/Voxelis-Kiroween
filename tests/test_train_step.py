@@ -51,12 +51,13 @@ no depth.json, with no work/depth/ at all or with only Prior_Files in it, use th
 so their reports hold exactly the splat-training spec's counts, timings and warnings.
 
 The tests of the Start_Splats (that spec's Req 12.5–12.8, 14.4) run the plane scene with that
-Prior_Set. Its Frames are one colour, so every pixel is a Plain_Pixel, and the three Prior_Views
-have far more Candidate_Pixels than fast's Back_Project_Budget of 16. FakeGpu records the step's
-nearest_distances calls, so a test reads every point the step sized, in float64, before
-start_splats rounds the means to float32. pixel_of finds each Back_Projected_Splat's Prior_View
-and pixel by projecting it with the view's scaled camera, and scaled_up gives the scaled-up
-inverse_depth there from the Prior written, with taps_oracle's taps. log_scales_oracle sizes every
+Prior_Set. Its Frames are one colour, so every pixel is a Plain_Pixel, and the three Prior_Views,
+whose Priors are the plane's own depths and so agree, have far more Candidate_Points than fast's
+Back_Project_Budget of 16. FakeGpu records the step's nearest_distances calls, so a test reads
+every point the step sized, in float64, before start_splats rounds the means to float32. pixel_of
+finds each Back_Projected_Splat's Prior_View and stored pixel by projecting it with the view's
+scaled camera, and its depth is checked against that stored pixel's inverse_depth in the Prior
+written, and its colour against the training pixel under that pixel's centre. log_scales_oracle sizes every
 Start_Splat by brute force over all of them together. The regression check runs the default
 scene with no work/depth/ and compares the Start_Splats with choose_points of the scene's points,
 worked out in the test.
@@ -104,8 +105,8 @@ STEPS = 6  # the test config's steps for fast, the Job's Preset
 A10G_BYTES = 24_146_608_128  # FakeGpu's GPU memory by default, a "24 GB" A10G (Req 2.8)
 PEAK_BYTES = 1_234_567_890  # the peak GPU memory the report test gives FakeGpu
 
-# The 51 Shared_Settings of [train] and its 3 Preset_Settings, the report's 54 settings
-# (Req 9.2, 9.3, 10.6, and the depth-priors spec's Req 14.1 and 14.3).
+# The 57 Shared_Settings of [train] and its 3 Preset_Settings, the report's 60 settings
+# (Req 9.2, 9.3, 10.6, and the depth-priors spec's Req 12.1, 12.2, 14.1 and 14.3).
 SHARED_SETTINGS = ("long_edge", "mask_threshold", "seed", "sh_degree_interval",
                    "scene_extent_factor", "stray_camera_factor", "near_plane_factor",
                    "start_opacity",
@@ -120,7 +121,10 @@ SHARED_SETTINGS = ("long_edge", "mask_threshold", "seed", "sh_degree_interval",
                    "depth_weight_floor", "depth_error_cap", "normal_weight", "normal_start_step",
                    "normal_every", "flatten_reg", "depth_normal_weight",
                    "normal_consistency_weight", "depth_normal_start_fraction",
-                   "backproject_share", "backproject_max", "min_vcpus", "min_memory_gb")
+                   "backproject_share", "backproject_max", "backproject_views",
+                   "backproject_stride", "backproject_clearance", "backproject_neighbours",
+                   "backproject_agreement", "backproject_cube_divisions", "min_vcpus",
+                   "min_memory_gb")
 PRESET_SETTINGS = ("steps", "max_splats", "min_gpu_memory_gb")
 # The Train_Report's timings (Req 10.2).
 TIMINGS = ("load", "train", "write_ply", "check_ply")
@@ -273,7 +277,7 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_53_sett
                for seconds in report["timings"].values())
     # The 51 Shared_Settings and the Preset's 3, as the test config has them (Req 10.6).
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 54
+    assert len(report["settings"]) == 60
     assert report["settings"] == load_config().step_settings("train", "fast")
 
 
@@ -680,12 +684,12 @@ def test_with_no_depth_json_the_report_and_the_scene_are_the_splat_training_spec
     gpu = fake_gpu()
     report = run_done(job_id)
     # Exactly the splat-training spec's counts, timings and warnings, with no new count and no
-    # warning about the missing priors, and the 54 settings (Req 10.2, 14.3, A14).
+    # warning about the missing priors, and the 60 settings (Req 10.2, 14.3, A14).
     assert sorted(report["counts"]) == sorted(SPLAT_TRAINING_COUNTS)
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert report["warnings"] == []
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 54
+    assert len(report["settings"]) == 60
     # The Trainer gets a Scene with no Prior_Set: every view an empty prior and no taps (Req 10.8).
     assert [view.prior for view in gpu.scene.views] == [None] * IMAGES
     assert gpu.scene.taps is None
@@ -705,12 +709,12 @@ PRIOR_SUBSET_WARNING = ("The camera solve gave {points} points, more than the {l
                         "preset's splat budget of {budget} leaves after {back_projected} splats "
                         "started from the depth priors, so training started from {left} of the "
                         "points, chosen at random.")
-# How far a Back_Projected_Splat may project from its pixel's centre, in pixels: the step works in
-# float64 from the centre. How far 1 / its camera-space z may stray from the scaled-up
-# inverse_depth, relatively: the step scales the float32 Prior up in float32. How far a
+# How far a Back_Projected_Splat may project from its stored pixel's centre, in stored pixels,
+# and how far 1 / its camera-space z may stray from that stored pixel's inverse_depth,
+# relatively: the step works in float64 from the centre and the float32 value. How far a
 # Start_Splat's log scale may stray from the oracle's, relatively: the step rounds it to float32.
 CENTRE_ERROR = 1e-9
-DEPTH_ERROR = 1e-6
+DEPTH_ERROR = 1e-9
 LOG_SCALE_ERROR = 1e-6
 
 
@@ -745,11 +749,14 @@ def log_scales_oracle(points: np.ndarray, neighbours: int, factor: float) -> np.
 
 
 def pixel_of(point: np.ndarray, scene: Scene) -> tuple[int, int, int, float]:
-    """The Prior_View, by its place in `scene`, and the row and column of the training pixel whose
-    centre the world `point` projects to within CENTRE_ERROR, with the point's camera-space z.
+    """The Prior_View, by its place in `scene`, and the row and column of the stored Prior pixel
+    whose centre the world `point` projects to within CENTRE_ERROR stored pixels, with the
+    point's camera-space z.
 
     Each Prior_View projects it with its scaled K and world-to-camera matrix: c = R p + t, then
-    (fx · c_x / c_z + cx, fy · c_y / c_z + cy). Exactly one Prior_View must have such a pixel.
+    (fx · c_x / c_z + cx, fy · c_y / c_z + cy) at the Training_Size, which is
+    (u · PRIOR_WIDTH / width, v · PRIOR_HEIGHT / height) in stored pixels. Exactly one Prior_View
+    must have such a pixel (depth-priors spec, Req 12.3).
     """
     found = []
     for index, view in enumerate(scene.views):
@@ -757,9 +764,10 @@ def pixel_of(point: np.ndarray, scene: Scene) -> tuple[int, int, int, float]:
             continue
         x, y, z = view.world_to_camera[:3, :3] @ point + view.world_to_camera[:3, 3]
         k = view.intrinsics
-        u, v = k[0, 0] * x / z + k[0, 2], k[1, 1] * y / z + k[1, 2]
+        u = (k[0, 0] * x / z + k[0, 2]) * PRIOR_WIDTH / scene.width
+        v = (k[1, 1] * y / z + k[1, 2]) * PRIOR_HEIGHT / scene.height
         column, row = math.floor(u), math.floor(v)
-        if (z > 0 and 0 <= column < scene.width and 0 <= row < scene.height
+        if (z > 0 and 0 <= column < PRIOR_WIDTH and 0 <= row < PRIOR_HEIGHT
                 and abs(u - column - 0.5) <= CENTRE_ERROR
                 and abs(v - row - 0.5) <= CENTRE_ERROR):
             found.append((index, row, column, float(z)))
@@ -767,18 +775,11 @@ def pixel_of(point: np.ndarray, scene: Scene) -> tuple[int, int, int, float]:
     return found[0]
 
 
-def scaled_up(stored: np.ndarray, row: int, column: int, width: int, height: int) -> float:
-    """The (h, w) Prior array `stored` sampled bilinearly at the training pixel (row, column) of a
-    `width` x `height` Training_Size, with taps_oracle's taps, blended across and then down, in
-    float64 (Req 10.6)."""
-    first_rows, second_rows, row_weights, _ = taps_oracle(stored.shape[0], height)
-    first_columns, second_columns, column_weights, _ = taps_oracle(stored.shape[1], width)
-    values = stored.astype(np.float64)
-    r0, r1, wr = first_rows[row], second_rows[row], row_weights[row]
-    c0, c1, wc = first_columns[column], second_columns[column], column_weights[column]
-    top = values[r0, c0] * (1 - wc) + values[r0, c1] * wc
-    bottom = values[r1, c0] * (1 - wc) + values[r1, c1] * wc
-    return float(top * (1 - wr) + bottom * wr)
+def under_centre(stored: int, size: int, target: int) -> int:
+    """The training pixel under the centre of the stored pixel `stored` of an axis of `size`
+    stored pixels and `target` training pixels: the centre is at stored coordinate stored + 0.5,
+    so at training coordinate (stored + 0.5) × target / size, floored."""
+    return math.floor((stored + 0.5) * target / size)
 
 
 def test_with_a_prior_set_the_start_splats_are_the_sparse_points_then_the_back_projected_splats(
@@ -806,19 +807,20 @@ def test_with_a_prior_set_the_start_splats_are_the_sparse_points_then_the_back_p
     sparse, colours = records_points(PLANE_POINTS)
     assert np.array_equal(points[:len(sparse)], sparse)
     assert np.array_equal(gpu.start.sh0[:len(sparse)], sh0_of(colours))
-    # Then the Back_Projected_Splats, in view and pixel order: each sits at a pixel centre of a
-    # Prior_View, at the camera-space z of 1 / the scaled-up inverse_depth there, with the pixel's
-    # colour (Req 12.2–12.4).
+    # Then the Back_Projected_Splats, in view and pixel order, the views by name: each sits at a
+    # stored pixel's centre of a Prior_View, at the camera-space z of 1 / that stored pixel's
+    # inverse_depth, with the colour of the training pixel under that centre (Req 12.1–12.4).
     scene = gpu.scene
     pixels = [pixel_of(point, scene) for point in points[len(sparse):]]
-    places = [pixel[:3] for pixel in pixels]
+    places = [(scene.views[index].name, row, column) for index, row, column, _ in pixels]
     assert places == sorted(set(places))
     for (index, row, column, z), sh0 in zip(pixels, gpu.start.sh0[len(sparse):], strict=True):
         view = scene.views[index]
-        expected = scaled_up(written[view.name].inverse_depth, row, column, scene.width,
-                             scene.height)
+        expected = float(written[view.name].inverse_depth[row, column])
         assert math.isclose(1 / z, expected, rel_tol=DEPTH_ERROR), (view.name, row, column)
-        assert np.array_equal(sh0, sh0_of(view.pixels[row, column])), (view.name, row, column)
+        under = view.pixels[under_centre(row, PRIOR_HEIGHT, scene.height),
+                            under_centre(column, PRIOR_WIDTH, scene.width)]
+        assert np.array_equal(sh0, sh0_of(under)), (view.name, row, column)
     # Every Start_Splat has the same opacity, the identity rotation and no higher band (Req 12.4).
     assert np.all(gpu.start.quats == (1, 0, 0, 0)) and not gpu.start.sh_rest.any()
     assert len(set(gpu.start.opacity_logits.tolist())) == 1

@@ -846,6 +846,18 @@ depth_normal_start_fraction = 0.23333333333333334
 backproject_share = 0.3333333333333333
 # Most splats that may start from the depth priors. 0 turns that off.
 backproject_max = 500000
+# Most prior views those splats start from, spread evenly over the video, as the reference run of IMG_0653 started them.
+backproject_views = 96
+# They start from every this-many-th pixel of a prior, across and down.
+backproject_stride = 4
+# Each must lie farther than this many pixels, at the camera's full size, from every camera-solve point its view sees.
+backproject_clearance = 20
+# Each must agree with the prior of one of this many nearest other prior views, by camera centre.
+backproject_neighbours = 2
+# It agrees when its depth in that view is within this share of that view's prior depth there.
+backproject_agreement = 0.03
+# They're thinned to one per cube of side scene_extent / this, before the budget.
+backproject_cube_divisions = 1000
 # Fewest vCPUs the job's cloud machine needs for this step. The step never checks it.
 min_vcpus = 4
 # Least memory the job's cloud machine needs for this step, in GB. The step never checks it.

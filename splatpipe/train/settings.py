@@ -77,6 +77,12 @@ class TrainSettings:
     depth_normal_start_fraction: float
     backproject_share: float
     backproject_max: int
+    backproject_views: int  # most Prior_Views the Back_Projected_Splats start from
+    backproject_stride: int  # every this-many-th stored pixel of a Prior, across and down
+    backproject_clearance: float  # full-size pixels a start must keep from every Observed_Point
+    backproject_neighbours: int  # nearest other Prior_Views whose Priors may agree
+    backproject_agreement: float  # how near their depths must be, a share of the Prior's
+    backproject_cube_divisions: int  # one start per cube of side Scene_Extent / this
     # The cloud-only Step_Needs, checked and kept. The step never uses them (Req 2.11).
     min_vcpus: int
     min_memory_gb: int
@@ -163,6 +169,12 @@ _SHARED: dict[str, _Kind] = {
     "depth_normal_start_fraction": _ZERO_TO_ONE,
     "backproject_share": _ZERO_TO_ONE,
     "backproject_max": _WHOLE_ZERO_OR_MORE,
+    "backproject_views": _WHOLE_ABOVE_ZERO,
+    "backproject_stride": _WHOLE_ABOVE_ZERO,
+    "backproject_clearance": _ZERO_OR_MORE,
+    "backproject_neighbours": _WHOLE_ABOVE_ZERO,
+    "backproject_agreement": _ZERO_OR_MORE,
+    "backproject_cube_divisions": _WHOLE_ABOVE_ZERO,
     "min_vcpus": _WHOLE_ABOVE_ZERO,
     "min_memory_gb": _WHOLE_ABOVE_ZERO,
 }

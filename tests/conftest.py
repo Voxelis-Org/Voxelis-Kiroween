@@ -231,8 +231,9 @@ DEPTH = {
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 50 [train] Shared_Settings: the real values (training spec, Req 9.2, and
-# depth-priors spec, Req 14.1 and 14.10). Each value has the TOML type it has in the real config.
+# The test config's 57 [train] Shared_Settings: the real values (training spec, Req 9.2, and
+# depth-priors spec, Req 14.1 and 14.10), except where a comment gives the real one. Each value
+# has the TOML type it has in the real config.
 TRAIN = {
     "long_edge": 1600,
     "mask_threshold": 128,
@@ -283,6 +284,12 @@ TRAIN = {
     "depth_normal_start_fraction": 0.23333333333333334,
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
+    "backproject_views": 96,
+    "backproject_stride": 1,  # real: 4. So a Prior of a few pixels keeps every stored pixel.
+    "backproject_clearance": 1,  # real: 20. So an image of 16 x 12 pixels keeps some.
+    "backproject_neighbours": 2,
+    "backproject_agreement": 0.03,
+    "backproject_cube_divisions": 1000,
     "min_vcpus": 4,
     "min_memory_gb": 32,
 }
