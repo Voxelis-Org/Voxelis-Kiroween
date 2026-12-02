@@ -832,14 +832,16 @@ normal_weight = 0.05
 normal_start_step = 3000
 # From normal_start_step, that normal loss runs on every this many iterations.
 normal_every = 4
-# Weight of the splats' mean smallest scale in units of the scene extent, with depth priors only. 0 turns it off.
+# Weight of the splats' mean smallest scale in units of the scene extent, on prior views only. 0 turns it off.
 flatten_reg = 1.0
 # Weight of the loss between the rendered depth's normals and the priors' normals. 0 turns it off.
 depth_normal_weight = 0.05
-# Weight of the loss between the splats' rendered normals and the rendered depth's normals. 0 turns it off.
+# Weight of the loss between the splats' rendered normals and the rendered depth's normals, on the normal loss's iterations. 0 turns it off.
 normal_consistency_weight = 0.015
 # Share of the iterations after which the two rendered-depth normal losses are on: the float nearest 7/30.
 depth_normal_start_fraction = 0.23333333333333334
+# The normal loss and the normal consistency loss use only the pixels whose rendered alpha is above this, as the reference run of IMG_0653 did.
+normal_min_alpha = 0.5
 # Share of the preset's splat budget that may start from the depth priors: the float nearest 1/3.
 backproject_share = 0.3333333333333333
 # Most splats that may start from the depth priors. 0 turns that off.

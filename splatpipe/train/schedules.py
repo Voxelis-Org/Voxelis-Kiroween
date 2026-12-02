@@ -20,7 +20,7 @@ count from 0, and `planned` is the Preset's `steps`, the Planned_Iterations.
 - The Loss_Table's names and weight settings (depth-priors spec, Req 13.1, 13.13): SPLAT_TERMS,
   PRIOR_TERMS and TERM_WEIGHTS, which gpu.py's tables of term functions follow.
 - depth_normal_start and normal_on (depth-priors spec, Req 13.6, 13.11): when the depth_normal,
-  normal_consistency and normal Loss_Terms are on.
+  normal_consistency and normal Loss_Terms are on. normal_consistency needs both.
 - active_terms (depth-priors spec, Req 13.15): the names of the Loss_Terms an Iteration works
   out, in Loss_Table order. With no Prior_Set it's the splat-training rule (Req 13.13, 13.18).
 
@@ -146,10 +146,10 @@ def active_terms(iteration: int, settings: TrainSettings, has_priors: bool,
     A term whose weight is 0 is never on (Req 13.14). The five splat-training terms follow that
     spec's rule as the Trainer's _loss applied it: each is on when its weight isn't 0, and erank
     only from the Erank_Start, planned from settings.steps (Req 13.13). Only with a Prior_Set,
-    `has_priors`, come the Prior_Terms: depth and normal on a Prior_View, normal on normal_on's
-    Iterations, flatten on every Iteration (A6), and depth_normal and normal_consistency on a
-    Prior_View from the Depth_Normal_Start. So a Training_Image with no Prior gets only the five
-    splat-training terms and flatten (Req 13.12).
+    `has_priors`, come the Prior_Terms, each only on a Prior_View: depth and flatten on every
+    one (A6), normal on normal_on's Iterations, depth_normal from the Depth_Normal_Start, and
+    normal_consistency on normal_on's Iterations from the Depth_Normal_Start. So a
+    Training_Image with no Prior gets only the five splat-training terms (Req 13.12).
     """
     rules = _splat_rules(iteration, settings)
     names = SPLAT_TERMS
@@ -167,15 +167,17 @@ def _splat_rules(iteration: int, settings: TrainSettings) -> dict[str, bool]:
 
 def _prior_rules(iteration: int, settings: TrainSettings,
                  view_has_prior: bool) -> dict[str, bool]:
-    """The Iteration rule of each Prior_Term (depth-priors spec, Req 13.5–13.10, 13.12)."""
+    """The Iteration rule of each Prior_Term (depth-priors spec, Req 13.5–13.10, 13.12), as the
+    reference run of IMG_0653 ran them: every one only on a Prior_View, and normal_consistency
+    only on the Iterations that render the normals, normal's, from the Depth_Normal_Start."""
     from_start = iteration >= depth_normal_start(settings.steps,
                                                  settings.depth_normal_start_fraction)
+    normals = normal_on(iteration, settings.normal_start_step, settings.normal_every)
     return {"depth": view_has_prior,
-            "normal": view_has_prior and normal_on(iteration, settings.normal_start_step,
-                                                   settings.normal_every),
-            "flatten": True,
+            "normal": view_has_prior and normals,
+            "flatten": view_has_prior,
             "depth_normal": view_has_prior and from_start,
-            "normal_consistency": view_has_prior and from_start}
+            "normal_consistency": view_has_prior and from_start and normals}
 
 
 def _weighted(name: str, settings: TrainSettings) -> bool:

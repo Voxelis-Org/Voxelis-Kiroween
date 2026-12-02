@@ -233,6 +233,7 @@ class _PriorInputs:
     weights: torch.Tensor  # [H, W] the Depth_Weight, w × max(depth_weight_floor × w, rate)
     rendered: torch.Tensor | None  # [H, W, 3] the Normal_Render, unit length
     rendered_ok: torch.Tensor | None  # [H, W] bool, the Normal_Render's length above 0
+    opaque: torch.Tensor | None  # [H, W] bool, the render's alpha above normal_min_alpha
     surface: torch.Tensor | None  # [H, W, 3] the Depth_Normal
     surface_ok: torch.Tensor | None  # [H, W] bool, a Depth_Normal there
 
@@ -483,9 +484,9 @@ def _prior_inputs(run: _Training, i: int, view: _View, depth: torch.Tensor,
     Training_Size, its inverse_depth set to 1 outside the Prior_Pixels so no division there can
     give an infinity, and its normal set to unit length with the safe step; prior_pixel_mask
     gives the Prior_Pixels with the view's keep mask; and depth_weight gives the Depth_Weight at
-    Iteration i's Depth_Schedule value. The Normal_Render is made only when normal or
-    normal_consistency is on, and the Depth_Normals only when depth_normal or
-    normal_consistency is on.
+    Iteration i's Depth_Schedule value. The Normal_Render, with the pixels whose alpha is above
+    normal_min_alpha, is made only when normal or normal_consistency is on, and the
+    Depth_Normals only when depth_normal or normal_consistency is on.
     """
     prior = cast(_ViewPrior, view.prior)  # a Prior_View's record holds its Prior
     taps = cast(_Taps, run.taps)  # a Prior_View means a Prior_Set, which has taps
@@ -495,13 +496,13 @@ def _prior_inputs(run: _Training, i: int, view: _View, depth: torch.Tensor,
     edge = edge_weight(prior.edges, run.settings, torch)
     weights = depth_weight(run.depth_rates[i], edge, run.settings, torch)
     needed = frozenset(on)
-    rendered, rendered_ok = (_normal_render(run, view) if needed & _READ_NORMAL_RENDER
-                             else (None, None))
+    rendered, rendered_ok, opaque = (_normal_render(run, view) if needed & _READ_NORMAL_RENDER
+                                     else (None, None, None))
     surface, surface_ok = (_depth_normals(depth, cast(torch.Tensor, run.rays))
                            if needed & _READ_DEPTH_NORMALS else (None, None))
     return _PriorInputs(depth=depth, inverse_depth=inverse_depth, normal=normal, pixels=pixels,
                         edge=edge, weights=weights, rendered=rendered, rendered_ok=rendered_ok,
-                        surface=surface, surface_ok=surface_ok)
+                        opaque=opaque, surface=surface, surface_ok=surface_ok)
 
 
 def _unit(vectors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -542,18 +543,21 @@ def _splat_normals(params: torch.nn.ParameterDict, viewmat: torch.Tensor) -> tor
     return torch.where(_dot(normals, centres)[:, None] > 0, -normals, normals)
 
 
-def _normal_render(run: _Training, view: _View) -> tuple[torch.Tensor, torch.Tensor]:
-    """The Normal_Render of `view`, [H, W, 3] at unit length, and where its length is above 0,
-    [H, W] bool (depth-priors spec, Req 13.4).
+def _normal_render(run: _Training,
+                   view: _View) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The Normal_Render of `view`, [H, W, 3] at unit length, where its length is above 0,
+    [H, W] bool, and where the render's alpha is above normal_min_alpha, [H, W] bool
+    (depth-priors spec, Req 13.4).
 
     A second rasterization() of the same splats, with their Splat_Normals as 3-channel colours
     and sh_degree=None, so gsplat uses the colours as given, with no +0.5 and no clamp, and
     negative components survive. The cameras, the size, the Near_Plane, the packing and the mode
     are the colour render's, and with no background a pixel no splat covers renders 0, which the
-    safe unit step leaves at 0 and marks as having no length.
+    safe unit step leaves at 0 and marks as having no length. Its alpha, the splats' accumulated
+    opacity, depends only on the splats and the camera, so it's the colour render's alpha too.
     """
     params = run.params
-    colors, _alphas, _info = rasterization(
+    colors, alphas, _info = rasterization(
         means=params["means"],
         quats=params["quats"],
         scales=torch.exp(params["scales"]),
@@ -569,7 +573,8 @@ def _normal_render(run: _Training, view: _View) -> tuple[torch.Tensor, torch.Ten
         rasterize_mode="classic",
         render_mode="RGB",
     )
-    return _unit(colors[0])
+    rendered, rendered_ok = _unit(colors[0])
+    return rendered, rendered_ok, alphas[0, ..., 0] > run.settings.normal_min_alpha
 
 
 def _depth_normals(depth: torch.Tensor,
@@ -699,11 +704,11 @@ def _erank(inputs: _Inputs) -> torch.Tensor:
     return (penalty + torch.exp(log_scales).min(dim=-1).values / inputs.extent).mean()
 
 
-# The Prior_Terms, written fresh from the depth-priors spec's Requirement 13 (Req 13.17). Each is
-# a mean over its pixels, taken with _pixel_mean, and every normal is in the view's camera frame.
-# active_terms turns depth, normal, depth_normal and normal_consistency on only on a Prior_View,
-# and _prior_inputs makes the Normal_Render and the Depth_Normals whenever a term that reads them
-# is on.
+# The Prior_Terms, written fresh from the depth-priors spec's Requirement 13 (Req 13.17). The
+# three normal terms are means over their pixels, taken with _pixel_mean, and every normal is in
+# the view's camera frame. active_terms turns every Prior_Term on only on a Prior_View, and
+# _prior_inputs makes the Normal_Render and the Depth_Normals whenever a term that reads them is
+# on.
 
 def _depth(inputs: _Inputs) -> torch.Tensor:
     """Σ D · |1/z − ι| over the Prior_Pixels, over Σ w over the Prior_Pixels, with D the
@@ -725,36 +730,43 @@ def _depth(inputs: _Inputs) -> torch.Tensor:
 
 def _normal(inputs: _Inputs) -> torch.Tensor:
     """The mean of 1 − n_r · n_p, the Normal_Render's dot product with the scaled-up prior
-    normal, over the Prior_Pixels where the Normal_Render's length is above 0 (depth-priors
+    normal, over the Prior_Pixels where the Normal_Render's length is above 0 and the render's
+    alpha is above normal_min_alpha, as the reference run of IMG_0653 took it (depth-priors
     spec, Req 13.4, 13.6)."""
     prior = _prior(inputs)
     rendered, rendered_ok = _made(prior.rendered), _made(prior.rendered_ok)
-    return _pixel_mean(1 - _dot(rendered, prior.normal), prior.pixels & rendered_ok)
+    return _pixel_mean(1 - _dot(rendered, prior.normal),
+                       prior.pixels & rendered_ok & _made(prior.opaque))
 
 
 def _flatten(inputs: _Inputs) -> torch.Tensor:
     """The mean over splats of the splat's smallest scale, the exponential of its log scale,
     divided by the Scene_Extent, so in units of the Scene_Extent (depth-priors spec, Req 13.7,
-    A6). It reads no prior, so with a Prior_Set it's on for every Training_Image."""
+    A6). It reads no prior, but active_terms turns it on only on a Prior_View, as the reference
+    run of IMG_0653 did."""
     return (torch.exp(inputs.params["scales"]).min(dim=-1).values / inputs.extent).mean()
 
 
 def _depth_normal(inputs: _Inputs) -> torch.Tensor:
-    """The mean of 1 − n_d · n_p, the Depth_Normal's dot product with the scaled-up prior
-    normal, over the Prior_Pixels with a Depth_Normal (depth-priors spec, Req 13.9)."""
+    """The mean of w · (1 − n_d · n_p), w the Edge_Weight and n_d · n_p the Depth_Normal's dot
+    product with the scaled-up prior normal, over the Prior_Pixels with a Depth_Normal, as the
+    reference run of IMG_0653 weighted it (depth-priors spec, Req 13.9)."""
     prior = _prior(inputs)
     surface, surface_ok = _made(prior.surface), _made(prior.surface_ok)
-    return _pixel_mean(1 - _dot(surface, prior.normal), prior.pixels & surface_ok)
+    return _pixel_mean(prior.edge * (1 - _dot(surface, prior.normal)),
+                       prior.pixels & surface_ok)
 
 
 def _normal_consistency(inputs: _Inputs) -> torch.Tensor:
-    """The mean of 1 − n_r · n_d, the Normal_Render's dot product with the Depth_Normal, over
-    the Prior_Pixels with a Depth_Normal where the Normal_Render's length is above 0
-    (depth-priors spec, Req 13.4, 13.10)."""
+    """The mean of w · (1 − n_r · n_d), w the Edge_Weight and n_r · n_d the Normal_Render's dot
+    product with the Depth_Normal, over the Prior_Pixels with a Depth_Normal where the
+    Normal_Render's length is above 0 and the render's alpha is above normal_min_alpha, as the
+    reference run of IMG_0653 took it (depth-priors spec, Req 13.4, 13.10)."""
     prior = _prior(inputs)
     rendered, rendered_ok = _made(prior.rendered), _made(prior.rendered_ok)
     surface, surface_ok = _made(prior.surface), _made(prior.surface_ok)
-    return _pixel_mean(1 - _dot(rendered, surface), prior.pixels & surface_ok & rendered_ok)
+    return _pixel_mean(prior.edge * (1 - _dot(rendered, surface)),
+                       prior.pixels & surface_ok & rendered_ok & _made(prior.opaque))
 
 
 _Term = Callable[[_Inputs], torch.Tensor]

@@ -194,16 +194,17 @@ ALL_TEN = ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
 
 
 @pytest.mark.parametrize(("iteration", "terms"), [
-    (0, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3000, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),  # a normal Iteration
-    (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3500, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the Erank_Start
-    (3504, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # a normal Iteration
-    (14999, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the last one
+    (0, ("l1", "ssim", "opacity_reg", "scale_reg")),
+    (3000, ("l1", "ssim", "opacity_reg", "scale_reg")),  # a normal Iteration
+    (3499, ("l1", "ssim", "opacity_reg", "scale_reg")),
+    (3500, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # the Erank_Start
+    (3504, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # a normal Iteration
+    (14999, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # the last one
 ])
-def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
+def test_a_view_with_no_prior_gets_only_the_splat_training_terms(
         iteration: int, terms: tuple[str, ...]) -> None:
-    # With a Prior_Set, a Training_Image with no Prior (Req 13.12, 13.15).
+    # With a Prior_Set, a Training_Image with no Prior gets no Prior_Term, flatten included, as
+    # in the reference run of IMG_0653 (Req 13.7, 13.12, 13.15).
     assert active_terms(iteration, real_train("default"), True, False) == terms
 
 
@@ -214,13 +215,14 @@ def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
     (3001, ("l1", "ssim", "opacity_reg", "scale_reg", "depth", "flatten")),
     (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "depth", "flatten")),  # 499 % 4 is 3
     (3500, ALL_TEN),  # the Depth_Normal_Start, and 500 % 4 is 0
+    # 501 % 4 is 1: no normal render, so no normal_consistency (Req 13.10).
     (3501, ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
-            "depth", "flatten", "depth_normal", "normal_consistency")),
+            "depth", "flatten", "depth_normal")),
     (3504, ALL_TEN),
 ])
 def test_a_prior_view_gets_depth_from_0_normal_on_its_iterations_and_the_rest_from_their_start(
         iteration: int, terms: tuple[str, ...]) -> None:
-    # Req 13.6, 13.9, 13.10, 13.15.
+    # Req 13.6, 13.7, 13.9, 13.10, 13.15.
     assert active_terms(iteration, real_train("default"), True, True) == terms
 
 
@@ -231,6 +233,18 @@ def test_depth_normal_and_normal_consistency_start_at_the_depth_normal_start() -
     assert active_terms(7499, train, True, True) == (  # 4,499 % 4 is 3: no normal
         "l1", "ssim", "opacity_reg", "scale_reg", "erank", "depth", "flatten")
     assert active_terms(7500, train, True, True) == ALL_TEN  # 4,500 % 4 is 0
+    assert active_terms(7501, train, True, True) == (  # normal_consistency only with normal
+        "l1", "ssim", "opacity_reg", "scale_reg", "erank", "depth", "flatten", "depth_normal")
+
+
+def test_normal_consistency_follows_the_normal_iterations_even_when_normals_weight_is_0() -> None:
+    """Req 13.10: normal_consistency runs on the Iterations that render the normals,
+    normal_on's, from the Depth_Normal_Start, whether or not normal's own weight is 0."""
+    train = replace(real_train("default"), normal_weight=0.0)
+    on = [i for i in range(3490, 3520)
+          if "normal_consistency" in active_terms(i, train, True, True)]
+    assert on == [3500, 3504, 3508, 3512, 3516]
+    assert all("normal_consistency" not in active_terms(i, train, True, False) for i in on)
 
 
 @pytest.mark.parametrize(("setting", "terms"), [
@@ -300,6 +314,7 @@ def prior_term_settings() -> st.SearchStrategy[dict[str, int | float]]:
         "depth_normal_weight": zero_or_more,
         "normal_consistency_weight": zero_or_more,
         "depth_normal_start_fraction": st.floats(0, 1) | st.integers(0, 1),
+        "normal_min_alpha": st.floats(0, 1) | st.integers(0, 1),
     })
 
 

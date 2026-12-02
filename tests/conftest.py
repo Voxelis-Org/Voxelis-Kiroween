@@ -231,7 +231,7 @@ DEPTH = {
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 56 [train] Shared_Settings: the real values (training spec, Req 9.2, and
+# The test config's 57 [train] Shared_Settings: the real values (training spec, Req 9.2, and
 # depth-priors spec, Req 14.1 and 14.10), except where a comment gives the real one. Each value
 # has the TOML type it has in the real config.
 TRAIN = {
@@ -281,6 +281,7 @@ TRAIN = {
     "depth_normal_weight": 0.05,
     "normal_consistency_weight": 0.015,
     "depth_normal_start_fraction": 0.23333333333333334,
+    "normal_min_alpha": 0.5,
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
     "backproject_views": 96,

@@ -74,6 +74,7 @@ class TrainSettings:
     depth_normal_weight: float
     normal_consistency_weight: float
     depth_normal_start_fraction: float
+    normal_min_alpha: float  # normal and normal_consistency use pixels whose alpha is above this
     backproject_share: float
     backproject_max: int
     backproject_views: int  # most Prior_Views the Back_Projected_Splats start from
@@ -165,6 +166,7 @@ _SHARED: dict[str, _Kind] = {
     "depth_normal_weight": _ZERO_OR_MORE,
     "normal_consistency_weight": _ZERO_OR_MORE,
     "depth_normal_start_fraction": _ZERO_TO_ONE,
+    "normal_min_alpha": _ZERO_TO_ONE,
     "backproject_share": _ZERO_TO_ONE,
     "backproject_max": _WHOLE_ZERO_OR_MORE,
     "backproject_views": _WHOLE_ABOVE_ZERO,

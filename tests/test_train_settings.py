@@ -31,9 +31,10 @@ PRESET_NAMES = ("fast", "default", "quality")
 # The Preset_Settings, which each Preset table [train.<preset>] holds (Req 9.3).
 PRESET_KEYS = ("steps", "max_splats", "min_gpu_memory_gb")
 
-# The 14 Shared_Settings that the depth-priors spec adds to [train], with the values of its
+# The 15 Shared_Settings that the depth-priors spec adds to [train], with the values of its
 # Req 14.1 and in that criterion's order, each an int or a float as it writes it. It added 15,
-# and depth_error_cap went when the depth loss lost its cap (Req 13.5).
+# depth_error_cap went when the depth loss lost its cap (Req 13.5), and normal_min_alpha came
+# with the reference run's alpha rule for the two terms that use the Normal_Render (Req 13.4).
 NEW_SHARED = {
     "plain_gradient": 0.02,
     "depth_gradient_falloff": 10,
@@ -47,6 +48,7 @@ NEW_SHARED = {
     "depth_normal_weight": 0.05,
     "normal_consistency_weight": 0.015,
     "depth_normal_start_fraction": 0.23333333333333334,
+    "normal_min_alpha": 0.5,
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
 }
@@ -60,7 +62,7 @@ BACKPROJECT_SHARED = {
     "backproject_agreement": 0.03,
     "backproject_cube_divisions": 1000,
 }
-# The 56 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
+# The 57 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
 # (Req 3.6) and the depth-priors spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
@@ -176,6 +178,7 @@ KINDS = {
     "depth_normal_weight": ZERO_OR_MORE,
     "normal_consistency_weight": ZERO_OR_MORE,
     "depth_normal_start_fraction": ZERO_TO_1,
+    "normal_min_alpha": ZERO_TO_1,
     "backproject_share": ZERO_TO_1,
     "backproject_max": WHOLE_0_OR_MORE,
     "backproject_views": WHOLE_ABOVE_0,
@@ -239,24 +242,24 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_56_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_57_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 56
+    assert len(shared) == 57
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
 
 
-def test_the_real_train_section_has_the_14_new_settings_at_their_values_in_their_place() -> None:
-    """The depth-priors spec's Req 14.1: the 14 new keys at that criterion's values, written in
+def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their_place() -> None:
+    """The depth-priors spec's Req 14.1: the 15 new keys at that criterion's values, written in
     its order right after gpu_memory_slack, then the 6 keys of the Back_Projected_Splats' choice
     (Req 12.1, 12.2), right before min_vcpus."""
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
-    assert len(NEW_SHARED) == 14 and len(BACKPROJECT_SHARED) == 6
+    assert len(NEW_SHARED) == 15 and len(BACKPROJECT_SHARED) == 6
     assert typed({key: section[key] for key in NEW_SHARED}) == typed(NEW_SHARED)
     assert typed({key: section[key] for key in BACKPROJECT_SHARED}) == typed(BACKPROJECT_SHARED)
     keys = list(section)
@@ -266,9 +269,9 @@ def test_the_real_train_section_has_the_14_new_settings_at_their_values_in_their
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_59_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_exactly_the_60_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 59
+    assert len(settings) == 60
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 
@@ -336,7 +339,8 @@ EDGE_VALUES = [
 # The new keys' values at the ends of their ranges, which pass (the depth-priors spec's Req 14.2):
 # 0 for each of the four Prior_Term weights, which turns its term off, for depth_gradient_falloff,
 # depth_weight_floor and normal_start_step, and for backproject_max, which turns the
-# Back_Projected_Splats off; and both ends of the two fractions.
+# Back_Projected_Splats off; both ends of the two fractions; and both ends of normal_min_alpha,
+# where 1 leaves every pixel out of the two terms that use the Normal_Render.
 NEW_EDGE_VALUES = [
     ("normal_weight", 0),
     ("flatten_reg", 0),
@@ -350,6 +354,8 @@ NEW_EDGE_VALUES = [
     ("depth_normal_start_fraction", 1),
     ("backproject_share", 0),
     ("backproject_share", 1),
+    ("normal_min_alpha", 0),
+    ("normal_min_alpha", 1),
     # 0 for the clearance, which keeps a start off no Observed_Point but the one it sits on, and
     # for the agreement, which asks for the same depth exactly (Req 12.1, 12.2).
     ("backproject_clearance", 0),

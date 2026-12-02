@@ -241,14 +241,15 @@ def test_the_prior_smoke_scenes_images_have_plain_lower_halves(tmp_path: Path) -
 
 def test_with_the_real_config_every_prior_term_comes_on_in_the_30_iterations() -> None:
     """Every image has a Prior, so every Iteration is on a Prior_View. The Depth_Normal_Start is
-    round(7/30 × 30) = 7, and the Normal_Start 8 with normal_every 4."""
+    round(7/30 × 30) = 7, and the Normal_Start 8 with normal_every 4, so normal_consistency runs
+    on normal's Iterations, all after 7."""
     settings = depth_settings()
     on = {name: [i for i in range(settings.steps)
                  if name in active_terms(i, settings, True, True)] for name in PRIOR_TERMS}
     every = list(range(30))
     from_7 = list(range(7, 30))
     assert on == {"depth": every, "normal": [8, 12, 16, 20, 24, 28], "flatten": every,
-                  "depth_normal": from_7, "normal_consistency": from_7}
+                  "depth_normal": from_7, "normal_consistency": [8, 12, 16, 20, 24, 28]}
 
 
 def test_with_the_real_config_29_back_projected_splats_start_with_all_200_sparse_points(
