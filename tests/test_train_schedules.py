@@ -27,6 +27,7 @@ from splatpipe.train.schedules import (
     depth_schedule,
     erank_start,
     image_order,
+    mcmc_noise_lr,
     means_lr_schedule,
     normal_on,
     refine_iterations,
@@ -110,6 +111,35 @@ def test_the_means_lr_starts_at_its_rate_never_rises_and_ends_at_means_lr_final_
     # abs=0, because pytest's default absolute tolerance of 1e-12 would loosen the check for
     # every final × start below 1e-3, down to the 1e-60 these bounds allow.
     assert rates[-1] == pytest.approx(final * start, rel=1e-9, abs=0)
+
+
+def test_mcmc_gets_the_means_lr_over_the_scene_extent_squared() -> None:
+    """Req 4.10: MCMC's position noise is covariance × lr. In the camera solve's units the
+    Means_LR is Scene_Extent times gsplat's and every covariance Scene_Extent² times, so MCMC
+    gets the Means_LR over Scene_Extent². At job 20261202-171908-75eae1's extent of about 7.7,
+    passing the Means_LR itself made the noise about 60 times too strong."""
+    extent = 7.75
+    means_lr = 0.00016 * extent  # the real means_lr at Iteration 0, times the Scene_Extent
+    assert mcmc_noise_lr(means_lr, extent) == pytest.approx(0.00016 / extent, rel=1e-15)
+    assert means_lr / mcmc_noise_lr(means_lr, extent) == pytest.approx(extent**2, rel=1e-15)
+    assert 60 < extent**2 < 61
+    # At a Scene_Extent of 1, gsplat's example's scale, the rate goes to MCMC as it is.
+    assert mcmc_noise_lr(means_lr, 1.0) == means_lr
+
+
+@settings(max_examples=100, deadline=None)
+@given(rate=st.floats(1e-12, 1.0), extent=st.floats(1e-3, 1e4),
+       factor=st.floats(1e-3, 1e3))
+def test_mcmc_noise_in_scene_units_scales_with_the_scene_like_a_position(
+        rate: float, extent: float, factor: float) -> None:
+    """Req 4.10, for every rate and extent: MCMC moves a splat by its covariance times the rate it
+    gets. For a scene made `factor` times larger, the Means_LR is `factor` times larger and the
+    covariance factor² times, and that move grows by `factor`, as a position does, so it's the
+    same share of the scene."""
+    move = (0.01 * extent) ** 2 * mcmc_noise_lr(rate * extent, extent)
+    scaled_extent = extent * factor
+    scaled = (0.01 * scaled_extent) ** 2 * mcmc_noise_lr(rate * scaled_extent, scaled_extent)
+    assert scaled == pytest.approx(move * factor, rel=1e-9)
 
 
 @pytest.mark.parametrize("preset", ["fast", "default", "quality"])

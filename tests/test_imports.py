@@ -169,10 +169,12 @@ SPLAT_TRAINING_ROWS = (("l1", "l1_weight"), ("ssim", "ssim_weight"),
                        ("opacity_reg", "opacity_reg"), ("scale_reg", "scale_reg"),
                        ("erank", "erank_reg"))
 # The CPU functions gpu.py calls, each with the module it imports it from: active_terms decides
-# each Iteration's Loss_Terms and depth_weight gives every training pixel's Depth_Weight
-# (depth-priors spec, Req 11.7, 13.15).
+# each Iteration's Loss_Terms, depth_weight gives every training pixel's Depth_Weight
+# (depth-priors spec, Req 11.7, 13.15), and mcmc_noise_lr gives MCMC its rate (splat-training
+# spec, Req 4.10).
 TRAINER_CALLS = (("active_terms", "splatpipe.train.schedules"),
-                 ("depth_weight", "splatpipe.train.prior_views"))
+                 ("depth_weight", "splatpipe.train.prior_views"),
+                 ("mcmc_noise_lr", "splatpipe.train.schedules"))
 # Run in a fresh process with module names as its arguments: it imports splatpipe.train, then
 # each module it's given, and prints the name of every module in sys.modules.
 LOADED_BY_TRAIN = ("import importlib, json, sys\n"
@@ -620,7 +622,8 @@ def test_gpu_py_loss_tables_hold_the_schedules_names_and_weight_settings() -> No
 
 
 def test_gpu_py_calls_active_terms_and_depth_weight_from_their_cpu_modules() -> None:
-    """Depth-priors spec, Req 11.7, 13.15: gpu.py calls active_terms and depth_weight, each a
+    """Depth-priors spec, Req 11.7, 13.15, and splat-training spec, Req 4.10: gpu.py calls
+    active_terms, depth_weight and mcmc_noise_lr, each a
     Call node in ast, as a name or an attribute, so a mention in a comment or a docstring doesn't
     count. Each is imported from its CPU module, the function itself or the module, and gpu.py
     defines no function by that name, so the rules the laptop tests check are the ones the

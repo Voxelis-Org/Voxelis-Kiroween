@@ -7,6 +7,8 @@ count from 0, and `planned` is the Preset's `steps`, the Planned_Iterations.
   sh_degree_interval Iterations and stops at MAX_SH_DEGREE.
 - means_lr_schedule (Req 4.4): the Means_LR of every Iteration from 0 to planned, falling
   exponentially from its start to means_lr_final of it. There's no torch scheduler.
+- mcmc_noise_lr (Req 4.10): the rate MCMC's step_post_backward gets, the Means_LR over the
+  Scene_Extent squared, so its position noise is the size gsplat's example gives it.
 - refine_stop (Req 4.8) and erank_start (Req 5.7): Iterations worked out from fractions of the
   Planned_Iterations, rounded with Python's round, which takes a tie to the even neighbour (A8).
 - refine_iterations: the Iterations at which gsplat 1.5.3's MCMCStrategy relocates and adds
@@ -75,6 +77,20 @@ def means_lr_schedule(start: float, final: float, planned: int) -> tuple[float, 
     """
     between = (start * final ** (i / planned) for i in range(1, planned))
     return tuple(itertools.accumulate((start, *between, start * final), min))
+
+
+def mcmc_noise_lr(means_lr: float, extent: float) -> float:
+    """The `lr` the Trainer gives MCMC's step_post_backward: the current Means_LR `means_lr` over
+    the Scene_Extent squared (Req 4.10).
+
+    MCMC moves each faint splat by noise of its covariance times lr times noise_lr. gsplat's
+    example trains in a world scaled to a median camera distance of 1, where the Means_LR is
+    1.6e-4 times a scene scale near 1. We train in the camera solve's own units, where the
+    Means_LR is Scene_Extent times larger and every covariance Scene_Extent² larger, so the
+    noise would be Scene_Extent³ where it should be Scene_Extent: about 60 times too strong at a
+    Scene_Extent of 7.7. Dividing by the Scene_Extent squared brings it back.
+    """
+    return means_lr / extent**2
 
 
 def depth_schedule(start: float, end: float, planned: int) -> tuple[float, ...]:

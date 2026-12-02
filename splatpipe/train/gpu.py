@@ -46,7 +46,8 @@ their own Adam, which the strategy never sees, and the MCMCStrategy. Then each I
 this order: the clock check, the Loss_Terms that schedules.active_terms turns on, the render,
 the Exposure_Fix, on a Prior_View the Prior_Terms' inputs, the Loss_Terms of the run's
 Loss_Table, the backward pass, the finite check, every optimiser's step, the Means_LR of the
-next Iteration, and the strategy's step_post_backward with that rate (Req 4.10).
+next Iteration, and the strategy's step_post_backward with that rate over the Scene_Extent
+squared, schedules.mcmc_noise_lr (Req 4.10).
 
 The Loss_Table is _TERMS, exactly the splat-training spec's five Loss_Terms, with no Prior_Set,
 and _TERMS + _PRIOR_TERMS with one (depth-priors spec, Req 13.1, 13.13). With no Prior_Set the
@@ -89,7 +90,7 @@ from splatpipe.train.prior_views import (PriorTaps, ViewPrior, depth_weight, pri
                                          upscale)
 from splatpipe.train.scene import Scene, TrainingView
 from splatpipe.train.schedules import (active_terms, depth_schedule, image_order,
-                                       means_lr_schedule, refine_stop, sh_degree)
+                                       mcmc_noise_lr, means_lr_schedule, refine_stop, sh_degree)
 from splatpipe.train.settings import TrainSettings
 from splatpipe.train.splats import Splats
 
@@ -429,9 +430,11 @@ def _iterate(run: _Training, i: int, view: _View) -> None:
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
     run.optimizers["means"].param_groups[0]["lr"] = run.rates[i + 1]  # Req 4.4
+    # MCMC's noise is covariance × lr, so it gets the Means_LR over the Scene_Extent squared
+    # (Req 4.10).
     run.strategy.step_post_backward(params=run.params, optimizers=run.optimizers,
                                     state=run.state, step=i, info=info,
-                                    lr=run.rates[i + 1])  # Req 4.10
+                                    lr=mcmc_noise_lr(run.rates[i + 1], run.scene.extent))
 
 
 def _render(run: _Training, i: int, view: _View,
