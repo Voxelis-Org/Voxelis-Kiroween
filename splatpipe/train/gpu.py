@@ -676,9 +676,10 @@ def _opacity_reg(inputs: _Inputs) -> torch.Tensor:
 
 
 def _scale_reg(inputs: _Inputs) -> torch.Tensor:
-    """The mean of every splat's three scales, the exponentials of its log scales, each divided by
-    the Scene_Extent (Req 5.5, D7)."""
-    return (torch.exp(inputs.params["scales"]) / inputs.extent).mean()
+    """The mean of every splat's three scales, the exponentials of its log scales, in the camera
+    solve's own units, as gsplat's example and the reference run of IMG_0653 take it (Req 5.5,
+    D7)."""
+    return torch.exp(inputs.params["scales"]).mean()
 
 
 def _erank(inputs: _Inputs) -> torch.Tensor:
@@ -733,8 +734,8 @@ def _normal(inputs: _Inputs) -> torch.Tensor:
 
 def _flatten(inputs: _Inputs) -> torch.Tensor:
     """The mean over splats of the splat's smallest scale, the exponential of its log scale,
-    divided by the Scene_Extent, in units of the Scene_Extent like scale_reg (depth-priors spec,
-    Req 13.7, A6). It reads no prior, so with a Prior_Set it's on for every Training_Image."""
+    divided by the Scene_Extent, so in units of the Scene_Extent (depth-priors spec, Req 13.7,
+    A6). It reads no prior, so with a Prior_Set it's on for every Training_Image."""
     return (torch.exp(inputs.params["scales"]).min(dim=-1).values / inputs.extent).mean()
 
 
