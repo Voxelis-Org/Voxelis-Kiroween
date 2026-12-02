@@ -41,7 +41,7 @@ REAL_SHARED = {
     "mask_max_coverage": 0.25,
     "jpeg_quality": 95,
     "long_edge": 1600,
-    "seconds_per_pick": 0.6,
+    "seconds_per_pick": 2,
     "max_picks": 400,
     "min_picks": 30,
     "min_vcpus": 16,

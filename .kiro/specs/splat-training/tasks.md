@@ -53,7 +53,7 @@ Some files grow over several tasks, so each piece comes with the first task that
 
   - [x] 1.1 Add `[train]` and its Preset tables to `config.toml`
     - Append `[train]`, `[train.fast]`, `[train.default]` and `[train.quality]` after `[frames.quality]`, as the design's "The `[train]` section of `config.toml`" gives them, with the comment above every key.
-    - That's the 35 Shared_Settings of Req 9.2, `neighbour_chunk_pairs = 100000000` among them, and the Preset_Settings of Req 9.3: `steps` 7000, 15000 and 30000, `max_splats` 1000000, 1000000 and 3000000, and `min_gpu_memory_gb` 24, 24 and 48. Each key is in one place only.
+    - That's the 35 Shared_Settings of Req 9.2, `neighbour_chunk_pairs = 100000000` among them, and the Preset_Settings of Req 9.3: `steps` 7000, 15000 and 30000, `max_splats` 1000000, 2000000 and 3000000, and `min_gpu_memory_gb` 24, 24 and 48. Each key is in one place only.
     - Leave every other section as it is, so `fast` stays `[jobs].default_preset`.
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.9_
 

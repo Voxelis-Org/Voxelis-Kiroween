@@ -232,19 +232,20 @@ def test_the_jolt_filter_takes_its_medians_only_from_the_kept_range_frames_it_is
 
 # Target_Picks (Req 6.1, 6.2, A3)
 #
-# With the fast Preset, Target_Picks is one Pick for every 0.6 s of Kept_Seconds, so 180 s gives 300
-# and 300 s asks for 500, more than max_picks. 60 s asks for 100 Picks, fewer than base_picks.
+# With the fast Preset, Target_Picks is one Pick for every 2 s of Kept_Seconds, so 240 s gives 120
+# and 420 s gives 210. 30 s asks for 15 Picks, fewer than base_picks, and 1000 s asks for 500,
+# more than max_picks.
 
 # base_picks of the fast Preset, seconds_per_pick and max_picks, as the real config has them.
 FAST_BASE_PICKS = 120
-SECONDS_PER_PICK = 0.6
+SECONDS_PER_PICK = 2.0
 MAX_PICKS = 400
 
 
 @pytest.mark.parametrize(("kept_seconds", "expected"), [
-    pytest.param(180.0, 300, id="180 s gives 300"),
-    pytest.param(259.445, MAX_PICKS, id="the 259 s room video gets max_picks"),
-    pytest.param(60.0, FAST_BASE_PICKS, id="a short clip gives base_picks"),
+    pytest.param(240.0, 120, id="240 s gives 120"),
+    pytest.param(420.0, 210, id="420 s gives 210"),
+    pytest.param(30.0, FAST_BASE_PICKS, id="a short clip gives base_picks"),
     pytest.param(1000.0, MAX_PICKS, id="a long clip stops at max_picks"),
 ])
 def test_target_picks_gives_a_pick_per_seconds_per_pick_from_base_picks_to_max_picks(

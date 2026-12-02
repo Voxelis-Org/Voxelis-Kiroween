@@ -87,8 +87,6 @@ REAL_SHARED = {
     "max_source_splats": 8_000_000,
     "max_workers": 4,
     "splat_transform_timeout_seconds": 3600,
-    # The viewer copy leaves out the Gaussians below 5% opacity; the clean splat keeps them.
-    "sog_min_opacity": 0.05,
 }
 # Each Preset's table: the two Preset_Settings of Req 6.3, with the values Req 6.4 gives them.
 # No Preset keeps higher bands in the Viewer_Copy, because splat-transform's SH compression under

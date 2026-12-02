@@ -48,7 +48,6 @@ from splatpipe.run import StepEntry
 from cloud.aws import ImageInfo, InstanceInfo
 from cloud.config import CloudConfig
 from cloud.errors import CloudError
-from cloud.from_job import FROM_JOB_FILE, SEEDED_STEPS, from_job_text, report_key
 from cloud.repo import lock_hashes
 from cloud.spend import SpendRefused, check_spend as _real_check_spend
 from cloud.spend_file import rough_cost
@@ -281,36 +280,6 @@ def test_happy_path_uploads_inputs_and_launches_one_machine(
     out = capsys.readouterr().out
     assert "g5.8xlarge" in out
     assert "us-east-1a" in out
-    # No --from-job, no from_job.json.
-    assert f"{prefix}/{FROM_JOB_FILE}" not in scn.aws.objects
-
-
-# The from-job option: a free check of the source, then input/from_job.json with the inputs.
-
-SOURCE_JOB = "20261129-105457-d0e425"
-
-
-def test_from_job_puts_the_source_in_the_inputs(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    scn = _scenario(tmp_path, monkeypatch)
-    for step in SEEDED_STEPS:
-        scn.aws.objects[report_key(SOURCE_JOB, step)] = b"{}"
-    start_job(scn.video, aws=scn.aws, config=scn.config, cloud_config=scn.cc,
-              repo_root=scn.root, environ={"APPROVED_SPEND": "1"}, from_job=SOURCE_JOB)
-    key = f"jobs/{FIXED_ID}/input/{FROM_JOB_FILE}"
-    assert scn.aws.objects[key].decode() == from_job_text(SOURCE_JOB)
-    assert len(scn.aws.instances) == 1
-    assert SOURCE_JOB in capsys.readouterr().out
-
-
-def test_from_job_without_the_source_reports_refuses_before_any_paid_action(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    scn = _scenario(tmp_path, monkeypatch)
-    with pytest.raises(CloudError) as caught:
-        start_job(scn.video, aws=scn.aws, config=scn.config, cloud_config=scn.cc,
-                  repo_root=scn.root, environ={"APPROVED_SPEND": "1"}, from_job=SOURCE_JOB)
-    assert SOURCE_JOB in str(caught.value)
-    assert _paid(scn.aws) == []
 
 
 # Req 6.3: the quote's rough and worst-case dollars come from the Config prices.

@@ -150,11 +150,9 @@ def test_a_done_run_writes_both_outputs_and_reports_the_counts_timings_and_setti
                       "clean_ply_bytes": (out / "clean.ply").stat().st_size,
                       "clean_sog_bytes": len(fake.OK_BYTES)}  # both outputs' sizes (Req 5.14)
     assert (out / "clean.sog").read_bytes() == fake.OK_BYTES
-    # The twenty settings, as the test config gives them (Req 7.7). The stand-in's viewer copy
-    # isn't a zip, so the report has no clean_sog_splats.
+    # The nineteen settings, as the test config gives them (Req 7.7).
     assert saved["settings"] == {**CLEAN_SHARED, **CLEAN_PRESETS[PRESET]}
-    assert len(saved["settings"]) == 20
-    assert "clean_sog_splats" not in saved["counts"]
+    assert len(saved["settings"]) == 19
 
 
 def test_the_kept_fraction_and_band_count_warnings_land_in_the_report(
@@ -709,12 +707,7 @@ def test_a_done_run_with_the_real_splat_transform_moves_a_sog_of_version_2_into_
     sog = folder_of(job_id) / "out" / "clean.sog"
     assert report["counts"]["clean_sog_bytes"] == sog.stat().st_size
     with zipfile.ZipFile(sog) as bundle:  # one bundled .sog
-        meta = json.loads(bundle.read("meta.json"))
-        assert meta["version"] == 2
-    # The viewer copy's own count, from its meta.json: the Gaussians at least 5% opaque, of the
-    # clean splat's (Req 5.4, 7.6).
-    assert report["counts"]["clean_sog_splats"] == meta["count"]
-    assert 0 < report["counts"]["clean_sog_splats"] <= report["counts"]["kept_splats"]
+        assert json.loads(bundle.read("meta.json"))["version"] == 2
 
 
 # Memory (Req 8.9)

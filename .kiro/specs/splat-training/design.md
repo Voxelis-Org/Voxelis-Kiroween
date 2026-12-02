@@ -812,8 +812,8 @@ min_gpu_memory_gb = 24
 [train.default]
 # Iterations the step trains for.
 steps = 15000
-# Most splats the step trains, MCMC's cap. 1M drew as well as 2M, faster (see requirements 9.3).
-max_splats = 1000000
+# Most splats the step trains, MCMC's cap.
+max_splats = 2000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 24
 
