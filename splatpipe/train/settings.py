@@ -67,7 +67,6 @@ class TrainSettings:
     depth_weight_start: float
     depth_weight_end: float
     depth_weight_floor: float
-    depth_error_cap: float
     normal_weight: float
     normal_start_step: int
     normal_every: int
@@ -159,7 +158,6 @@ _SHARED: dict[str, _Kind] = {
     "depth_weight_start": _ABOVE_ZERO,
     "depth_weight_end": _ABOVE_ZERO,
     "depth_weight_floor": _ZERO_OR_MORE,
-    "depth_error_cap": _ABOVE_ZERO,
     "normal_weight": _ZERO_OR_MORE,
     "normal_start_step": _WHOLE_ZERO_OR_MORE,
     "normal_every": _WHOLE_ABOVE_ZERO,

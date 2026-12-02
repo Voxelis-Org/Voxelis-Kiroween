@@ -816,18 +816,16 @@ clean_reserve_minutes = 10
 save_margin_minutes = 5
 # Share of the preset's GPU memory the GPU must report, since a "24 GB" card reports a little less.
 gpu_memory_slack = 0.9
-# A pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is plain. Untested on real footage.
+# A pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is plain, where splats may start from the depth priors.
 plain_gradient = 0.02
-# On textured pixels the depth loss's weight is times exp(-this x the gradient).
+# A pixel's edge weight in the depth loss is exp(-this x (|across| + |down|)), from its brightness differences.
 depth_gradient_falloff = 10
-# Weight of the depth loss at the first iteration.
+# The depth loss's schedule at the first iteration.
 depth_weight_start = 1.0
-# Weight of the depth loss after the last planned iteration. It falls exponentially in between.
+# The depth loss's schedule after the last planned iteration. It falls exponentially in between.
 depth_weight_end = 0.01
-# Lowest weight of the depth loss on a plain pixel.
+# A pixel's depth loss weight is its edge weight w times the larger of this x w and the schedule.
 depth_weight_floor = 0.1
-# Largest relative inverse depth error one pixel adds to the depth loss.
-depth_error_cap = 1.0
 # Weight of the loss between the splats' rendered normals and the priors' normals. 0 turns it off.
 normal_weight = 0.05
 # Iteration at which that normal loss starts.

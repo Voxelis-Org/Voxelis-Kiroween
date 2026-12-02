@@ -8,12 +8,11 @@ for the Brightness, central differences with clamped indices for the Brightness_
 Fractions for where each training pixel's centre sits among the stored pixels, the weights of
 its bilinear sample and the stored pixel under its centre (Req 10.6, 10.7, 10.9).
 
-Property 5 checks depth_weight against the test's own product, r × exp(−falloff × g), worked
-out in the gradient's own dtype with each Python value cast to that dtype first, as the Trainer's
-float32 holds it (Req 11.5, 11.8, 11.9). A float64 oracle can't meet rtol=1e-12 against a
-float32 weight, and a float32 tolerance would need an absolute part for the products that
-underflow towards 0. r is the Iteration's value from depth_schedule itself, which
-test_train_schedules.py checks, because r is what the Trainer passes in.
+Property 5 checks depth_weight against the test's own product, w × max(floor × w, r), worked
+out in the weight's own dtype with each Python value cast to that dtype first, as the Trainer's
+float32 holds it (Req 11.5, 11.8, 11.9), so the two are equal exactly. r is the Iteration's value
+from depth_schedule itself, which test_train_schedules.py checks, because r is what the Trainer
+passes in.
 
 The settings are the test config's [train] for the fast Preset, read as the step reads them,
 except where a test reads the real config by path.
@@ -31,9 +30,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from splatpipe.config import REPO_ROOT, load_config
-from splatpipe.train.prior_views import (brightness, brightness_gradient, depth_weight,
-                                         plain_pixels, prior_pixel_mask, prior_taps, upscale,
-                                         upscale_taps)
+from splatpipe.train.prior_views import (brightness, brightness_edges, brightness_gradient,
+                                         depth_weight, edge_weight, plain_pixels,
+                                         prior_pixel_mask, prior_taps, upscale, upscale_taps)
 from splatpipe.train.schedules import depth_schedule
 from splatpipe.train.settings import TrainSettings, read_settings
 
@@ -128,97 +127,107 @@ def test_a_gradient_at_the_cutoff_isnt_plain_and_one_just_below_it_is(dtype: typ
     assert plain.tolist() == [[True, True], [False, False]]
 
 
-# The Depth_Weight
+# The Brightness_Edges, the Edge_Weight and the Depth_Weight
+
+def test_the_edges_of_a_ramp_add_its_slopes_inside_and_half_of_them_at_the_border() -> None:
+    # Brightness (3x − 4y) / 64: the central differences are 3/64 across and −4/64 down inside,
+    # so |across| + |down| is 7/64, and half of each at the border (Req 11.5).
+    rows, columns = np.mgrid[0:3, 0:4]
+    edges = brightness_edges((3 * columns - 4 * rows) / 64)
+    assert edges.dtype == np.float32 and edges.shape == (3, 4)
+    assert edges[1, 1] == edges[1, 2] == np.float32(7 / 64)
+    assert edges[0, 0] == np.float32(3.5 / 64)  # 1.5/64 across and 2/64 down at the corner
+    assert edges[0, 1] == np.float32(5 / 64)  # 3/64 across and 2/64 down on the top row
+
+
+def test_the_edge_weight_falls_from_1_on_a_plain_pixel_with_the_edges() -> None:
+    settings = replace(train_settings(), depth_gradient_falloff=10)
+    edges = np.array([0.0, 0.1, 0.5], dtype=np.float32)
+    weight = edge_weight(edges, settings)
+    assert weight.dtype == np.float32
+    np.testing.assert_allclose(weight, np.exp(-10 * edges.astype(np.float64)), rtol=1e-6)
+    assert weight[0] == 1
+    assert np.all(edge_weight(edges, replace(settings, depth_gradient_falloff=0)) == 1)
+
 
 class WeightCase(NamedTuple):
     """One drawn case of Property 5: the settings depth_weight and depth_schedule read, the
-    Planned_Iterations, an Iteration up to them, and the Brightness_Gradients."""
+    Planned_Iterations, an Iteration up to them, and the Edge_Weights."""
 
     planned: int
     iteration: int
     start: float
     end: float
     floor: float
-    falloff: float
     plain_gradient: float
-    gradient: np.ndarray
+    weight: np.ndarray
 
 
 @st.composite
 def weight_cases(draw: st.DrawFn, dtype: type) -> WeightCase:
-    """A case as the design's Property 5 strategy draws it, with the gradients a `dtype` array.
-
-    The Iteration is 0, the last or any in between, a third of the time each, and the falloff is
-    0 half the time. Each gradient is drawn from 0 to 10, or about half the time is 0, the
-    cutoff or one of its two neighbours, all in `dtype`: numpy turns the Python plain_gradient
-    into the gradient's dtype to compare, so that's where the cutoff and its neighbours are.
-    """
+    """A case as the design's Property 5 strategy draws it, with the Edge_Weights a `dtype` array
+    from 0 to 1, 0 and 1 themselves about a third of the time. The Iteration is 0, the last or
+    any in between, a third of the time each. plain_gradient is drawn too, so the test can show
+    it plays no part."""
     planned = draw(st.integers(1, 40_000))
     iteration = draw(st.just(0) | st.just(planned) | st.integers(0, planned))
-    plain_gradient = draw(st.floats(1e-6, 1))
-    cutoff = dtype(plain_gradient)
-    planted = [dtype(0), cutoff, np.nextafter(cutoff, dtype(0)), np.nextafter(cutoff, dtype(np.inf))]
     width = 32 if dtype is np.float32 else 64
-    values = draw(st.lists(st.sampled_from(planted) | st.floats(0, 10, width=width),
+    values = draw(st.lists(st.sampled_from([0.0, 1.0]) | st.floats(0, 1, width=width),
                            min_size=1, max_size=50))
     return WeightCase(planned=planned, iteration=iteration,
                       start=draw(st.floats(1e-6, 1e3)), end=draw(st.floats(1e-6, 1e3)),
-                      floor=draw(st.floats(0, 10)),
-                      falloff=draw(st.just(0.0) | st.floats(0, 1e3)),
-                      plain_gradient=plain_gradient, gradient=np.array(values, dtype=dtype))
+                      floor=draw(st.floats(0, 10)), plain_gradient=draw(st.floats(1e-6, 1)),
+                      weight=np.array(values, dtype=dtype))
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 @settings(max_examples=100, deadline=None)
 @given(data=st.data())
-def test_the_depth_weight_is_at_least_the_floor_on_a_plain_pixel_and_the_product_elsewhere(
+def test_the_depth_weight_is_the_edge_weight_times_the_larger_of_the_floor_and_the_schedule(
         dtype: type, data: st.DataObject) -> None:
-    """Feature: depth-priors, Property 5: The Depth_Weight never falls below the floor on a
-    Plain_Pixel, and is the plain product elsewhere
+    """Feature: depth-priors, Property 5: The Depth_Weight is w × max(depth_weight_floor × w, r)
+    on every pixel
 
     **Validates: Requirements 11.8, 11.9, 11.5**
 
-    The product is the test's own, in the gradient's dtype, and compared with atol=0, because
-    the default atol of 1e-8 would pass any two products below 1e-8. The floor is compared
-    exactly, as the weight's dtype holds it. The real floor, 0.1, is inside the drawn range, and
-    the test after this one checks it with the real settings.
+    The product is the test's own, in the weight's dtype, and compared exactly, since it's the
+    same two products and the same larger one. So it's at least depth_weight_floor × w² and at
+    least r × w, and plain_gradient plays no part.
     """
     case = data.draw(weight_cases(dtype), label="case")
     chosen = replace(train_settings(), steps=case.planned, plain_gradient=case.plain_gradient,
-                     depth_gradient_falloff=case.falloff, depth_weight_start=case.start,
-                     depth_weight_end=case.end, depth_weight_floor=case.floor)
+                     depth_weight_start=case.start, depth_weight_end=case.end,
+                     depth_weight_floor=case.floor)
     rate = depth_schedule(case.start, case.end, case.planned)[case.iteration]  # r (Req 11.4)
-    weight = depth_weight(rate, case.gradient, chosen)
-
-    gradient = case.gradient
-    plain = gradient < dtype(case.plain_gradient)  # the Plain_Pixels, in the dtype (Req 11.3)
-    product = dtype(rate) * np.exp(dtype(-case.falloff) * gradient)
-    floor = dtype(case.floor)
-    assert weight.dtype == dtype and weight.shape == gradient.shape
-    assert np.all(weight[plain] >= floor)  # Req 11.8
-    assert np.all(np.isclose(weight[plain], np.maximum(product[plain], floor),
-                             rtol=1e-12, atol=0))  # Req 11.5
-    assert np.all(np.isclose(weight[~plain], product[~plain], rtol=1e-12, atol=0))  # Req 11.9
+    got = depth_weight(rate, case.weight, chosen)
+    w = case.weight
+    floored = dtype(case.floor) * w
+    expected = w * np.where(floored > dtype(rate), floored, dtype(rate))
+    assert got.dtype == dtype and got.shape == w.shape
+    assert np.array_equal(got, expected)  # Req 11.5
+    assert np.all(got >= w * floored) and np.all(got >= w * dtype(rate))  # Req 11.8, 11.9
+    other = replace(chosen, plain_gradient=min(1.0, 2 * case.plain_gradient))
+    assert np.array_equal(depth_weight(rate, w, other), got)
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32], ids=["float64", "float32"])
 @pytest.mark.parametrize("preset", ["fast", "default", "quality"])
-def test_with_the_real_settings_a_plain_pixels_weight_never_goes_below_a_tenth(
+def test_with_the_real_settings_a_plain_pixel_keeps_a_tenth_and_a_textured_one_far_less(
         dtype: type, preset: str) -> None:
-    # The real [train], read by path: a floor of 0.1, a cutoff of 0.02, a falloff of 10 and the
-    # Depth_Schedule from 1.0 to 0.01 over the Preset's steps (Req 11.5, 11.8, D2).
+    # The real [train], read by path: a floor of 0.1, a falloff of 10 and the Depth_Schedule from
+    # 1.0 to 0.01 over the Preset's steps (Req 11.5, 11.8, D2).
     real = read_settings(load_config(REAL_CONFIG).step_settings("train", preset), "train", preset)
-    assert real.depth_weight_floor == 0.1
+    assert (real.depth_weight_floor, real.depth_gradient_falloff) == (0.1, 10)
     schedule = depth_schedule(real.depth_weight_start, real.depth_weight_end, real.steps)
-    cutoff = dtype(real.plain_gradient)
-    gradient = np.array([0, np.nextafter(cutoff, dtype(0)), cutoff, 0.5, 10], dtype)  # 2 plain
-    for iteration in (0, real.steps // 2, real.steps):
-        assert np.all(depth_weight(schedule[iteration], gradient, real)[:2] >= 0.1), iteration
-    # At the last Iteration, r is 0.01, so both plain pixels are lifted to the floor as the
-    # dtype holds it, and the textured ones keep their products, 0.01 × exp(−10 × g), below it.
-    last = depth_weight(schedule[-1], gradient, real)
-    assert np.all(last[:2] == dtype(0.1))
-    assert np.all(last[2:] < 0.1)
+    edges = np.array([0.0, 0.01, 0.5], dtype)  # plain, nearly plain and textured
+    w = edge_weight(edges, real)
+    # At Iteration 0 the schedule is 1, above 0.1 × w everywhere, so the weight is w itself.
+    assert np.array_equal(depth_weight(schedule[0], w, real), w * dtype(1.0))
+    # At the last, it's 0.01, so the plain pixel keeps 0.1 × 1² and the textured one
+    # w × 0.01, with w = exp(−5), far below.
+    last = depth_weight(schedule[-1], w, real)
+    assert last[0] == dtype(0.1)
+    assert last[2] < 1e-4
 
 
 # The scale-up from the Prior_Size to the Training_Size

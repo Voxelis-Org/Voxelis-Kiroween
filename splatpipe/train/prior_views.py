@@ -3,13 +3,18 @@ functions (depth-priors spec, Req 10.6, 10.7, 10.9 and 11).
 
 - brightness (Req 11.1, A12): OpenCV's grey value of the 8-bit RGB Training_Image, / 255, in
   float64.
-- brightness_gradient (Req 11.2, A12): the length of the central-difference gradient,
+- brightness_differences (Req 11.2, A12): the central differences of the Brightness,
   (I(x + 1) − I(x − 1)) / 2 across and (I(y + 1) − I(y − 1)) / 2 down, with the border pixels
-  repeated outward, as float32. Every later test reads this float32 array, on the CPU and on the
-  GPU alike.
-- plain_pixels (Req 11.3): the Plain_Pixels, whose gradient is below plain_gradient.
-- depth_weight (Req 11.5, D2): rate × exp(−depth_gradient_falloff × gradient), raised to
-  depth_weight_floor on a Plain_Pixel whose product is below it.
+  repeated outward, in float64.
+- brightness_gradient (Req 11.2, A12): their length, as float32, which the Plain_Pixels read.
+- brightness_edges (Req 11.5): their absolute values added, |across| + |down|, as float32, which
+  the Edge_Weight reads. Every later test reads these float32 arrays, on the CPU and on the GPU
+  alike.
+- plain_pixels (Req 11.3): the Plain_Pixels, whose gradient is below plain_gradient. Only the
+  Back_Projected_Splats read them.
+- edge_weight (Req 11.5): the Edge_Weight w = exp(−depth_gradient_falloff × (|across| + |down|)).
+- depth_weight (Req 11.5, D2): w × max(depth_weight_floor × w, rate) on every pixel, with rate the
+  Iteration's Depth_Schedule value, as the reference run of IMG_0653 weighed its depth loss.
 - upscale_taps and prior_taps (Req 10.6): the scale-up from the Prior_Size to the Training_Size,
   one axis at a time, worked out in integers with pixel centres aligned. Training pixel X of T,
   centred at (X + 0.5) / T of the edge, sits at stored coordinate (X + 0.5) · S / T − 0.5 of S
@@ -21,11 +26,11 @@ functions (depth-priors spec, Req 10.6, 10.7, 10.9 and 11).
   at the nearest stored pixel, and a true mask at every stored pixel the bilinear sample draws on
   with a weight above 0, so the 0s outside MoGe's mask never blend into the depth.
 - view_prior (Req 10.8): a Prior_View's Prior as read, at the Prior_Size, and its
-  Brightness_Gradient at the Training_Size, for the view's View_Record.
+  Brightness_Gradient and Brightness_Edges at the Training_Size, for the view's View_Record.
 
-plain_pixels, depth_weight, upscale and prior_pixel_mask use only indexing, comparisons,
-arithmetic and, through `xp`, exp and where, so they take numpy arrays on the CPU and torch
-tensors on the GPU alike. The Trainer calls these same functions, so the rule the Test_Suite
+plain_pixels, edge_weight, depth_weight, upscale and prior_pixel_mask use only indexing,
+comparisons, arithmetic and, through `xp`, exp and where, so they take numpy arrays on the CPU
+and torch tensors on the GPU alike. The Trainer calls these same functions, so the rule the Test_Suite
 tests is the rule the Trainer uses (Req 11.7). The taps are numpy arrays here, and the Trainer
 can make a PriorTaps of tensors from them.
 
@@ -56,17 +61,33 @@ def brightness(pixels: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(pixels, cv2.COLOR_RGB2GRAY) / _GREY_RANGE
 
 
-def brightness_gradient(grey: np.ndarray) -> np.ndarray:
-    """The Brightness_Gradient of the (H, W) Brightness `grey`, as (H, W) float32 (Req 11.2, A12).
+def brightness_differences(grey: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The central differences of the (H, W) Brightness `grey`, (across, down), each (H, W)
+    float64 (Req 11.2, A12).
 
-    With J the Brightness padded by one pixel that repeats the border outward, the gradient is
-    (J[y, x + 1] − J[y, x − 1]) / 2 across and (J[y + 1, x] − J[y − 1, x]) / 2 down, and its
-    length √(across² + down²) is worked out in float64, then rounded to float32 once.
+    With J the Brightness padded by one pixel that repeats the border outward, they're
+    (J[y, x + 1] − J[y, x − 1]) / 2 across and (J[y + 1, x] − J[y − 1, x]) / 2 down.
     """
     padded = np.pad(grey, 1, mode="edge")
     across = (padded[1:-1, 2:] - padded[1:-1, :-2]) / 2
     down = (padded[2:, 1:-1] - padded[:-2, 1:-1]) / 2
+    return across, down
+
+
+def brightness_gradient(grey: np.ndarray) -> np.ndarray:
+    """The Brightness_Gradient of the (H, W) Brightness `grey`, as (H, W) float32 (Req 11.2, A12):
+    the length √(across² + down²) of its central differences, worked out in float64, then rounded
+    to float32 once."""
+    across, down = brightness_differences(grey)
     return np.sqrt(across * across + down * down).astype(np.float32)
+
+
+def brightness_edges(grey: np.ndarray) -> np.ndarray:
+    """The Brightness_Edges of the (H, W) Brightness `grey`, as (H, W) float32 (Req 11.5):
+    |across| + |down| of its central differences, worked out in float64, then rounded to float32
+    once."""
+    across, down = brightness_differences(grey)
+    return (np.abs(across) + np.abs(down)).astype(np.float32)
 
 
 def plain_pixels(gradient: Array, settings: TrainSettings) -> Array:
@@ -74,18 +95,24 @@ def plain_pixels(gradient: Array, settings: TrainSettings) -> Array:
     return gradient < settings.plain_gradient
 
 
-def depth_weight(rate: float, gradient: Array, settings: TrainSettings, xp: Any = np) -> Array:
-    """Each training pixel's Depth_Weight at an Iteration whose Depth_Schedule value is `rate`
-    (Req 11.5, D2).
+def edge_weight(edges: Array, settings: TrainSettings, xp: Any = np) -> Array:
+    """Each training pixel's Edge_Weight, exp(−depth_gradient_falloff × its Brightness_Edges),
+    from 0 to 1 (Req 11.5). `xp` is numpy, or torch for a tensor `edges`."""
+    return xp.exp(-settings.depth_gradient_falloff * edges)
 
-    It's rate × exp(−depth_gradient_falloff × gradient), and a Plain_Pixel whose product is below
-    depth_weight_floor gets the floor. So a Plain_Pixel's weight is the larger of the two, and a
-    textured pixel's can go lower. `xp` is numpy, or torch for a tensor `gradient`: the function
-    uses only xp.exp, xp.where and operators, and passes the floor as a Python scalar.
+
+def depth_weight(rate: float, weight: Array, settings: TrainSettings, xp: Any = np) -> Array:
+    """Each training pixel's Depth_Weight at an Iteration whose Depth_Schedule value is `rate`,
+    from its Edge_Weight `weight`, w (Req 11.5, D2).
+
+    It's w × max(depth_weight_floor × w, rate) on every pixel, as the reference run of IMG_0653
+    weighed its depth loss. So once the schedule has fallen below depth_weight_floor × w, a plain
+    pixel, w near 1, keeps depth_weight_floor × w², and a textured one, w near 0, keeps little.
+    `xp` is numpy, or torch for a tensor `weight`: the function uses only xp.where and operators,
+    and passes `rate` as a Python scalar.
     """
-    product = rate * xp.exp(-settings.depth_gradient_falloff * gradient)
-    lifted = plain_pixels(gradient, settings) & (product < settings.depth_weight_floor)
-    return xp.where(lifted, settings.depth_weight_floor, product)
+    floored = settings.depth_weight_floor * weight
+    return weight * xp.where(floored > rate, floored, rate)
 
 
 @dataclass(frozen=True)
@@ -183,13 +210,16 @@ def prior_pixel_mask(mask: Array, keep: Array | None, taps: PriorTaps) -> Array:
 
 @dataclass(frozen=True)
 class ViewPrior:
-    """A Prior_View's Prior and Brightness_Gradient, kept in its View_Record (Req 10.8)."""
+    """A Prior_View's Prior, Brightness_Gradient and Brightness_Edges, kept in its View_Record
+    (Req 10.8)."""
 
     prior: Prior  # at the Prior_Size, as read
     gradient: np.ndarray  # (H, W) float32, the Brightness_Gradient at the Training_Size
+    edges: np.ndarray  # (H, W) float32, the Brightness_Edges at the Training_Size
 
 
 def view_prior(pixels: np.ndarray, prior: Prior) -> ViewPrior:
     """The ViewPrior of a Prior_View whose (H, W, 3) uint8 RGB pixels at the Training_Size are
-    `pixels`: its Prior as read and its Brightness_Gradient."""
-    return ViewPrior(prior, brightness_gradient(brightness(pixels)))
+    `pixels`: its Prior as read, its Brightness_Gradient and its Brightness_Edges."""
+    grey = brightness(pixels)
+    return ViewPrior(prior, brightness_gradient(grey), brightness_edges(grey))

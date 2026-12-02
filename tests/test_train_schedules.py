@@ -293,7 +293,6 @@ def prior_term_settings() -> st.SearchStrategy[dict[str, int | float]]:
         "depth_weight_start": above_zero,
         "depth_weight_end": above_zero,
         "depth_weight_floor": zero_or_more,
-        "depth_error_cap": above_zero,
         "normal_weight": zero_or_more,
         "normal_start_step": st.integers(0),
         "normal_every": st.integers(1),

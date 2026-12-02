@@ -31,15 +31,15 @@ PRESET_NAMES = ("fast", "default", "quality")
 # The Preset_Settings, which each Preset table [train.<preset>] holds (Req 9.3).
 PRESET_KEYS = ("steps", "max_splats", "min_gpu_memory_gb")
 
-# The 15 Shared_Settings that the depth-priors spec adds to [train], with the values of its
-# Req 14.1 and in that criterion's order, each an int or a float as it writes it.
+# The 14 Shared_Settings that the depth-priors spec adds to [train], with the values of its
+# Req 14.1 and in that criterion's order, each an int or a float as it writes it. It added 15,
+# and depth_error_cap went when the depth loss lost its cap (Req 13.5).
 NEW_SHARED = {
     "plain_gradient": 0.02,
     "depth_gradient_falloff": 10,
     "depth_weight_start": 1.0,
     "depth_weight_end": 0.01,
     "depth_weight_floor": 0.1,
-    "depth_error_cap": 1.0,
     "normal_weight": 0.05,
     "normal_start_step": 3000,
     "normal_every": 4,
@@ -60,7 +60,7 @@ BACKPROJECT_SHARED = {
     "backproject_agreement": 0.03,
     "backproject_cube_divisions": 1000,
 }
-# The 57 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
+# The 56 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
 # (Req 3.6) and the depth-priors spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
@@ -169,7 +169,6 @@ KINDS = {
     "depth_weight_start": ABOVE_0,
     "depth_weight_end": ABOVE_0,
     "depth_weight_floor": ZERO_OR_MORE,
-    "depth_error_cap": ABOVE_0,
     "normal_weight": ZERO_OR_MORE,
     "normal_start_step": WHOLE_0_OR_MORE,
     "normal_every": WHOLE_ABOVE_0,
@@ -240,24 +239,24 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_57_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_56_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 57
+    assert len(shared) == 56
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
 
 
-def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their_place() -> None:
-    """The depth-priors spec's Req 14.1: the 15 new keys at that criterion's values, written in
+def test_the_real_train_section_has_the_14_new_settings_at_their_values_in_their_place() -> None:
+    """The depth-priors spec's Req 14.1: the 14 new keys at that criterion's values, written in
     its order right after gpu_memory_slack, then the 6 keys of the Back_Projected_Splats' choice
     (Req 12.1, 12.2), right before min_vcpus."""
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
-    assert len(NEW_SHARED) == 15 and len(BACKPROJECT_SHARED) == 6
+    assert len(NEW_SHARED) == 14 and len(BACKPROJECT_SHARED) == 6
     assert typed({key: section[key] for key in NEW_SHARED}) == typed(NEW_SHARED)
     assert typed({key: section[key] for key in BACKPROJECT_SHARED}) == typed(BACKPROJECT_SHARED)
     keys = list(section)
@@ -267,9 +266,9 @@ def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_60_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_exactly_the_59_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 60
+    assert len(settings) == 59
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 

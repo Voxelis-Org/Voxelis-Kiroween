@@ -623,9 +623,10 @@ def test_the_depth_what_it_writes_part_names_the_prior_index_and_the_three_array
     assert not missing, f"The depth section's What it writes part should name {missing}"
 
 
-# The 15 [train] keys of the depth-priors spec's Req 14.1, each checked against the real [train].
+# The 14 [train] keys of the depth-priors spec's Req 14.1 that the depth loss and its cap's
+# removal leave, each checked against the real [train].
 PRIOR_TRAIN_KEYS = ("plain_gradient", "depth_gradient_falloff", "depth_weight_start",
-                    "depth_weight_end", "depth_weight_floor", "depth_error_cap", "normal_weight",
+                    "depth_weight_end", "depth_weight_floor", "normal_weight",
                     "normal_start_step", "normal_every", "flatten_reg", "depth_normal_weight",
                     "normal_consistency_weight", "depth_normal_start_fraction",
                     "backproject_share", "backproject_max")

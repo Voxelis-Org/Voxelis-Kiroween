@@ -86,8 +86,8 @@ from gsplat import MCMCStrategy, rasterization
 from splatpipe.train.deadline import should_stop, utc_now
 from splatpipe.train.gpu_api import (GpuInfo, GpuOutOfMemory, NonFiniteLoss, TrainResult,
                                      non_finite_message)
-from splatpipe.train.prior_views import (PriorTaps, ViewPrior, depth_weight, prior_pixel_mask,
-                                         upscale)
+from splatpipe.train.prior_views import (PriorTaps, ViewPrior, depth_weight, edge_weight,
+                                         prior_pixel_mask, upscale)
 from splatpipe.train.scene import Scene, TrainingView
 from splatpipe.train.schedules import (active_terms, depth_schedule, image_order,
                                        mcmc_noise_lr, means_lr_schedule, refine_stop, sh_degree)
@@ -165,13 +165,14 @@ def peak_memory_bytes() -> int:
 @dataclass(frozen=True)
 class _ViewPrior:
     """One Prior_View's Prior on the GPU, kept at the Prior_Size h × w and scaled up on each
-    Iteration, with its Brightness_Gradient at the Training_Size H × W (depth-priors spec,
-    Req 10.5, D1)."""
+    Iteration, with its Brightness_Edges at the Training_Size H × W (depth-priors spec,
+    Req 10.5, 11.5, D1). The Brightness_Gradient stays on the CPU: only the
+    Back_Projected_Splats read it."""
 
     inverse_depth: torch.Tensor  # [h, w] float32
     normal: torch.Tensor  # [h, w, 3] float32, in the view's camera frame
     mask: torch.Tensor  # [h, w] bool
-    gradient: torch.Tensor  # [H, W] float32, the Brightness_Gradient
+    edges: torch.Tensor  # [H, W] float32, the Brightness_Edges, |across| + |down|
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,8 @@ class _PriorInputs:
     inverse_depth: torch.Tensor  # [H, W] the scaled-up prior, 1 outside the Prior_Pixels
     normal: torch.Tensor  # [H, W, 3] the scaled-up prior normal, unit length
     pixels: torch.Tensor  # [H, W] bool, the Prior_Pixels
-    weights: torch.Tensor  # [H, W] the Depth_Weight
+    edge: torch.Tensor  # [H, W] the Edge_Weight w, from 0 to 1
+    weights: torch.Tensor  # [H, W] the Depth_Weight, w × max(depth_weight_floor × w, rate)
     rendered: torch.Tensor | None  # [H, W, 3] the Normal_Render, unit length
     rendered_ok: torch.Tensor | None  # [H, W] bool, the Normal_Render's length above 0
     surface: torch.Tensor | None  # [H, W, 3] the Depth_Normal
@@ -320,15 +322,15 @@ def _view(view: TrainingView, index: int) -> _View:
 
 
 def _prior_on_gpu(prior: ViewPrior | None) -> _ViewPrior | None:
-    """A Prior_View's Prior on the GPU at the Prior_Size, as read, and its Brightness_Gradient
-    as float32, or None for an empty prior (depth-priors spec, Req 10.5, D1)."""
+    """A Prior_View's Prior on the GPU at the Prior_Size, as read, and its Brightness_Edges as
+    float32, or None for an empty prior (depth-priors spec, Req 10.5, 11.5, D1)."""
     if prior is None:
         return None
     stored = prior.prior
     return _ViewPrior(inverse_depth=_on_gpu(stored.inverse_depth, torch.float32),
                       normal=_on_gpu(stored.normal, torch.float32),
                       mask=_on_gpu(stored.mask, torch.bool),
-                      gradient=_on_gpu(prior.gradient, torch.float32))
+                      edges=_on_gpu(prior.edges, torch.float32))
 
 
 def _prior_set_up(scene: Scene, settings: TrainSettings
@@ -490,14 +492,15 @@ def _prior_inputs(run: _Training, i: int, view: _View, depth: torch.Tensor,
     pixels = prior_pixel_mask(prior.mask, view.keep, taps)
     inverse_depth = torch.where(pixels, upscale(prior.inverse_depth, taps), 1.0)
     normal, _long = _unit(upscale(prior.normal, taps))
-    weights = depth_weight(run.depth_rates[i], prior.gradient, run.settings, torch)
+    edge = edge_weight(prior.edges, run.settings, torch)
+    weights = depth_weight(run.depth_rates[i], edge, run.settings, torch)
     needed = frozenset(on)
     rendered, rendered_ok = (_normal_render(run, view) if needed & _READ_NORMAL_RENDER
                              else (None, None))
     surface, surface_ok = (_depth_normals(depth, cast(torch.Tensor, run.rays))
                            if needed & _READ_DEPTH_NORMALS else (None, None))
     return _PriorInputs(depth=depth, inverse_depth=inverse_depth, normal=normal, pixels=pixels,
-                        weights=weights, rendered=rendered, rendered_ok=rendered_ok,
+                        edge=edge, weights=weights, rendered=rendered, rendered_ok=rendered_ok,
                         surface=surface, surface_ok=surface_ok)
 
 
@@ -702,22 +705,21 @@ def _erank(inputs: _Inputs) -> torch.Tensor:
 # is on.
 
 def _depth(inputs: _Inputs) -> torch.Tensor:
-    """The mean over the Prior_Pixels of w · min(|1/z − ι| / ι, depth_error_cap), with w the
-    Depth_Weight, z the Rendered_Depth and ι the scaled-up inverse_depth, and the error counted
-    as depth_error_cap where z isn't above 0 (depth-priors spec, Req 13.5).
+    """Σ D · |1/z − ι| over the Prior_Pixels, over Σ w over the Prior_Pixels, with D the
+    Depth_Weight, w the Edge_Weight, z the Rendered_Depth and ι the scaled-up inverse_depth, and
+    1/z counted as 0 where z isn't above 0, so the error there is ι (depth-priors spec,
+    Req 13.5), as the reference run of IMG_0653 worked out its depth loss.
 
-    z is first made safe as 1 where it isn't above 0, and ι is 1 outside the Prior_Pixels, so no
-    division can give an infinity. The cap means a splat right in front of the camera adds at
-    most depth_error_cap and no gradient beyond it. The Depth_Weight is inside the term, so the
-    term goes into the loss as it is.
+    z is first made safe as 1 where it isn't above 0, so no division can give an infinity, and
+    the error has no cap and no division by ι. The Depth_Weight is inside the term, so the term
+    goes into the loss as it is.
     """
     prior = _prior(inputs)
-    cap = inputs.settings.depth_error_cap
     covered = prior.depth > 0
     safe_depth = torch.where(covered, prior.depth, 1.0)
-    error = (1 / safe_depth - prior.inverse_depth).abs() / prior.inverse_depth
-    capped = torch.where(covered, torch.clamp(error, max=cap), cap)
-    return _pixel_mean(prior.weights * capped, prior.pixels)
+    rendered = torch.where(covered, 1 / safe_depth, 0.0)
+    error = (rendered - prior.inverse_depth).abs()
+    return _weighted_mean(prior.weights * error, prior.edge, prior.pixels)
 
 
 def _normal(inputs: _Inputs) -> torch.Tensor:
@@ -795,6 +797,16 @@ def _pixel_mean(values: torch.Tensor, pixels: torch.Tensor) -> torch.Tensor:
     torch.where so no value elsewhere reaches the loss, over max(count, 1), so a view with no
     such pixel adds 0. The count stays a tensor, so the CPU doesn't wait for it."""
     return torch.where(pixels, values, 0.0).sum() / pixels.sum().clamp_min(1)
+
+
+def _weighted_mean(values: torch.Tensor, weights: torch.Tensor,
+                   pixels: torch.Tensor) -> torch.Tensor:
+    """Σ `values` over the [H, W] bool `pixels`, over Σ `weights` over them, both picked with
+    torch.where so no value elsewhere reaches the loss. `values` hold their weights already. A
+    total weight of 0, as with no such pixel, is made safe as 1, so such a view adds 0. The
+    total stays a tensor, so the CPU doesn't wait for it."""
+    total = torch.where(pixels, weights, 0.0).sum()
+    return torch.where(pixels, values, 0.0).sum() / torch.where(total > 0, total, 1.0)
 
 
 def _dot(first: torch.Tensor, second: torch.Tensor) -> torch.Tensor:
