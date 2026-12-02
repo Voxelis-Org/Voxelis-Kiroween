@@ -1437,7 +1437,7 @@ While it trains, each training image has its own exposure fix: a 3 × 4 colour t
 |---|---|
 | `near_plane` | The near plane, `near_plane_factor` times the median scene depth. The renderer leaves out every splat nearer a camera than this. |
 | `median_scene_depth` | The median scene depth: for each camera with at least one point in front of it, the median depth of the points in front of it, then the median of those. |
-| `scene_extent` | The scene extent: `scene_extent_factor` times the largest distance from a camera centre to the cameras' mean position. |
+| `scene_extent` | The scene extent: `scene_extent_factor` times the largest distance from a camera centre to the cameras' mean position, with stray cameras left out, as `stray_camera_factor` says. |
 | `means_lr_start` | The positions' learning rate at iteration 0, `means_lr` times the scene extent. |
 | `width_ratio`, `height_ratio` | The training size's width and height over the shared camera's. 1.0 when the step didn't scale the images down. |
 | `mean_exposure` | The mean exposure fix as 3 rows of 4 numbers, R's row first. Each row holds that row of the mean A, then the mean b's value for it. |
@@ -1454,7 +1454,8 @@ Every value is plain JSON, and floats keep full precision.
 | `mask_threshold` | `[train]` | `128` | A training pixel whose mask value, from 0 to 255, is below this is left out of the loss. A whole number from 1 to 255. |
 | `seed` | `[train]` | `42` | The seed for the random subset of points, the draw of the splats that start from the depth priors, the order of the images and torch's random numbers. |
 | `sh_degree_interval` | `[train]` | `1000` | The iterations between each rise of the spherical harmonics degree, which starts at 0 and stops at 3. |
-| `scene_extent_factor` | `[train]` | `1.1` | The scene extent is this times the largest distance from a camera centre to the cameras' mean position. |
+| `scene_extent_factor` | `[train]` | `1.1` | The scene extent is this times the largest distance from a camera centre to the cameras' mean position, with stray cameras left out. |
+| `stray_camera_factor` | `[train]` | `5` | A camera is a stray, left out of the scene extent, when its centre is farther from the median centre (the median of each axis) than this times the median of the centres' distances from it. Every camera is kept when that median is 0 or when none would be left. Above 0. COLMAP's global mapper sometimes places a frame far from the rest: in job 20261202-100725-83d399, `000116.jpg` landed 189 units from the room with no points, the scene extent came out 205.79 in place of about 10.9, the positions' learning rate scaled with it, and 78% of the splats ended up below 0.5% opacity. On that job's cameras, this rule leaves out 7 of 136 and gives 10.86. On jobs 20261129-105457-d0e425, 20261201-151810-29e9b7 and 20261201-173206-2f65eb it leaves out none and keeps 8.35, 8.79 and 11.47. |
 | `near_plane_factor` | `[train]` | `0.03` | The near plane is this times the median scene depth. The renderer leaves out splats nearer a camera than the near plane. |
 | `start_opacity` | `[train]` | `0.5` | The opacity every splat starts at, above 0 and below 1. |
 | `start_scale_factor` | `[train]` | `0.1` | A splat's starting size, the same on all three axes, is this times the root mean square of its distances to its `start_scale_neighbours` nearest other points. |
@@ -1525,7 +1526,7 @@ The depth-normal start is round(`depth_normal_start_fraction` × `steps`), round
 
 ### Step report fields
 
-- `settings`: the 50 settings in `[train]` and the preset's `steps`, `max_splats` and `min_gpu_memory_gb`, with or without depth priors.
+- `settings`: the 51 settings in `[train]` and the preset's `steps`, `max_splats` and `min_gpu_memory_gb`, with or without depth priors.
 - `timings.load`: reading the camera solve output, reading and checking the depth priors, and setting up the scene and the starting splats, the splats from the depth priors and the nearest-point search on the GPU included.
 - `timings.train`: the trainer, the upload of the images to the GPU and the copy of the splats back included.
 - `timings.write_ply`: the exposure bake, leaving out the splats with a NaN or an infinity, and writing `work/train/train.ply`.

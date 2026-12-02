@@ -753,6 +753,8 @@ seed = 42
 sh_degree_interval = 1000
 # The scene's size is this times the cameras' largest distance from their mean position.
 scene_extent_factor = 1.1
+# A camera farther from the cameras' median position than this times their median distance from it is a stray, left out of the scene's size.
+stray_camera_factor = 5
 # The renderer leaves out splats nearer a camera than this times the points' median depth.
 near_plane_factor = 0.03
 # Opacity every splat starts at, above 0 and below 1.

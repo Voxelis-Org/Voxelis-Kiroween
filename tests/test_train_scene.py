@@ -19,13 +19,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from splatpipe.config import load_config
 from splatpipe.errors import ExpectedFailure
 from splatpipe.train.colmap import Camera, read_model
 from splatpipe.train.scene import (ImagePixels, build_scene, camera_centres, keep_mask,
-                                   median_scene_depth, scaled_intrinsics, scene_extent,
-                                   training_size, world_to_camera)
+                                   kept_centres, median_scene_depth, scaled_intrinsics,
+                                   scene_extent, training_size, world_to_camera)
 from splatpipe.train.settings import read_settings
 
 from camera_files import ARC_ANGLES, DEFAULT_CAMERA, DEFAULT_IMAGES, GRID, write_model
@@ -33,6 +35,9 @@ from camera_files import ARC_ANGLES, DEFAULT_CAMERA, DEFAULT_IMAGES, GRID, write
 LONG_EDGE = 1600  # the real long_edge in [train]
 THRESHOLD = 128  # the real mask_threshold in [train]
 EXTENT_FACTOR = 1.1  # the real scene_extent_factor in [train]
+STRAY_FACTOR = 5  # the real stray_camera_factor in [train]
+# Four Camera_Centres a quarter turn apart on the unit circle in the x-z plane.
+UNIT_CIRCLE = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
 
 
 def refused(call: Callable[[], object]) -> str:
@@ -167,8 +172,56 @@ def test_camera_centres_are_minus_r_transpose_t() -> None:
 def test_scene_extent_of_four_cameras_on_the_unit_circle_is_1_1() -> None:
     """Four Camera_Centres a quarter turn apart on the unit circle have their mean at its centre
     and each sit 1 from it, so the Scene_Extent is scene_extent_factor × 1 = 1.1 (Req 3.6)."""
-    centres = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
-    assert scene_extent(centres, EXTENT_FACTOR) == pytest.approx(1.1, rel=1e-12)
+    assert scene_extent(UNIT_CIRCLE, EXTENT_FACTOR, STRAY_FACTOR) == pytest.approx(1.1, rel=1e-12)
+
+
+def test_scene_extent_leaves_out_a_stray_camera() -> None:
+    """A fifth centre 189 from the circle, as 000116.jpg was in job 20261202-100725-83d399, sits
+    farther from the median centre (0, 0, 0) than 5 × the median distance of 1, so it's left out
+    and the Scene_Extent stays 1.1. With every centre kept, the mean would sit at x = 37.8 and the
+    extent would be 1.1 × 151.2 (Req 3.6)."""
+    centres = np.vstack([UNIT_CIRCLE, [[189.0, 0.0, 0.0]]])
+    assert kept_centres(centres, STRAY_FACTOR).tolist() == UNIT_CIRCLE.tolist()
+    assert scene_extent(centres, EXTENT_FACTOR, STRAY_FACTOR) == pytest.approx(1.1, rel=1e-12)
+
+
+def test_a_centre_at_exactly_the_stray_limit_is_kept() -> None:
+    """Only a centre farther than stray_camera_factor × the median distance is left out, so one at
+    exactly 5 from the median centre (0, 0, 0) stays (Req 3.6)."""
+    centres = np.vstack([UNIT_CIRCLE, [[5.0, 0.0, 0.0]]])
+    assert len(kept_centres(centres, STRAY_FACTOR)) == 5
+
+
+def test_every_centre_is_kept_when_the_median_distance_is_0() -> None:
+    """Three of five centres at the median centre give a median distance of 0, so none is a
+    Stray_Camera and the far one counts: the mean is (40, 0, 0) and the largest distance 160."""
+    centres = np.array([[0.0, 0.0, 0.0]] * 3 + [[1.0, 0.0, 0.0], [199.0, 0.0, 0.0]])
+    assert len(kept_centres(centres, STRAY_FACTOR)) == 5
+    assert scene_extent(centres, EXTENT_FACTOR, STRAY_FACTOR) == pytest.approx(1.1 * 159.0)
+
+
+def test_every_centre_is_kept_when_none_would_be_left() -> None:
+    """With a stray_camera_factor of 0.5, every centre on the unit circle sits farther than 0.5 ×
+    the median distance of 1, so none would be left and all four are kept (Req 3.6)."""
+    assert kept_centres(UNIT_CIRCLE, 0.5).tolist() == UNIT_CIRCLE.tolist()
+    assert scene_extent(UNIT_CIRCLE, EXTENT_FACTOR, 0.5) == pytest.approx(1.1, rel=1e-12)
+
+
+@settings(max_examples=200, deadline=None)
+@given(cluster=st.lists(st.tuples(*[st.integers(-100, 100)] * 3), min_size=4, max_size=20,
+                        unique=True),
+       near=st.floats(1000, 1e4), far=st.floats(1e4, 1e7))
+def test_a_stray_camera_changes_nothing_however_far_it_sits(
+        cluster: list[tuple[int, int, int]], near: float, far: float) -> None:
+    """Property: four or more distinct centres on a 0.01 grid within 1 of the origin on each axis, plus one centre
+    on the x axis 1,000 or more away. The far centre is a Stray_Camera, more than 5 × the median
+    distance (at most 2√3) from the median centre, and the median centre is the same wherever it
+    sits past the cluster, so the Scene_Extent is exactly the same for any such distance."""
+    points = np.array(cluster) / 100
+    with_near = scene_extent(np.vstack([points, [[near, 0.0, 0.0]]]), EXTENT_FACTOR, STRAY_FACTOR)
+    with_far = scene_extent(np.vstack([points, [[far, 0.0, 0.0]]]), EXTENT_FACTOR, STRAY_FACTOR)
+    assert with_near == with_far
+    assert with_near <= EXTENT_FACTOR * 2 * math.sqrt(3)
 
 
 def test_scene_extent_refuses_cameras_that_all_sit_in_one_place() -> None:
@@ -178,7 +231,7 @@ def test_scene_extent_refuses_cameras_that_all_sit_in_one_place() -> None:
     that the largest distance still comes out as exactly 0."""
     centres = np.full((3, 3), 0.1)
     assert centres.mean(axis=0)[0] != 0.1
-    message = refused(lambda: scene_extent(centres, EXTENT_FACTOR))
+    message = refused(lambda: scene_extent(centres, EXTENT_FACTOR, STRAY_FACTOR))
     for words in ("camera didn't move", "no splat can be trained",
                   "Film while you move through the place"):
         assert words in message

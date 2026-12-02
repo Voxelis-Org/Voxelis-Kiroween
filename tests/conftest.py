@@ -238,6 +238,7 @@ TRAIN = {
     "seed": 42,
     "sh_degree_interval": 1000,
     "scene_extent_factor": 1.1,
+    "stray_camera_factor": 5,
     "near_plane_factor": 0.03,
     "start_opacity": 0.5,
     "start_scale_factor": 0.1,

@@ -104,10 +104,11 @@ STEPS = 6  # the test config's steps for fast, the Job's Preset
 A10G_BYTES = 24_146_608_128  # FakeGpu's GPU memory by default, a "24 GB" A10G (Req 2.8)
 PEAK_BYTES = 1_234_567_890  # the peak GPU memory the report test gives FakeGpu
 
-# The 50 Shared_Settings of [train] and its 3 Preset_Settings, the report's 53 settings
+# The 51 Shared_Settings of [train] and its 3 Preset_Settings, the report's 54 settings
 # (Req 9.2, 9.3, 10.6, and the depth-priors spec's Req 14.1 and 14.3).
 SHARED_SETTINGS = ("long_edge", "mask_threshold", "seed", "sh_degree_interval",
-                   "scene_extent_factor", "near_plane_factor", "start_opacity",
+                   "scene_extent_factor", "stray_camera_factor", "near_plane_factor",
+                   "start_opacity",
                    "start_scale_factor", "start_scale_neighbours", "neighbour_chunk_pairs",
                    "means_lr", "means_lr_final", "scales_lr", "quats_lr", "opacities_lr",
                    "sh_dc_lr", "sh_rest_lr", "adam_eps", "exposure_lr", "l1_weight",
@@ -270,9 +271,9 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_53_sett
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert all(type(seconds) is float and seconds >= 0
                for seconds in report["timings"].values())
-    # The 50 Shared_Settings and the Preset's 3, as the test config has them (Req 10.6).
+    # The 51 Shared_Settings and the Preset's 3, as the test config has them (Req 10.6).
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 53
+    assert len(report["settings"]) == 54
     assert report["settings"] == load_config().step_settings("train", "fast")
 
 
@@ -679,12 +680,12 @@ def test_with_no_depth_json_the_report_and_the_scene_are_the_splat_training_spec
     gpu = fake_gpu()
     report = run_done(job_id)
     # Exactly the splat-training spec's counts, timings and warnings, with no new count and no
-    # warning about the missing priors, and the 53 settings (Req 10.2, 14.3, A14).
+    # warning about the missing priors, and the 54 settings (Req 10.2, 14.3, A14).
     assert sorted(report["counts"]) == sorted(SPLAT_TRAINING_COUNTS)
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert report["warnings"] == []
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 53
+    assert len(report["settings"]) == 54
     # The Trainer gets a Scene with no Prior_Set: every view an empty prior and no taps (Req 10.8).
     assert [view.prior for view in gpu.scene.views] == [None] * IMAGES
     assert gpu.scene.taps is None

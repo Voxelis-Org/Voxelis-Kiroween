@@ -50,14 +50,15 @@ NEW_SHARED = {
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
 }
-# The 50 Shared_Settings of the real [train] with the values of Req 9.2 and the depth-priors
-# spec's Req 14.1, each an int or a float as those criteria write it.
+# The 51 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
+# (Req 3.6) and the depth-priors spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
     "mask_threshold": 128,
     "seed": 42,
     "sh_degree_interval": 1000,
     "scene_extent_factor": 1.1,
+    "stray_camera_factor": 5,
     "near_plane_factor": 0.03,
     "start_opacity": 0.5,
     "start_scale_factor": 0.1,
@@ -123,6 +124,7 @@ KINDS = {
     "seed": WHOLE_0_OR_MORE,
     "sh_degree_interval": WHOLE_ABOVE_0,
     "scene_extent_factor": ABOVE_0,
+    "stray_camera_factor": ABOVE_0,
     "near_plane_factor": ABOVE_0,
     "start_opacity": ABOVE_0_BELOW_1,
     "start_scale_factor": ABOVE_0,
@@ -221,13 +223,13 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_50_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_51_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 50
+    assert len(shared) == 51
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
@@ -245,9 +247,9 @@ def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_53_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_exactly_the_54_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 53
+    assert len(settings) == 54
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 

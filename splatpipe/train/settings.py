@@ -32,6 +32,7 @@ class TrainSettings:
     seed: int
     sh_degree_interval: int
     scene_extent_factor: float
+    stray_camera_factor: float  # a Camera_Centre farther than this × the median distance is a stray
     near_plane_factor: float
     start_opacity: float
     start_scale_factor: float
@@ -116,6 +117,7 @@ _SHARED: dict[str, _Kind] = {
     "seed": _WHOLE_ZERO_OR_MORE,
     "sh_degree_interval": _WHOLE_ABOVE_ZERO,
     "scene_extent_factor": _ABOVE_ZERO,
+    "stray_camera_factor": _ABOVE_ZERO,
     "near_plane_factor": _ABOVE_ZERO,
     "start_opacity": _ABOVE_ZERO_BELOW_ONE,
     "start_scale_factor": _ABOVE_ZERO,
