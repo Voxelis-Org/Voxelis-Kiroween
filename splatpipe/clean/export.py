@@ -21,14 +21,12 @@ splatpipe.clean.settings.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import shutil
 import subprocess
 import sys
 import time
-import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -40,8 +38,6 @@ from splatpipe.errors import ExpectedFailure
 # and bin/cli.mjs is its bin entry, which npm ci installs under the repo root (Req 5.2, 5.10).
 NODE_VERSION = 22
 CLI = Path("node_modules", "@playcanvas", "splat-transform", "bin", "cli.mjs")
-# The file inside a bundled .sog that holds its count, a Format_Constant of SOG version 2.
-_META = "meta.json"
 # The most characters of splat-transform's output that a Readable_Error holds (Req 5.11, 6.5).
 # It shapes a message and changes no result, so it stays in code.
 TAIL_CHARS = 2000
@@ -92,38 +88,18 @@ def splat_transform_argv(node: str, cli: Path, source: Path, target: Path, bands
     splat-transform reads its command line by position, as [GLOBAL OPTIONS] input [ACTIONS]
     output, and an action applies to the input before it. So the global options come first: -w
     to overwrite, -g cpu for its GPU work on the CPU, -i for the SH compression iterations and
-    --max-workers for its worker threads (Req 5.3, 5.6). Then the input. Then, when
-    sog_min_opacity is above 0, --filter-value opacity,gte,<sog_min_opacity>, which keeps only
-    the Gaussians at least that opaque (Req 5.4). splat-transform 3.8.0 compares a value named
-    opacity after the sigmoid, as a Real_Opacity from 0 to 1, so 0.05 keeps the Gaussians that
-    are at least 5% opaque. Then -H, the short form of --filter-harmonics, which keeps `bands`
-    bands of spherical harmonics (Req 5.4), and last the .sog. No other option goes in, so none
-    that needs a GPU (Req 5.7).
+    --max-workers for its worker threads (Req 5.3, 5.6). Then the input, then -H, the short form
+    of --filter-harmonics, which keeps `bands` bands of spherical harmonics (Req 5.4), and last
+    the .sog. No other option goes in, so none that needs a GPU (Req 5.7).
 
     `source` and `target` are absolute, because the Work_Folder is under the resolved
     Job_Folder, so neither can start with - and be read as an option.
     """
-    keep = (["--filter-value", f"opacity,gte,{s.sog_min_opacity!r}"]
-            if s.sog_min_opacity > 0 else [])
     return [node, str(cli),
             "-w", "-g", "cpu", "-i", str(s.sh_iterations), "--max-workers", str(s.max_workers),
             str(source),
-            *keep,
             "-H", str(bands),
             str(target)]
-
-
-def sog_splat_count(path: Path) -> int | None:
-    """The Gaussians in the Viewer_Copy at `path`, from the count in its meta.json, or None when
-    it isn't a bundled .sog that says (Req 7.6). A bundled .sog is a zip that holds meta.json,
-    and splat-transform 3.8.0 writes a whole-number count there."""
-    try:
-        with zipfile.ZipFile(path) as sog:
-            meta = json.loads(sog.read(_META))
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
-        return None
-    count = meta.get("count") if isinstance(meta, dict) else None
-    return count if type(count) is int and count >= 0 else None
 
 
 def export_sog(source: Path, target: Path, bands: int, s: CleanSettings, log_file: Path, *,
@@ -155,8 +131,7 @@ def export_sog(source: Path, target: Path, bands: int, s: CleanSettings, log_fil
     node, cli = find()
     argv = splat_transform_argv(node, cli, source, target, bands, s)
     _LOG.info("splat-transform: started with %d bands of spherical harmonics, %d SH compression "
-              "iterations, %d worker threads and Gaussians at least %g opaque", bands,
-              s.sh_iterations, s.max_workers, s.sog_min_opacity)
+              "iterations and %d worker threads", bands, s.sh_iterations, s.max_workers)
     started = time.monotonic()
     try:
         result = run(argv, cwd=target.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

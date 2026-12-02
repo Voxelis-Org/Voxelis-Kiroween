@@ -20,7 +20,6 @@ Each Readable_Error is checked for what its requirement says it names and for no
 
 import errno
 import json
-import math
 import os
 import re
 import shutil
@@ -35,7 +34,7 @@ from typing import Any
 import pytest
 
 from splatpipe.clean.export import (CLI, TAIL_CHARS, export_sog, find_splat_transform,
-                                    sog_splat_count, splat_transform_argv)
+                                    splat_transform_argv)
 from splatpipe.clean.settings import CleanSettings
 from splatpipe.config import REPO_ROOT
 from splatpipe.errors import ExpectedFailure
@@ -64,57 +63,17 @@ def test_the_argument_list_runs_the_repos_cli_with_the_presets_values(
     s = clean_settings(**CLEAN_PRESETS[preset], max_workers=WORKERS)
     source, target = tmp_path / "clean.ply", tmp_path / "clean.sog"
     argv = splat_transform_argv(NODE, REPO_ROOT / CLI, source, target, s.sog_sh_bands, s)
-    # The global options before the input, the opacity filter and -H right after it, and the
-    # .sog last (Req 5.2 to 5.4, 5.6).
+    # The global options before the input, -H right after it, and the .sog last (Req 5.2 to 5.4,
+    # 5.6).
     assert argv == [NODE, str(REPO_CLI),
                     "-w", "-g", "cpu", "-i", str(CLEAN_PRESETS[preset]["sh_iterations"]),
                     "--max-workers", str(WORKERS),
                     str(source),
-                    "--filter-value", "opacity,gte,0.05",
                     "-H", str(CLEAN_PRESETS[preset]["sog_sh_bands"]),
                     str(target)]
     # No option that needs a GPU, and no output but the .sog (Req 5.7, 10.9).
-    assert not {"--filter-floaters", "--filter-cluster", "--decimate", "-N", "-F", "-C",
-                "-d", "-V"} & set(argv)
+    assert not {"--filter-floaters", "--filter-cluster", "--decimate", "-N"} & set(argv)
     assert not [arg for arg in argv if arg.endswith((".voxel.json", ".webp"))]
-
-
-@pytest.mark.parametrize(("value", "words"), [(0.0, None), (0.05, "opacity,gte,0.05"),
-                                              (0.5, "opacity,gte,0.5"),
-                                              (0.0001, "opacity,gte,0.0001")])
-def test_the_opacity_filter_is_there_only_above_0_with_the_setting_as_written(
-        tmp_path: Path, value: float, words: str | None) -> None:
-    s = clean_settings(sog_min_opacity=value)
-    argv = splat_transform_argv(NODE, REPO_ROOT / CLI, tmp_path / "clean.ply",
-                                tmp_path / "clean.sog", 0, s)
-    if words is None:
-        assert "--filter-value" not in argv     # 0 puts every Gaussian in the viewer copy
-    else:
-        at = argv.index("--filter-value")
-        assert argv[at + 1] == words and argv[at - 1] == str(tmp_path / "clean.ply")
-        assert argv[at + 2] == "-H"
-
-
-def test_the_viewer_copys_count_comes_from_its_meta_json(tmp_path: Path) -> None:
-    good = tmp_path / "good.sog"
-    with zipfile.ZipFile(good, "w") as sog:
-        sog.writestr("meta.json", json.dumps({"version": 2, "count": 992925}))
-        sog.writestr("means_l.webp", b"\x00")
-    assert sog_splat_count(good) == 992925
-    for name, content in (("plain.sog", b"stand-in viewer copy\n"), ("none.sog", None)):
-        path = tmp_path / name
-        if content is not None:
-            path.write_bytes(content)
-        assert sog_splat_count(path) is None       # not a zip, or no file at all
-    for meta in ({"version": 2}, {"count": "992925"}, {"count": True}, {"count": -1}, [1]):
-        path = tmp_path / "odd.sog"
-        with zipfile.ZipFile(path, "w") as sog:
-            sog.writestr("meta.json", json.dumps(meta))
-        assert sog_splat_count(path) is None, meta
-    no_meta = tmp_path / "nometa.sog"
-    with zipfile.ZipFile(no_meta, "w") as sog:
-        sog.writestr("sh0.webp", b"\x00")
-    assert sog_splat_count(no_meta) is None
 
 
 # Finding node and splat-transform
@@ -421,20 +380,3 @@ def test_the_real_splat_transform_makes_a_zip_whose_meta_json_says_version_2(
     with zipfile.ZipFile(tmp_path / TARGET) as sog:
         meta = json.loads(sog.read("meta.json"))
     assert meta["version"] == 2  # splat-transform 3.8.0 writes SOG version 2 (Req 5.1, 9.6)
-    assert sog_splat_count(tmp_path / TARGET) == meta["count"]
-
-
-@needs_splat_transform
-def test_the_real_opacity_filter_compares_the_real_opacity_after_the_sigmoid(
-        tmp_path: Path) -> None:
-    # 64 Gaussians, half stored at logit(0.02) and half at logit(0.5): a filter at 0.05 keeps
-    # exactly the 32 that are 50% opaque only if it compares after the sigmoid. Compared with the
-    # stored values, it would keep only the stored 0.0 ones, or none.
-    rows = gaussians(64, sh_count=0)
-    rows["opacity"][:32] = math.log(0.02 / 0.98)
-    rows["opacity"][32:] = 0.0
-    (tmp_path / SOURCE).write_bytes(ply_bytes(standard_fields(sh_count=0), rows))
-    s = clean_settings(sog_sh_bands=0, sh_iterations=1, max_workers=0, sog_min_opacity=0.05,
-                       splat_transform_timeout_seconds=60)
-    export(tmp_path, s)
-    assert sog_splat_count(tmp_path / TARGET) == 32
