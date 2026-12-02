@@ -16,8 +16,17 @@ MAX_CLIP_BYTES.
     uv run python scripts/make_voice.py --from-folder
         the clips Samarth made himself, .voice/<line id>.mp3, copied in after the same checks.
 
---pitch and --pace change the tone (Sarvam's ranges are -0.5 to 0.5 and 0.5 to 2.0). --effect
-haunt adds a light echo and evens the loudness with the ffmpeg command line, keeping every word clear.
+--pitch, --pace and --temperature change the tone (Sarvam's ranges are -0.5 to 0.5, 0.5 to 2.0
+and 0.01 to 1.0). --effect haunt adds a light echo and evens the loudness with the ffmpeg command
+line, keeping every word clear.
+
+Expression comes from the text and from temperature. Bulbul has no SSML (docs.sarvam.ai, Bulbul,
+Known limitations), so the lines carry it in their punctuation: "!" and "?" for the lift, "..." for
+a held pause, commas for short ones. Emoji do nothing: on 2 December 2026, "Boo! Welcome to my
+haunted room." with a ghost and a pumpkin emoji added came back the same length and with the same
+words. Made-up sounds go wrong: "Boooo! Hehe..." came back as "Behehe" and "But shh" at 0.7 and 0.8.
+temperature is Sarvam's expressiveness, 0.6 by default; more varies the delivery but "can introduce
+artifacts" (docs.sarvam.ai), so check each new clip by ear.
 
 Sarvam's key comes only from SARVAM_API_KEY in the environment or in the gitignored .env, and is
 never printed, logged or written anywhere. Text-to-speech is Sarvam's REST API,
@@ -65,8 +74,12 @@ AUDITION_LINE = "intro_1"
 # 0.8 to 0.9 for accessibility.
 GHOST_PITCH = -0.2
 GHOST_PACE = 0.88
+# A little more expressive than Sarvam's 0.6: at 0.6, 0.75 and 0.9, intro_1 came back with every
+# word, and 0.75 is the smaller step from what Sarvam tunes for.
+GHOST_TEMPERATURE = 0.75
 PITCH_RANGE = (-0.5, 0.5)
 PACE_RANGE = (0.5, 2.0)
+TEMPERATURE_RANGE = (0.01, 1.0)
 EFFECTS = ("none", "haunt")
 # The haunt effect: two soft echoes, 70 and 140 ms behind, then the loudness evened out, in the
 # ffmpeg command line's own filter words.
@@ -124,11 +137,15 @@ def line_texts(data: Mapping) -> dict[str, str]:
     return {line["id"]: line["text"] for line in data["lines"]}
 
 
-def check_tone(pitch: float, pace: float, effect: str) -> None:
+def check_tone(pitch: float, pace: float, effect: str,
+               temperature: float = GHOST_TEMPERATURE) -> None:
     if not PITCH_RANGE[0] <= pitch <= PITCH_RANGE[1]:
         raise VoiceError(f"--pitch must be from {PITCH_RANGE[0]} to {PITCH_RANGE[1]}, Sarvam's range.")
     if not PACE_RANGE[0] <= pace <= PACE_RANGE[1]:
         raise VoiceError(f"--pace must be from {PACE_RANGE[0]} to {PACE_RANGE[1]}, Sarvam's range.")
+    if not TEMPERATURE_RANGE[0] <= temperature <= TEMPERATURE_RANGE[1]:
+        raise VoiceError(f"--temperature must be from {TEMPERATURE_RANGE[0]} to "
+                         f"{TEMPERATURE_RANGE[1]}, Sarvam's range.")
     if effect not in EFFECTS:
         raise VoiceError(f"--effect must be one of {', '.join(EFFECTS)}.")
 
@@ -140,11 +157,15 @@ def http_post(url: str, body: bytes, headers: Mapping[str, str]) -> bytes:
 
 
 def speak(text: str, speaker: str, key: str, post: Post, *, pitch: float = 0.0,
-          pace: float = 1.0) -> bytes:
-    """One clip from Sarvam, as mp3 bytes. An error never carries the key."""
-    body = json.dumps({"text": text, "language_code": LANGUAGE, "model": MODEL, "speaker": speaker,
-                       "pitch": pitch, "pace": pace, "output_audio_codec": "mp3",
-                       "speech_sample_rate": SAMPLE_RATE}).encode()
+          pace: float = 1.0, temperature: float | None = None) -> bytes:
+    """One clip from Sarvam, as mp3 bytes. With no temperature, Sarvam uses its own, 0.6. An
+    error never carries the key."""
+    request = {"text": text, "language_code": LANGUAGE, "model": MODEL, "speaker": speaker,
+               "pitch": pitch, "pace": pace, "output_audio_codec": "mp3",
+               "speech_sample_rate": SAMPLE_RATE}
+    if temperature is not None:
+        request["temperature"] = temperature
+    body = json.dumps(request).encode()
     headers = {"api-subscription-key": key, "Content-Type": "application/json"}
     try:
         answer = json.loads(post(URL, body, headers))
@@ -260,26 +281,31 @@ def screen(key: str, data: Mapping, voice: Path, speakers: Sequence[str], post: 
 
 
 def audition(key: str, data: Mapping, voice: Path, speakers: Sequence[str], post: Post,
-             out: Callable[[str], None], *, pitch: float, pace: float, effect: str) -> None:
+             out: Callable[[str], None], *, pitch: float, pace: float, effect: str,
+             temperature: float) -> None:
     folder = voice / "audition"
     folder.mkdir(parents=True, exist_ok=True)
     text = line_texts(data)[AUDITION_LINE]
     suffix = "" if effect == "none" else f"-{effect}"
     for speaker in speakers:
         path = folder / f"{AUDITION_LINE}-{speaker}{suffix}.mp3"
-        path.write_bytes(finish(speak(text, speaker, key, post, pitch=pitch, pace=pace), path.name, effect))
+        clip = speak(text, speaker, key, post, pitch=pitch, pace=pace, temperature=temperature)
+        path.write_bytes(finish(clip, path.name, effect))
         out(f"Made {path.relative_to(voice.parent)}")
     out("Listen to them, then run again with --speaker <the one you like>.")
 
 
 def make_all(key: str, speaker: str, data: dict, lines: Path, folder: Path, post: Post,
-             out: Callable[[str], None], *, pitch: float, pace: float, effect: str) -> None:
+             out: Callable[[str], None], *, pitch: float, pace: float, effect: str,
+             temperature: float) -> None:
     for line in data["lines"]:
         path = folder / line["file"]
-        clip = speak(line["text"], speaker, key, post, pitch=pitch, pace=pace)
+        clip = speak(line["text"], speaker, key, post, pitch=pitch, pace=pace,
+                     temperature=temperature)
         path.write_bytes(finish(clip, path.name, effect))
         out(f"Made {path.name} ({path.stat().st_size} bytes)")
-    data.update({"speaker": speaker, "pitch": pitch, "pace": pace, "effect": effect})
+    data.update({"speaker": speaker, "pitch": pitch, "pace": pace, "temperature": temperature,
+                 "effect": effect})
     write_lines(lines, data)
     out(f"Wrote {speaker} into {lines.name}, so the game plays the clips.")
 
@@ -310,6 +336,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--speakers", help="for --screen or --audition: voices, comma-separated")
     parser.add_argument("--pitch", type=float, help=f"Sarvam's pitch, default {GHOST_PITCH}")
     parser.add_argument("--pace", type=float, help=f"Sarvam's pace, default {GHOST_PACE}")
+    parser.add_argument("--temperature", type=float,
+                        help=f"Sarvam's expressiveness, default {GHOST_TEMPERATURE}")
     parser.add_argument("--effect", choices=EFFECTS, help="haunt adds a light echo (needs ffmpeg)")
     return parser
 
@@ -326,18 +354,20 @@ def main(argv: list[str] | None = None, *, environ: Mapping[str, str] = os.envir
         # A later run keeps the tone lines.json already names, unless told otherwise.
         pitch = args.pitch if args.pitch is not None else float(data.get("pitch", GHOST_PITCH))
         pace = args.pace if args.pace is not None else float(data.get("pace", GHOST_PACE))
+        temperature = (args.temperature if args.temperature is not None
+                       else float(data.get("temperature", GHOST_TEMPERATURE)))
         effect = args.effect or str(data.get("effect", "none"))
-        check_tone(pitch, pace, effect)
+        check_tone(pitch, pace, effect, temperature)
         speakers = tuple(s.strip() for s in args.speakers.split(",") if s.strip()) if args.speakers else None
         key = read_key(environ, env_file)
         if args.screen:
             screen(key, data, voice, speakers or SCREEN_SPEAKERS, post, out)
         elif args.audition:
             audition(key, data, voice, speakers or AUDITION_SPEAKERS, post, out, pitch=pitch,
-                     pace=pace, effect=effect)
+                     pace=pace, effect=effect, temperature=temperature)
         else:
             make_all(key, args.speaker, data, lines, folder, post, out, pitch=pitch, pace=pace,
-                     effect=effect)
+                     effect=effect, temperature=temperature)
     except VoiceError as error:
         print(f"make_voice: {error}", file=sys.stderr)
         return 1
