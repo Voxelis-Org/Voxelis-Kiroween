@@ -59,7 +59,7 @@ Each item is a proposal for the user to confirm or change. O1 to O11 are the ope
 | `feature_extractor` | `feature_extractor_timeout_seconds` | 900 | CPU SIFT on 400 picks, each doubled to 3200 px by `first_octave = -1`: a few seconds per pick per core, so a few minutes on 8 vCPUs. |
 | `sequential_matcher` (each run) | `sequential_matcher_timeout_seconds` | 1800 | 399 near pairs at a `near_overlap` of 1, and at most 2,690 far pairs, those 2, 4 ... 256 Picks ahead. Brute-force matching of up to 8,192 by 8,192 descriptors costs a fraction of a second per pair per core, plus RANSAC: a few minutes on 8 vCPUs, for the far run. |
 | `view_graph_calibrator` | `view_graph_calibrator_timeout_seconds` | 600 | One focal length fit and a RANSAC refit of up to 3,089 pairs: a few minutes at most. |
-| `global_mapper` | `global_mapper_timeout_seconds` | 1800 | Global mapping of 400 frames takes minutes, on 8 vCPUs too. The fixed seed turns off a solver ordering, which can make positioning slower. |
+| `global_mapper` | `global_mapper_timeout_seconds` | 1800 | Global mapping of 400 frames takes minutes, on 8 vCPUs too. A fixed seed would turn off a solver ordering, which can make positioning slower, but the seed is COLMAP's default, -1, since D21. |
 | `mapper` | `mapper_timeout_seconds` | 3600 | Incremental mapping of 400 frames with repeated global bundle adjustment on the CPU, the slowest command: ten to twenty minutes on 8 vCPUs. |
 | `image_undistorter` | `image_undistorter_timeout_seconds` | 600 | 400 warps and JPEG writes at quality 100: a few minutes at most. |
 | `image_undistorter_standalone` | `image_undistorter_standalone_timeout_seconds` | 120 | One PNG: seconds. |
@@ -1117,8 +1117,8 @@ global_mapper_min_num_matches = 15
 global_mapper_ignore_watermarks = false
 # --GlobalMapper.num_threads: threads, -1 for every core.
 global_mapper_num_threads = -1
-# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1 uses the clock.
-global_mapper_random_seed = 0
+# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1, COLMAP's default and the reference solve's, uses the clock.
+global_mapper_random_seed = -1
 # --GlobalMapper.decompose_relative_pose: work out each pair's relative pose from its geometry first.
 global_mapper_decompose_relative_pose = true
 # --GlobalMapper.multiple_models: one model per connected part of the view graph.

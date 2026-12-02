@@ -399,7 +399,7 @@ view graph separately by default.
 | `--GlobalMapper.ba_refine_focal_length`, `ba_refine_extra_params`, `ba_refine_principal_point` | 1, 1, 0 | What bundle adjustment may change in the cameras. |
 | `--GlobalMapper.gp_use_gpu`, `--GlobalMapper.ba_ceres_use_gpu` | 1, 1 | The step passes 0 for both. Left at 1, they log `Requested to use GPU for bundle adjustment, but COLMAP was compiled without CUDA support. Falling back to CPU-based solvers.` and run on the CPU anyway. |
 | `--GlobalMapper.num_threads` | -1 | All cores. |
-| `--GlobalMapper.random_seed` | -1 | See "Seeds" above. 0 or more also turns off a custom solver ordering in positioning, which can make it slower. |
+| `--GlobalMapper.random_seed` | -1 | See "Seeds" above. 0 or more also turns off a custom solver ordering in positioning, which can make it slower. The step passes -1, as the reference solve of IMG_0653 did. |
 
 ```text
 sparse_global/

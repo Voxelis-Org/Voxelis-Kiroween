@@ -178,7 +178,7 @@ colmap global_mapper \
   --GlobalMapper.min_num_matches 15 \
   --GlobalMapper.ignore_watermarks 0 \
   --GlobalMapper.num_threads -1 \
-  --GlobalMapper.random_seed 0 \
+  --GlobalMapper.random_seed -1 \
   --GlobalMapper.decompose_relative_pose 1 \
   --GlobalMapper.multiple_models 1 \
   --GlobalMapper.min_model_size 3 \
@@ -226,9 +226,11 @@ colmap global_mapper \
 
 - `--GlobalMapper.gp_use_gpu 0` and `--GlobalMapper.ba_ceres_use_gpu 0` replace the defaults 1 and
   1. This build has no CUDA.
-- `--GlobalMapper.random_seed 0` replaces the default -1, under which rotation averaging and
-  positioning are seeded from the clock. It seeds them and retriangulation, and turns off a
-  custom solver ordering in positioning, which can make positioning slower.
+- `--GlobalMapper.random_seed -1` is the default, under which rotation averaging and positioning
+  are seeded from the clock, as the reference solve of IMG_0653 ran it. A seed of 0 or more seeds
+  them and retriangulation, and turns off a custom solver ordering in positioning, which can make
+  positioning slower. The step passed 0 until the solve of job 20261202-171908-75eae1 split into
+  two pieces.
 - 2147483647 means no limit for the two track counts.
 - Left out: `--GlobalMapper.image_list_path`, an input the step doesn't have, so every image is
   used. And the GPU indices `--GlobalMapper.gp_gpu_index` and `--GlobalMapper.ba_gpu_index`.

@@ -884,7 +884,7 @@ Both `colmap sequential_matcher` runs take these, with the same values:
 | `global_mapper_min_num_matches` | `--GlobalMapper.min_num_matches` | `15` | Pairs with fewer inlier matches are left out. |
 | `global_mapper_ignore_watermarks` | `--GlobalMapper.ignore_watermarks` | `false` | Leave out the pairs marked as watermarks. |
 | `global_mapper_num_threads` | `--GlobalMapper.num_threads` | `-1` | Threads, -1 for every core. |
-| `global_mapper_random_seed` | `--GlobalMapper.random_seed` | `0` | Seed of rotation averaging, positioning and retriangulation. -1 uses the clock. |
+| `global_mapper_random_seed` | `--GlobalMapper.random_seed` | `-1` | Seed of rotation averaging, positioning and retriangulation. -1, COLMAP's default, uses the clock, as the reference solve of IMG_0653 did, so two runs can differ a little. It was 0 until the solve of job 20261202-171908-75eae1 split into two pieces. |
 | `global_mapper_decompose_relative_pose` | `--GlobalMapper.decompose_relative_pose` | `true` | Work out each pair's relative pose from its geometry first. |
 | `global_mapper_multiple_models` | `--GlobalMapper.multiple_models` | `true` | One model per connected part of the view graph. |
 | `global_mapper_min_model_size` | `--GlobalMapper.min_model_size` | `3` | Models with fewer placed frames are dropped. |

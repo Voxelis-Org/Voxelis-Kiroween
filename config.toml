@@ -473,8 +473,8 @@ global_mapper_min_num_matches = 15
 global_mapper_ignore_watermarks = false
 # --GlobalMapper.num_threads: threads, -1 for every core.
 global_mapper_num_threads = -1
-# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1 uses the clock.
-global_mapper_random_seed = 0
+# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1, COLMAP's default and the reference solve's, uses the clock.
+global_mapper_random_seed = -1
 # --GlobalMapper.decompose_relative_pose: work out each pair's relative pose from its geometry first.
 global_mapper_decompose_relative_pose = true
 # --GlobalMapper.multiple_models: one model per connected part of the view graph.
