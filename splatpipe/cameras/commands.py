@@ -156,8 +156,8 @@ def feature_extractor(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
     with one camera of the Camera_Model for every Pick (Req 1.5, 3.1, 3.2).
 
     For RADIAL_FISHEYE, --ImageReader.camera_params gives the camera the Fisheye_Start of the
-    Pick_Size, joined with commas. For RADIAL it's left out, so the focal length f starts from
-    --ImageReader.default_focal_length_factor (Req 3.3, 3.4). With mask_used,
+    Pick_Size, joined with commas. For OPENCV and RADIAL it's left out, so the focal length starts
+    from --ImageReader.default_focal_length_factor (Req 3.3, 3.4, D22). With mask_used,
     --ImageReader.camera_mask_path gives the Mask, work/frames/mask.png, and without it, it's left
     out (Req 3.5, 3.6).
     """
@@ -212,7 +212,7 @@ def view_graph_calibrator(cfg: CamerasSettings, paths: Paths,
 def global_mapper(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str],
                   database: Path) -> ColmapRun:
     """The Global_Run on `database`, which the solve flow chooses: the Calibration_Copy for
-    RADIAL, or the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9).
+    OPENCV and RADIAL, or the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9).
 
     It reads the Colour_Picks, work/frames/images/, for the points' colours, and writes its
     Models into colmap/global/ (Req 1.5).

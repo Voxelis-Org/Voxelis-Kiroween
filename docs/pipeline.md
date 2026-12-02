@@ -358,7 +358,7 @@ Each step spec adds its own keys when it's built. There is no `[cloud.needs.*]` 
 - fused-ssim runs forwards and backwards.
 - ffmpeg has the `zscale` and `tonemap` filters the frames step's tone map needs.
 - COLMAP, Node and splat-transform run.
-- In the cameras check, every option the cameras step passes is in each COLMAP command's `-h`, and COLMAP solves 30 made-up picks with the step's own code, placing at least 80 % of them with the focal length within 2 % of the truth. The cameras check's numbers are in `[cloud.smoke]`, like `cameras_frames`, the number of made-up picks.
+- In the cameras check, every option the cameras step passes is in each COLMAP command's `-h`, for every camera model, and COLMAP solves 30 made-up picks with the step's own code, placing at least 80 % of them with the focal length within 2 % of the truth. That solve uses the `"RADIAL"` camera model whatever `camera_model` says, because the made-up picks' level path can't pin down an `"OPENCV"` camera's fy. The cameras check's numbers are in `[cloud.smoke]`, like `cameras_frames`, the number of made-up picks.
 - The MoGe-2 weights match their pinned sha256.
 - In the depth check, MoGe-2 loads from the image's weights the way the depth step loads it and runs on a tiny made-up image. Before anything trains, the train step's own GPU check runs, as in the training check. Then the real trainer trains a tiny made-up scene with made-up depth priors, with every prior loss and some splats started from the priors, and the PLY writer and the PLY check run on its splat. Its own number, `depth_normal_start_step`, is in `[cloud.smoke]`.
 - In the training check, the real trainer trains a tiny made-up scene on the GPU for a few iterations, with one MCMC refine, then the PLY writer and the PLY check run on its splat. The training check's numbers are in `[cloud.smoke]`, like `train_steps`, the number of iterations.
@@ -589,7 +589,7 @@ It works in this order:
 4. It reads the frames record, `work/frames/frames.json`, and checks that every pick's colour pick and grey copy is there, and the mask when the record says the frames step used one. Then it checks that the program `colmap` is on the PATH. All of this comes before any COLMAP command runs.
 5. Feature extraction: `colmap feature_extractor` finds SIFT features in the grey copies and saves them in a new database, with one camera of `camera_model` for every pick. With the mask, COLMAP drops the features on the mask's black pixels.
 6. Matching: `colmap sequential_matcher` runs twice on the same database. The near match run pairs each pick with the next `near_overlap` picks. Then the far match run pairs each pick i with pick i + 2^k, for k from 0 to `far_overlap` − 1, and COLMAP matches only the pairs the database doesn't hold yet. With `near_overlap` at 1, each pick meets exactly the picks 1, 2, 4, 8 ... 2^(`far_overlap` − 1) ahead, the pairs of the reference solve of IMG_0653.
-7. Calibration, for `"RADIAL"` only: the step copies the database to the calibration copy, then runs `colmap view_graph_calibrator` on the copy, which works out the focal length f from the matches, because the picks carry no EXIF. The calibration has failed when it exits with an error, rejects its focal length estimate or finds no image pairs to calibrate. `view_graph_calibrator` only fits pinhole cameras, so for `"RADIAL_FISHEYE"` the step skips it, and the camera starts from the fisheye start, worked out from `fisheye_fov_degrees`, instead.
+7. Calibration, for `"OPENCV"` and `"RADIAL"` only: the step copies the database to the calibration copy, then runs `colmap view_graph_calibrator` on the copy, which works out the focal length from the matches, because the picks carry no EXIF. It sets an OPENCV camera's fx and fy to its one estimate together. The calibration has failed when it exits with an error, rejects its focal length estimate or finds no image pairs to calibrate. `view_graph_calibrator` only fits pinhole cameras, so for `"RADIAL_FISHEYE"` the step skips it, and the camera starts from the fisheye start, worked out from `fisheye_fov_degrees`, instead.
 8. Mapping: unless the calibration failed, `colmap global_mapper` runs, on the calibration copy, or on the database for `"RADIAL_FISHEYE"`. It gives up when it exits with an error, writes no model, or its kept model fails the placed check. After a failed calibration, or when the global mapper gives up, the step runs the fallback once: `colmap mapper`, the incremental mapper, on the database.
 9. The placed check: the final model must place at least `min_placed_frames` picks, and at least `min_placed_share` of them. Otherwise the step fails here, before the undistortion, with a readable error that says how to film the place again.
 10. Undistortion: `colmap image_undistorter` warps the final model's colour picks to one PINHOLE camera with no distortion. With the mask, `colmap image_undistorter_standalone` then warps `mask.png` with the same camera and the same settings, and the step makes the undistorted mask from its output.
@@ -640,13 +640,13 @@ work/cameras/
       feature_extractor.log
       sequential_matcher_near.log
       sequential_matcher_far.log
-      view_graph_calibrator.log        RADIAL only
+      view_graph_calibrator.log        OPENCV and RADIAL only
       global_mapper.log                unless the calibration failed
       mapper.log                       only when the fallback ran
       image_undistorter.log
       image_undistorter_standalone.log only with mask_used
     database.db                        the database
-    database_calibrated.db             the calibration copy, RADIAL only
+    database_calibrated.db             the calibration copy, OPENCV and RADIAL only
     global/                            the global mapper's models, 0/, 1/, ..., and project.ini
     incremental/                       the incremental mapper's models, only when the fallback ran
     undistorted/                       the undistortion's output
@@ -671,7 +671,7 @@ out/
 - `colmap/` is the COLMAP folder. It holds COLMAP's own files, for the team: `tmp/`, `logs/`, `database.db`, `database_calibrated.db`, `global/`, `incremental/`, `undistorted/`, `mask_camera.txt` and `mask_undistorted/`. Every COLMAP command runs with `colmap/` as its working folder and with `TMPDIR` and `TMP` set to `tmp/`, so COLMAP writes nothing outside the work folder. `logs/` holds each command's whole output, also when the command failed or ran past its time limit. The calibration changes only `database_calibrated.db`, so `database.db` stays as the match runs left it, for the incremental mapper. `global/` is there only when the global mapper ran, so not after a failed calibration. `mask_camera.txt` holds the final model's camera, as it was before the undistortion, for the mask warp. The undistortion writes its own `images/` and `sparse/` into `undistorted/`, so none of COLMAP's files land in `work/cameras/sparse/`.
 - `images/` holds the training images: each placed frame's warped colour pick, copied from `colmap/undistorted/images/` under its name in `sparse/images.bin`, the pick's `file`, like `000000.jpg`. It holds no other file. With `undistortion_blank_pixels` at 0, the undistortion crops each warped pick so that no pixel is blank, so the undistorted camera's size and principal point can differ a little from the picks'.
 - `masks/` holds the training masks, only when the frames record has `mask_used`. There's one per placed frame, named after it without `.jpg`, like `000000.png`, and each is the same undistorted mask: an 8-bit grey PNG at the undistorted camera's size that holds only 0 and 255. Black (0) tells the training loss to ignore a pixel, and white (255) to use it. A pixel is white only where every channel of the mask warp's output is 255, so the grey edges that the warp's bilinear sampling leaves around the black parts come out black. Without `mask_used` there's no `masks/` folder.
-- `sparse/` is the levelled model: exactly `cameras.bin`, `images.bin` and `points3D.bin`, in COLMAP 4.2.1's binary layout, below, with no `rigs.bin`, no `frames.bin` and no other file. COLMAP 4.2.1 reads the folder as it is, because it reads `rigs.bin` and `frames.bin` only when they exist. `cameras.bin` holds exactly one camera, the undistorted camera, of the model PINHOLE, and every image uses it. Its fx and fy are equal: the solved RADIAL or RADIAL_FISHEYE camera has one focal length, f, and the undistortion keeps it as both fx and fy, changing only the size and the principal point. `images.bin` holds one image per placed frame, with the undistorted model's image id, camera id and 2D points, its pose moved by the level move, and its name, the pick's `file`. So the image `000000.jpg` has its training image at `work/cameras/images/000000.jpg`. `points3D.bin` holds every point of the undistorted model, with its id, colour, error and track, and its position moved by the level move.
+- `sparse/` is the levelled model: exactly `cameras.bin`, `images.bin` and `points3D.bin`, in COLMAP 4.2.1's binary layout, below, with no `rigs.bin`, no `frames.bin` and no other file. COLMAP 4.2.1 reads the folder as it is, because it reads `rigs.bin` and `frames.bin` only when they exist. `cameras.bin` holds exactly one camera, the undistorted camera, of the model PINHOLE, and every image uses it. The undistortion keeps the solved camera's focal lengths, changing only the size and the principal point. A solved OPENCV camera, the default, has its own fx and fy, and the undistorted camera keeps both. A solved RADIAL or RADIAL_FISHEYE camera has one focal length, f, so its undistorted camera has fx = fy = f. `images.bin` holds one image per placed frame, with the undistorted model's image id, camera id and 2D points, its pose moved by the level move, and its name, the pick's `file`. So the image `000000.jpg` has its training image at `work/cameras/images/000000.jpg`. `points3D.bin` holds every point of the undistorted model, with its id, colour, error and track, and its position moved by the level move.
 - `solve.json` is the solve record, below. The step writes it after every training image, every training mask and the levelled model. So a run that fails in the step's code leaves no `solve.json`, and the training step can treat a work folder without it as unfinished, whatever else it holds.
 
 The levelling gives the levelled model its frame. The level move is one rigid move, a rotation and then a translation, with scale 1, and the step applies the whole of it to every pose and every point at once:
@@ -690,11 +690,11 @@ The model files are in COLMAP 4.2.1's binary layout, as COLMAP's source at the `
 |---|---|---|
 | `num_cameras` | `uint64` | 1 in the levelled model. |
 | then, per camera: `camera_id` | `uint32` | |
-| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 9 RADIAL_FISHEYE. The levelled model holds PINHOLE only. |
+| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 4 OPENCV, 9 RADIAL_FISHEYE. The levelled model holds PINHOLE only. |
 | `width`, `height` | `uint64`, `uint64` | In pixels. |
-| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, with fx = fy in the levelled model. RADIAL: f, cx, cy, k1, k2. RADIAL_FISHEYE: f, cx, cy, k1, k2. |
+| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, with fx = fy in the levelled model of a RADIAL or RADIAL_FISHEYE solve. RADIAL: f, cx, cy, k1, k2. OPENCV: fx, fy, cx, cy, k1, k2, p1, p2. RADIAL_FISHEYE: f, cx, cy, k1, k2. |
 
-Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, and a RADIAL or RADIAL_FISHEYE record 64.
+Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, a RADIAL or RADIAL_FISHEYE record 64, and an OPENCV record 88.
 
 `images.bin` holds:
 
@@ -733,7 +733,7 @@ The poses follow COLMAP's convention. A world point x is at R x + t in the camer
 
 ```json
 {
-  "camera_model": "RADIAL",
+  "camera_model": "OPENCV",
   "calibration_ran": true,
   "calibration_failure": null,
   "mapper": "global",
@@ -753,7 +753,7 @@ The poses follow COLMAP's convention. A world point x is at R x + t in the camer
 
 | Field | What it holds |
 |---|---|
-| `camera_model` | The camera model, `"RADIAL"` or `"RADIAL_FISHEYE"`. |
+| `camera_model` | The camera model, `"OPENCV"`, `"RADIAL"` or `"RADIAL_FISHEYE"`. |
 | `calibration_ran` | Whether the calibration ran: `false` for `"RADIAL_FISHEYE"`. |
 | `calibration_failure` | Why the calibration failed, like `"rejected its focal length estimate and kept the starting one"`, or `null` when it didn't. |
 | `mapper` | Which mapper made the final model: `"global"` or `"incremental"`. |
@@ -776,7 +776,7 @@ Every value is plain JSON, and floats keep full precision.
 
 | Key | Table | Value | What it is |
 |---|---|---|---|
-| `camera_model` | `[cameras]` | `"RADIAL"` | COLMAP's `--ImageReader.camera_model`: the camera every pick shares, `"RADIAL"`, with one focal length, for square pixels, or `"RADIAL_FISHEYE"` for very wide lenses. Both have five parameters: f, cx, cy, k1 and k2. A `"RADIAL"` camera's focal length starts at `image_reader_default_focal_length_factor` times the picks' long edge, with no focal prior, and the calibration works it out. |
+| `camera_model` | `[cameras]` | `"OPENCV"` | COLMAP's `--ImageReader.camera_model`: the camera every pick shares. `"OPENCV"` has eight parameters, fx, fy, cx, cy, k1, k2, p1 and p2, and is the camera the reference solve of IMG_0653 used. `"RADIAL"`, with one focal length, for square pixels, and `"RADIAL_FISHEYE"`, for very wide lenses, have five: f, cx, cy, k1 and k2. An `"OPENCV"` or `"RADIAL"` camera's focal length starts at `image_reader_default_focal_length_factor` times the picks' long edge, with no focal prior, and the calibration works it out. It was `"RADIAL"` until December 2026. A level path with no pitch, no roll and one height, like the smoke test's made-up picks, can't pin down OPENCV's fy, so the smoke test's cameras check solves with `"RADIAL"`. |
 | `fisheye_fov_degrees` | `[cameras]` | `120.0` | The field of view across the picks' long edge, in degrees, that a `"RADIAL_FISHEYE"` camera starts from. The fisheye start is its five numbers, passed as `--ImageReader.camera_params` in the order f, cx, cy, k1, k2: f = (L / 2) / (θ / 2), with L the long edge in pixels and θ this angle in radians, cx and cy at the picks' centre, width / 2 and height / 2, and k1 and k2 at 0. That gives the camera the focal prior COLMAP needs to keep fisheye pairs. 120° is a guess until we have real fisheye clips. |
 | `far_overlap` | `[cameras]` | `10` | COLMAP's `--SequentialMatching.overlap` in the far match run: pick i meets pick i + 2^k, for k from 0 to this − 1. Keep it at 9 or more, so that with 400 picks the far match run reaches 256 picks ahead. |
 | `min_placed_frames` | `[cameras]` | `20` | The fewest picks the final model must place. |
@@ -797,7 +797,7 @@ Every value is plain JSON, and floats keep full precision.
 | `min_memory_gb` | `[cameras]` | `16` | The least memory the job's cloud machine needs for this step, in GB, a hard need. |
 | `near_overlap` | `[cameras.fast]`, `[cameras.default]` and `[cameras.quality]` | `1`, `1` and `1` | COLMAP's `--SequentialMatching.overlap` in the near match run: each pick meets the next this many picks. At 1, the two match runs pair each pick with the picks 1, 2, 4 ... 2^(`far_overlap` − 1) ahead, exactly the pairs of the reference solve of IMG_0653, one quadratic run of overlap 25, which kept 197 of its 200 frames in one piece. It was 15, 15 and 25 until December 2026, when the solve of job 20261202-171908-75eae1 on the same video split into two pieces, 1 to 61 s and 37 to 123 s. |
 
-Every other key in `[cameras]`, like `camera_model` above, sets one COLMAP option, which its comment in `config.toml` names. These option keys are named after their options. `--Group.name` becomes `<group>_<name>`, with the group in snake case and the whole key in lower case, so `--SiftExtraction.max_num_features` is `sift_extraction_max_num_features`, and `--GlobalMapper.ba_refine_points3D` is `global_mapper_ba_refine_points3d`. An option with no group gets its command's name in front, like `feature_extractor_descriptor_normalization` for `--descriptor_normalization`. The undistortion settings, which both undistorters take, start with `undistortion_`, and `--default_random_seed`, which every command takes, keeps its own name. Each value is the one in the colmap-cli skill's `.kiro/skills/colmap-cli/references/options.md`, which is COLMAP 4.2.1's default unless that file's notes say otherwise, except `camera_model`, which is `"RADIAL"` where that file has COLMAP's default, `SIMPLE_RADIAL`. A decimal option holds a TOML float, like `10.0` where that file writes `10`. The step writes each value on the command line so that COLMAP reads the same value: a bool as `1` or `0`, a whole number in decimal, a decimal with Python's `repr`, the shortest text that reads back as the same double, and a name as it is.
+Every other key in `[cameras]`, like `camera_model` above, sets one COLMAP option, which its comment in `config.toml` names. These option keys are named after their options. `--Group.name` becomes `<group>_<name>`, with the group in snake case and the whole key in lower case, so `--SiftExtraction.max_num_features` is `sift_extraction_max_num_features`, and `--GlobalMapper.ba_refine_points3D` is `global_mapper_ba_refine_points3d`. An option with no group gets its command's name in front, like `feature_extractor_descriptor_normalization` for `--descriptor_normalization`. The undistortion settings, which both undistorters take, start with `undistortion_`, and `--default_random_seed`, which every command takes, keeps its own name. Each value is the one in the colmap-cli skill's `.kiro/skills/colmap-cli/references/options.md`, which is COLMAP 4.2.1's default unless that file's notes say otherwise, except `camera_model`, which is `"OPENCV"` where that file has COLMAP's default, `SIMPLE_RADIAL`. A decimal option holds a TOML float, like `10.0` where that file writes `10`. The step writes each value on the command line so that COLMAP reads the same value: a bool as `1` or `0`, a whole number in decimal, a decimal with Python's `repr`, the shortest text that reads back as the same double, and a name as it is.
 
 Every COLMAP command takes:
 
@@ -1029,7 +1029,7 @@ These values stay in code, not in `config.toml`, because the build, our rules or
 | `mapper` | `--Mapper.ba_use_gpu 0`, `--Mapper.ba_local_backend CERES` and `--Mapper.ba_global_backend CERES` | The same. |
 | `image_undistorter` | `--output_type COLMAP` | The step reads COLMAP's own layout, `images/` and `sparse/`. |
 | The paths | As under "What it reads" and "What it writes", each absolute. | The step decides where every file goes. |
-| The camera model names | `RADIAL` and `RADIAL_FISHEYE` | The two values `camera_model` can take. |
+| The camera model names | `OPENCV`, `RADIAL` and `RADIAL_FISHEYE` | The three values `camera_model` can take. |
 | The levelled model's camera | PINHOLE | The training step's contract: one camera with no distortion. |
 | The world up and the heading | (0, −1, 0) and +Z | The levelled model's frame, which the training step and the viewer rely on. |
 | The mask's values | 0 and 255 | Black means ignore and white means use, for COLMAP and the training loss alike. |

@@ -57,9 +57,10 @@ line, what the Calibration does to the Calibration_Copy, how many Picks each Mod
 places, whether the mappers turn every other camera upside down, and what the image_undistorter
 gets wrong. FakeColmap records each ColmapRun, with the timeout_seconds and capped_at the run
 got, and writes its Command_Log. Every other run exits with 0
-after writing what the real command would: the Database with its one RADIAL or RADIAL_FISHEYE
-camera, the Calibration_Copy's changed camera, each mapper's Models, written with the step's own
-Model_Writer, with a RADIAL camera and Poses along a walk seen through a fixed rigid move, the
+after writing what the real command would: the Database with its one OPENCV, RADIAL or
+RADIAL_FISHEYE camera, the Calibration_Copy's changed camera, each mapper's Models, written with
+the step's own Model_Writer, with an OPENCV or RADIAL camera and Poses along a walk seen through a
+fixed rigid move, the
 Undistortion's PINHOLE model and a JPEG per image, and the Mask_Warp's three-channel PNG with a
 grey edge around every black region.
 
@@ -1004,9 +1005,12 @@ def fake_tools(monkeypatch: pytest.MonkeyPatch) -> type[FakeTools]:
     return Installed
 
 
-# COLMAP's camera model ids of the two Camera_Models, RADIAL and RADIAL_FISHEYE (cameras design,
-# F2, D19).
-COLMAP_MODEL_IDS = {"RADIAL": 3, "RADIAL_FISHEYE": 9}
+# COLMAP's camera model ids of the three Camera_Models, OPENCV, RADIAL and RADIAL_FISHEYE
+# (cameras design, F2, D19, D22).
+COLMAP_MODEL_IDS = {"OPENCV": 4, "RADIAL": 3, "RADIAL_FISHEYE": 9}
+# The places of each Camera_Model's focal lengths in its parameters: RADIAL's and RADIAL_FISHEYE's
+# one f, and OPENCV's fx and fy, which COLMAP's calibration sets together (F2, F17, D22).
+FOCAL_PLACES = {3: (0,), 4: (0, 1), 9: (0,)}
 
 # The cameras table of a COLMAP 4.2.1 database, as its scene/database_sqlite.cc makes it (F12).
 # params holds the camera's parameters as little-endian doubles.
@@ -1038,13 +1042,16 @@ WALK_ERRORS = (0.4, 0.6, 0.5, 0.7)
 TILT_AXIS = (1.0, 0.3, 0.6)
 TILT_DEGREES = 35.0
 TILT_SHIFT = (1.5, -0.5, 2.0)
-# The fake mappers' RADIAL camera: f = MAPPED_FOCAL times the long edge, the principal point at
-# the centre, and a little distortion, k1 and k2, neither 0 (D19).
+# The fake mappers' camera, of the Database's Camera_Model: f = MAPPED_FOCAL times the long edge,
+# the principal point at the centre, and a little distortion, k1 and k2, neither 0 (D19). An
+# OPENCV camera has that f as both fx and fy, the square pixels of phone video, and a little
+# tangential distortion, p1 and p2, neither 0 either (D22).
 MAPPED_FOCAL = 1.1
 MAPPED_DISTORTION = (0.02, -0.01)
+MAPPED_TANGENTIAL = (0.001, -0.002)
 # The fake image_undistorter's camera: PINHOLE, COLMAP's model id 1 (F2), with fx = fy = the
-# RADIAL camera's f (F18), and UNDISTORTED_SHRINK pixels smaller each way than the camera it
-# undistorts.
+# RADIAL camera's f (F18), or the OPENCV camera's fx and fy, and UNDISTORTED_SHRINK pixels smaller
+# each way than the camera it undistorts.
 PINHOLE_ID = 1
 UNDISTORTED_SHRINK = 2
 # The grey of the edge that the fake image_undistorter_standalone puts around every black region
@@ -1087,21 +1094,24 @@ class FakeColmap:
       COLMAP 4.2.1's, holds one camera of --ImageReader.camera_model at the Pick_Size, the size
       of the first Pick in --image_path. For RADIAL, (f, cx, cy, k1, k2), f is
       --ImageReader.default_focal_length_factor, 1.2 in the config, times the long edge, the
-      principal point is the centre, k1 and k2 are 0 and prior_focal_length is 0. For
-      RADIAL_FISHEYE, the parameters are --ImageReader.camera_params, the Fisheye_Start, and
-      prior_focal_length is 1.
+      principal point is the centre, k1 and k2 are 0 and prior_focal_length is 0. For OPENCV,
+      (fx, fy, cx, cy, k1, k2, p1, p2), fx and fy are that f, and the rest as for RADIAL with p1
+      and p2 at 0 too. For RADIAL_FISHEYE, the parameters are --ImageReader.camera_params, the
+      Fisheye_Start, and prior_focal_length is 1.
     - sequential_matcher_near and sequential_matcher_far: nothing.
     - view_graph_calibrator, on the database at --database_path, which must exist: with
-      `calibration` "worked", f, params[0], becomes CALIBRATED_SHARE times the old f and
-      prior_focal_length 1; with "rejected", only prior_focal_length becomes 1; with "no_pairs",
-      nothing changes.
+      `calibration` "worked", each focal length of FOCAL_PLACES, RADIAL's f or OPENCV's fx and
+      fy, becomes CALIBRATED_SHARE times the old one and prior_focal_length 1; with "rejected",
+      only prior_focal_length becomes 1; with "no_pairs", nothing changes.
     - global_mapper and mapper: one Model folder, 0/, 1/ and so on, in --output_path for each
       count in `global_models` or `incremental_models`, written with the step's write_model.
       None, or no counts, writes no Model. --output_path must be a folder already, as COLMAP's
       mappers need. Model k places the next that many Picks of --image_path by name: Model 0
       the first ones, Model 1 the ones after them, and so on. Each image's id is its Pick's
-      place from 1, as the Database gives it. Each Model has one RADIAL camera with a little
-      distortion, from MAPPED_FOCAL and MAPPED_DISTORTION, and the few WALK_POINTS. Its Poses lie
+      place from 1, as the Database gives it. Each Model has one camera, of the model of the
+      camera in the database at --database_path, OPENCV or RADIAL, and RADIAL for
+      RADIAL_FISHEYE, with a little distortion, from MAPPED_FOCAL, MAPPED_DISTORTION and, for
+      OPENCV, MAPPED_TANGENTIAL, and the few WALK_POINTS. Its Poses lie
       along the walk of WALK_STEP and WALK_TARGET, seen through the fixed rigid move of
       TILT_AXIS, TILT_DEGREES and TILT_SHIFT, so the Levelling has a tilt to remove. With
       upside_down, every other camera, the one at each odd place, is turned a half turn about
@@ -1111,16 +1121,17 @@ class FakeColmap:
       points are where the points project through the camera, leaving out its distortion, and
       each point's track holds every image of its Model.
     - image_undistorter: the Model at --input_path, read with the step's read_model, written to
-      --output_path/sparse/ with the step's write_model, with each RADIAL camera turned PINHOLE
-      and UNDISTORTED_SHRINK pixels smaller each way. fx and fy are both the RADIAL camera's f
-      (F18), and the principal point scales with the size, as COLMAP's UndistortCamera does (F7).
+      --output_path/sparse/ with the step's write_model, with each camera turned PINHOLE and
+      UNDISTORTED_SHRINK pixels smaller each way. fx and fy are both a RADIAL camera's f (F18), or
+      an OPENCV camera's fx and fy, and the principal point scales with the size, as COLMAP's
+      UndistortCamera does (F7).
       The images, with their Poses and 2D points, and the points stay as they are. Each image
       gets a tiny JPEG under its name in --output_path/images/: its Colour_Pick from
       --image_path, resized to its camera's size. Three flags make it go wrong in the ways the
-      step's checks refuse (Req 8.2): keep_camera_model keeps each camera as it is, RADIAL, as
-      COLMAP does for a camera with no distortion (F9); second_camera adds a copy of the first
-      camera with the next id, which no image uses; and leave_out_image leaves the Model's last
-      image out, so it gets no JPEG either.
+      step's checks refuse (Req 8.2): keep_camera_model keeps each camera as it is, OPENCV or
+      RADIAL, as COLMAP does for a camera with no distortion (F9); second_camera adds a copy of
+      the first camera with the next id, which no image uses; and leave_out_image leaves the
+      Model's last image out, so it gets no JPEG either.
     - image_undistorter_standalone: the picture that the camera line in --input_file names, read
       from --image_path, resized to the size the fake image_undistorter gives the line's camera,
       with WARPED_EDGE on each pixel next to a black one that isn't black itself, like bilinear
@@ -1249,14 +1260,18 @@ def _extract(run: ColmapRun) -> None:
     """The fake feature_extractor: a database at --database_path whose cameras table holds one
     camera of --ImageReader.camera_model at the Pick_Size, as FakeColmap says."""
     width, height = _pick_size(Path(run.value("--image_path")))
+    model_id = COLMAP_MODEL_IDS[run.value("--ImageReader.camera_model")]
+    params: tuple[float, ...]
     if "--ImageReader.camera_params" in run.args:  # the Fisheye_Start, a focal prior (Req 3.4)
         params = tuple(map(float, run.value("--ImageReader.camera_params").split(",")))
         prior = 1
-    else:  # RADIAL's f starts at the factor times the long edge, with no prior (Req 3.3)
+    else:  # the focal length starts at the factor times the long edge, with no prior (Req 3.3)
         focal = float(run.value("--ImageReader.default_focal_length_factor")) * max(width, height)
-        params = (focal, width / 2, height / 2, 0.0, 0.0)  # f, cx, cy, k1, k2 (F2)
+        if model_id == COLMAP_MODEL_IDS["OPENCV"]:  # fx, fy, cx, cy, k1, k2, p1, p2 (F2, D22)
+            params = (focal, focal, width / 2, height / 2, 0.0, 0.0, 0.0, 0.0)
+        else:
+            params = (focal, width / 2, height / 2, 0.0, 0.0)  # f, cx, cy, k1, k2 (F2)
         prior = 0
-    model_id = COLMAP_MODEL_IDS[run.value("--ImageReader.camera_model")]
     with closing(sqlite3.connect(run.value("--database_path"))) as database, database:
         database.execute(CAMERAS_TABLE)
         database.execute("INSERT INTO cameras (model, width, height, params, prior_focal_length) "
@@ -1277,11 +1292,14 @@ def _calibrate(run: ColmapRun, calibration: str) -> None:
     if calibration == "no_pairs":  # it found no image pairs to calibrate, so it changes nothing
         return
     with closing(sqlite3.connect(path)) as database, database:
-        if calibration == "worked":  # a new focal length, RADIAL's one f, params[0] (F17)
-            rows = database.execute("SELECT camera_id, params FROM cameras").fetchall()
-            for camera_id, blob in rows:
+        # A new focal length: RADIAL's one f, params[0], or OPENCV's fx and fy, params[0] and
+        # params[1], set together as COLMAP's SetFocalLength does (F17, D22).
+        if calibration == "worked":
+            rows = database.execute("SELECT camera_id, model, params FROM cameras").fetchall()
+            for camera_id, model_id, blob in rows:
                 params = list(struct.unpack(f"<{len(blob) // 8}d", blob))
-                params[0] = CALIBRATED_SHARE * params[0]
+                for place in FOCAL_PLACES[model_id]:
+                    params[place] = CALIBRATED_SHARE * params[place]
                 database.execute("UPDATE cameras SET params = ? WHERE camera_id = ?",
                                  (_blob(params), camera_id))
         database.execute("UPDATE cameras SET prior_focal_length = 1")  # worked or rejected
@@ -1305,23 +1323,39 @@ def _map(run: ColmapRun, counts: Sequence[int] | None, upside_down: bool) -> Non
         raise ValueError(f"FakeColmap's {run.name} places {sum(counts)} Picks in its Models, but "
                          f"{folder} holds only {len(names)}.")
     width, height = _pick_size(folder)
+    opencv = _database_model(Path(run.value("--database_path"))) == COLMAP_MODEL_IDS["OPENCV"]
     start = 0
     for number, count in enumerate(counts):
         write_model(output / str(number),
-                    _walk_model(names, range(start, start + count), width, height, upside_down))
+                    _walk_model(names, range(start, start + count), width, height, upside_down,
+                                opencv=opencv))
         start += count
 
 
+def _database_model(path: Path) -> int:
+    """COLMAP's model id of the one camera in the database `path`, which the fake
+    feature_extractor wrote."""
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as database:
+        (model_id,) = database.execute("SELECT model FROM cameras").fetchone()
+    return int(model_id)
+
+
 def _walk_model(names: Sequence[str], places: range, width: int, height: int,
-                upside_down: bool) -> Model:
+                upside_down: bool, *, opencv: bool = False) -> Model:
     """The fake mappers' Model that places the Picks at `places` in `names`, the Picks of
     --image_path by name, at the Pick_Size `width` by `height`, as FakeColmap says. With
-    `upside_down`, the camera at each odd place is upside down."""
+    `upside_down`, the camera at each odd place is upside down. Its camera is OPENCV with
+    `opencv`, and RADIAL otherwise."""
     from splatpipe.cameras.model import POINT2D, TRACK_ELEMENT, Camera, Image, Model, Points
 
     focal = MAPPED_FOCAL * max(width, height)
-    camera = Camera(camera_id=1, model_id=COLMAP_MODEL_IDS["RADIAL"], width=width, height=height,
-                    params=(focal, width / 2, height / 2, *MAPPED_DISTORTION))
+    if opencv:  # fx, fy, cx, cy, k1, k2, p1, p2 (F2, D22)
+        camera = Camera(camera_id=1, model_id=COLMAP_MODEL_IDS["OPENCV"], width=width,
+                        height=height, params=(focal, focal, width / 2, height / 2,
+                                               *MAPPED_DISTORTION, *MAPPED_TANGENTIAL))
+    else:  # f, cx, cy, k1, k2
+        camera = Camera(camera_id=1, model_id=COLMAP_MODEL_IDS["RADIAL"], width=width,
+                        height=height, params=(focal, width / 2, height / 2, *MAPPED_DISTORTION))
     tilt = math.radians(TILT_DEGREES)
     move = _matrix(_turn(TILT_AXIS, tilt))  # the level world into COLMAP's frame
     xyz = WALK_POINTS @ move.T + TILT_SHIFT
@@ -1400,18 +1434,22 @@ def _warp_mask(run: ColmapRun, *, keep_camera_model: bool) -> None:
 
 
 def _undistorted_camera(camera: Camera, keep_camera_model: bool) -> Camera:
-    """The camera that the fake image_undistorter gives the RADIAL `camera`: PINHOLE and
-    UNDISTORTED_SHRINK pixels smaller each way, with fx = fy = its f and the principal point
-    scaled with the size, as COLMAP's UndistortCamera does (F7, F18). With `keep_camera_model`,
-    `camera` as it is, still RADIAL, as COLMAP leaves a camera with no distortion (F9)."""
+    """The camera that the fake image_undistorter gives `camera`: PINHOLE and UNDISTORTED_SHRINK
+    pixels smaller each way, with fx = fy = a RADIAL camera's f, or an OPENCV camera's fx and fy,
+    and the principal point scaled with the size, as COLMAP's UndistortCamera does (F7, F18,
+    D22). With `keep_camera_model`, `camera` as it is, of its own model, as COLMAP leaves a
+    camera with no distortion (F9)."""
     from splatpipe.cameras.model import Camera
 
     if keep_camera_model:
         return camera
     width, height = camera.width - UNDISTORTED_SHRINK, camera.height - UNDISTORTED_SHRINK
-    f, cx, cy = camera.params[:3]  # RADIAL and RADIAL_FISHEYE both start with these three (F2)
+    if camera.model_id == COLMAP_MODEL_IDS["OPENCV"]:  # it starts with fx, fy, cx, cy (F2)
+        fx, fy, cx, cy = camera.params[:4]
+    else:  # RADIAL and RADIAL_FISHEYE both start with f, cx, cy (F2)
+        (fx, cx, cy), fy = camera.params[:3], camera.params[0]
     return Camera(camera_id=camera.camera_id, model_id=PINHOLE_ID, width=width, height=height,
-                  params=(f, f, cx * width / camera.width, cy * height / camera.height))
+                  params=(fx, fy, cx * width / camera.width, cy * height / camera.height))
 
 
 def _read_picture(path: Path, flags: int) -> np.ndarray:

@@ -8,16 +8,16 @@ run one at a time, each after the one before has returned, and none runs twice o
 (Req 2.11, 2.12):
 
 1. The Feature_Extraction, then the Near_Match_Run and the Far_Match_Run on the same Database.
-2. For RADIAL, the Calibration_Copy, then the Calibration on it, so the Database stays as the
-   Match_Runs left it (Req 5.1, 5.2). A non-zero exit, a crash included, a rejected camera and no
-   image pairs are each a Failed_Calibration (Req 5.4, A3). After an exit of 0, the copy's camera
-   row next to the Database's tells the last two from a Calibration that worked (O5). For
+2. For OPENCV and RADIAL, the Calibration_Copy, then the Calibration on it, so the Database stays
+   as the Match_Runs left it (Req 5.1, 5.2). A non-zero exit, a crash included, a rejected camera
+   and no image pairs are each a Failed_Calibration (Req 5.4, A3). After an exit of 0, the copy's
+   camera row next to the Database's tells the last two from a Calibration that worked (O5). For
    RADIAL_FISHEYE there's no Calibration, because view_graph_calibrator skips fisheye cameras
    (F17), only the Req 5.3 warning.
-3. Unless the Calibration failed, the Global_Run: on the Calibration_Copy for RADIAL, and on the
-   Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9). It gives up on a non-zero exit, a crash
-   included, on an exit of 0 with no Model, and on a Kept_Model that fails the Placed_Check
-   (Req 6.3 to 6.5).
+3. Unless the Calibration failed, the Global_Run: on the Calibration_Copy for OPENCV and RADIAL,
+   and on the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9). It gives up on a non-zero exit, a
+   crash included, on an exit of 0 with no Model, and on a Kept_Model that fails the
+   Placed_Check (Req 6.3 to 6.5).
 4. After a Failed_Calibration, with the Req 5.5 warning, or when the Global_Run gives up, with the
    Req 6.7 warning, the Fallback: the one Incremental_Run, on the Database (Req 5.5, 6.6, 6.7).
    Its non-zero exit fails the step with the Filming_Advice (Req 6.10), and when it writes no
@@ -238,8 +238,8 @@ def solve(report: Report, run: Callable[[ColmapRun], RunResult], cfg: CamerasSet
 
 
 def _mapping(flow: _Flow) -> Solved:
-    """The mapping stage, steps 2 to 5 of the module's list: the Calibration for RADIAL, or the
-    Req 5.3 warning for RADIAL_FISHEYE, then the mappers, then the Final_Model."""
+    """The mapping stage, steps 2 to 5 of the module's list: the Calibration for OPENCV and
+    RADIAL, or the Req 5.3 warning for RADIAL_FISHEYE, then the mappers, then the Final_Model."""
     calibration_ran = flow.cfg.camera_model != RADIAL_FISHEYE
     if calibration_ran:
         failure, database = _calibrate(flow), flow.paths.calibrated

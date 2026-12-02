@@ -489,19 +489,20 @@ def test_the_cameras_files_in_out_part_names_every_viewer_field_and_when_the_fil
 
 
 def test_the_cameras_section_names_radial_fx_fy_the_cap_deadline_and_the_refine_refusal() -> None:
-    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20): the Camera_Models are RADIAL and
-    RADIAL_FISHEYE, the levelled camera has fx = fy, each Time_Limit is capped at the time left
-    before the Cap_Deadline, and the settings check refuses a false refine key. No OPENCV is left,
-    and no words that the step doesn't read the Cap_Deadline."""
+    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20, D22): the Camera_Models are OPENCV,
+    RADIAL and RADIAL_FISHEYE, the levelled camera of a RADIAL solve has fx = fy, each Time_Limit
+    is capped at the time left before the Cap_Deadline, and the settings check refuses a false
+    refine key. No OPENCV_FISHEYE is left, and no words that the step doesn't read the
+    Cap_Deadline."""
     section = doc_part(pipeline_parts(), 2, CAMERAS)
-    phrases = ('`"RADIAL"`', '`"RADIAL_FISHEYE"`', "fx = fy",
+    phrases = ('`"OPENCV"`', '`"RADIAL"`', '`"RADIAL_FISHEYE"`', "fx = fy",
                "When `SPLATPIPE_CAP_DEADLINE` is set, the step caps each limit at the time left "
                "before the cap deadline",
                "`global_mapper_ba_refine_extra_params` and `mapper_ba_refine_extra_params` must be "
                "true, and the settings check refuses false")
     missing = [words for words in phrases if words not in section]
     assert not missing, f"The ## {CAMERAS} section should say {missing}"
-    gone = ("OPENCV", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
+    gone = ("OPENCV_FISHEYE", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
     left = [words for words in gone if words in section]
     assert not left, f"The ## {CAMERAS} section should no longer say {left}"
 
@@ -738,12 +739,13 @@ def test_the_moge_depth_skill_says_what_the_depth_priors_spec_decided() -> None:
 
 COLMAP_CLI_SKILL = ROOT / ".kiro" / "skills" / "colmap-cli" / "SKILL.md"
 COLMAP_OPTIONS = ROOT / ".kiro" / "skills" / "colmap-cli" / "references" / "options.md"
-# The words in each file that name the two Camera_Models and when camera_params goes in.
+# The words in each file that name the three Camera_Models and when camera_params goes in.
 COLMAP_CLI_PHRASES = {
-    COLMAP_CLI_SKILL: ("RADIAL, one focal length f for square pixels, or RADIAL_FISHEYE for very "
-                       "wide lenses",
+    COLMAP_CLI_SKILL: ("OPENCV, with its own fx and fy, RADIAL, one focal length f for square "
+                       "pixels, or RADIAL_FISHEYE for very wide lenses",
                        "The cameras step passes it only for RADIAL_FISHEYE"),
-    COLMAP_OPTIONS: ("`--ImageReader.camera_model` takes `camera_model`, RADIAL or RADIAL_FISHEYE",
+    COLMAP_OPTIONS: ("`--ImageReader.camera_model` takes `camera_model`, OPENCV, RADIAL or "
+                     "RADIAL_FISHEYE",
                      "`--ImageReader.camera_params` goes in only for RADIAL_FISHEYE"),
 }
 # A "Left out:" note: its bullet line and the lines indented under it.
@@ -751,8 +753,8 @@ LEFT_OUT_NOTE = re.compile(r"^- Left out:.*(?:\n  .*)*", re.MULTILINE)
 
 
 def test_the_colmap_cli_skill_names_both_camera_models_and_no_longer_leaves_out_camera_params() -> None:
-    """Cameras spec, Req 15.12, 16.12 (D19): both files say the step passes `camera_model`, RADIAL
-    or RADIAL_FISHEYE, and `--ImageReader.camera_params` only for RADIAL_FISHEYE, so no note of
+    """Cameras spec, Req 15.12, 16.12 (D19, D22): both files say the step passes `camera_model`,
+    OPENCV, RADIAL or RADIAL_FISHEYE, and `--ImageReader.camera_params` only for RADIAL_FISHEYE, so no note of
     options.md lists `--ImageReader.camera_params` as left out. Each file's text is read with its
     line breaks as spaces, so a phrase that wraps still matches."""
     for path, phrases in COLMAP_CLI_PHRASES.items():

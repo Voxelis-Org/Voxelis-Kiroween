@@ -261,10 +261,15 @@ def test_smoke_settings_give_the_default_presets_cameras_with_every_time_limit_a
     time_limits = {key: SIZES.timeout_seconds for key in CAMERAS
                    if key.endswith("_timeout_seconds")}
     assert len(time_limits) == len(COMMANDS)
-    assert dict(settings) == {**config.step_settings("cameras", "quality"), **time_limits}
+    # camera_model is RADIAL whatever [cameras] holds, OPENCV in the test config as in the real
+    # one, because the Smoke_Picks' level path can't pin down OPENCV's fy (D19, D22).
+    assert config.step_settings("cameras", "quality")["camera_model"] == "OPENCV"
+    assert dict(settings) == {**config.step_settings("cameras", "quality"), **time_limits,
+                              "camera_model": "RADIAL"}
     cfg = read_settings(settings, "cameras", "quality")
     assert dict(cfg.timeouts) == dict.fromkeys(COMMANDS, SIZES.timeout_seconds)
     assert cfg.near_overlap == NEAR_OVERLAP["quality"]
+    assert cfg.camera_model == "RADIAL"
 
 
 def test_check_smoke_solve_passes_exactly_the_placed_share_and_exactly_the_tolerance() -> None:

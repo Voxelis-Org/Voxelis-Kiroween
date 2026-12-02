@@ -472,7 +472,8 @@ def test_sparse_holds_the_undistorted_model_moved_by_the_level_move_in_the_three
     assert names_in(done.work / "sparse") == sorted(FILES)
     levelled, undistorted = done.levelled(), done.undistorted()
     # One PINHOLE camera, the Undistorted_Camera, which every image uses (Req 10.6). From the
-    # Final_Model's RADIAL camera, with its one f, the Undistortion gives fx = fy (F18, D19).
+    # Final_Model's OPENCV camera, the Undistortion keeps its fx and fy, which the fake mappers
+    # give the same value, the square pixels of phone video (D22).
     assert levelled.cameras == undistorted.cameras
     (camera,) = levelled.cameras
     assert CAMERA_MODELS[camera.model_id][0] == "PINHOLE"
@@ -541,14 +542,15 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
     fake = fake_colmap()
     done = run_done(job_id)
     # The Final_Model is the Global_Run's Model 0. Its camera, as it holds it before the
-    # Undistortion, is the mappers' RADIAL camera at the Pick_Size, with its five parameters f,
-    # cx, cy, k1 and k2, not the Undistorted_Camera.
+    # Undistortion, is the mappers' OPENCV camera at the Pick_Size, the test config's camera_model,
+    # with its eight parameters fx, fy, cx, cy, k1, k2, p1 and p2, not the Undistorted_Camera
+    # (D22).
     (camera,) = read_model(done.colmap / "global" / "0").cameras
-    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("RADIAL", 16, 12)
-    assert len(camera.params) == 5
+    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("OPENCV", 16, 12)
+    assert len(camera.params) == 8
     # The camera line, written here: mask.png, the model, the size, then each parameter as repr
     # writes it, which reads back as the same double (F8).
-    line = " ".join(["mask.png", "RADIAL", str(camera.width), str(camera.height),
+    line = " ".join(["mask.png", "OPENCV", str(camera.width), str(camera.height),
                      *(repr(param) for param in camera.params)]) + "\n"
     camera_file = done.colmap / "mask_camera.txt"
     assert camera_file.read_text(encoding="utf-8") == line
@@ -570,13 +572,13 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
 SOLVE_RUNS = [
     pytest.param(
         TWO_MODELS, (0.25, NO_ERROR, 0.75, NO_ERROR),
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": None,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": None,
          "mapper": "global", "fallback_reason": None, "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": 0.5},
         id="the global mapper with two errors of -1"),
     pytest.param(
         {"calibration": "rejected", "incremental_models": (2, 6)}, (NO_ERROR,) * 4,
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": REJECTED,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": REJECTED,
          "mapper": "incremental", "fallback_reason": REJECTED, "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": None},
         id="the fallback with every error -1"),
@@ -1007,11 +1009,11 @@ def test_a_placed_failure_runs_no_undistorter_and_leaves_no_solve_json_or_camera
 
 
 # Each flag of the fake image_undistorter, and what the Readable_Error says the Undistortion got
-# wrong (Req 8.2). A camera that isn't PINHOLE, the RADIAL camera kept as it was, also gets C8's
+# wrong (Req 8.2). A camera that isn't PINHOLE, the OPENCV camera kept as it was, also gets C8's
 # words: COLMAP keeps a camera's own model when its distortion came out as 0.
 KEPT_MODEL = "COLMAP keeps a camera's own model when the camera's distortion came out as 0."
 UNDISTORTION_FAULTS = [
-    pytest.param("keep_camera_model", ("left the camera as RADIAL", KEPT_MODEL),
+    pytest.param("keep_camera_model", ("left the camera as OPENCV", KEPT_MODEL),
                  id="the camera's own model"),
     pytest.param("second_camera", ("wrote 2 cameras",), id="a second camera"),
     # The Final_Model's last image is Pick 7's.

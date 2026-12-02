@@ -29,14 +29,15 @@ call its parts with stand-ins, so the module holds everything both sides need (R
   side, mask.png, 0 over that corner and 255 elsewhere, and frames.json last, with mask_used true
   and made-up times and scores, which the Cameras_Step doesn't read.
 - passed_options and listed_options give the options that the step's command lines pass each of
-  the seven COLMAP commands, for every Preset, both Camera_Models and with and without the Mask,
-  and the options that a `colmap <command> -h` text lists (F16).
+  the seven COLMAP commands, for every Preset, every Camera_Model and with and without the
+  Mask, and the options that a `colmap <command> -h` text lists (F16).
 - check_options is the Option_Check (Req 18.3, 18.6, C20): `colmap <command> -h` for each of the
   seven commands through run_colmap, so run_colmap stays the only code that starts COLMAP, each
   within check_timeout_seconds and with its Command_Log in the folder it's given.
 - smoke_settings and run_smoke_solve are the Smoke_Solve (Req 18.4, C17, C18): the step's own
-  work() on the Smoke_Picks, with the [cameras] settings of [jobs].default_preset and every
-  Time_Limit key at cameras_timeout_seconds, on a StepContext built here, with an in-memory Job in
+  work() on the Smoke_Picks, with the [cameras] settings of [jobs].default_preset, every
+  Time_Limit key at cameras_timeout_seconds and camera_model RADIAL, whose one f the level path
+  pins down (D19, D22), on a StepContext built here, with an in-memory Job in
   <scratch>/job/ whose Job_Record is never written. So it needs no video, no ffprobe and no
   Jobs_Folder. work() reads the step's real TOOLS and SPLATPIPE_CAP_DEADLINE, as in any run.
 - check_smoke_solve is pure (Req 18.5, 18.7, C19): enough placed Picks, and f, fx and fy each
@@ -85,7 +86,13 @@ _STEP = "cameras"  # the Cameras_Step's name and its section in Config
 _FRAMES = "frames"  # the Frames_Step's section, whose jpeg_quality the Smoke_Picks take (C18)
 # The seven COLMAP commands the step runs, in the order it runs them.
 _COMMANDS = tuple(TIMEOUT_KEYS)
-_CAMERA_MODELS = ("RADIAL", RADIAL_FISHEYE)  # the Camera_Models the Option_Check covers (D19)
+# The Camera_Models the Option_Check covers (D19, D22).
+_CAMERA_MODELS = ("OPENCV", "RADIAL", RADIAL_FISHEYE)
+# The Camera_Model the Smoke_Solve solves with, whatever [cameras] holds. The Smoke_Picks' level
+# path, with no pitch, no roll and one height, can't pin down a camera with its own fy, like
+# OPENCV: scaling the world's height and fy together changes no projection, and fy came out 191
+# to 209 px against a true 260 (D19). RADIAL's one f is pinned down by the path (D22).
+_SMOKE_CAMERA_MODEL = "RADIAL"
 # An option in the list that colmap <command> -h prints. Boost puts each option two spaces in, as
 # in "  --SiftExtraction.peak_threshold arg (=0.00667)", and --help in "  -h [ --help ]". A
 # description that wraps goes on further in, and each of glog's lines starts with its prefix, so
@@ -358,7 +365,7 @@ def passed_options(config: Config, sizes: SmokeSizes) -> dict[str, frozenset[str
     """Every option that the builders of commands.py pass each of the seven COLMAP commands, by
     command, in the order the step runs them.
 
-    The runs are built for each Preset, both Camera_Models and both values of mask_used, with
+    The runs are built for each Preset, every Camera_Model and both values of mask_used, with
     read_settings of that Preset's [cameras] with camera_model set, a FramesInput of one Pick of
     sizes.width × sizes.height, and Paths in HELP, which needn't exist, since nothing is made or
     run. An option is a word of a command line after the command that starts with --.
@@ -458,11 +465,13 @@ def _options(names: list[str]) -> str:
 
 def smoke_settings(config: Config, sizes: SmokeSizes) -> tuple[str, StepSettings]:
     """The Preset that [jobs].default_preset names, and that Preset's [cameras] settings with
-    every Time_Limit key of TIMEOUT_KEYS at sizes.timeout_seconds, as a StepSettings that the
-    step's read_settings checks (C18). So min_placed_frames stays the real config's."""
+    every Time_Limit key of TIMEOUT_KEYS at sizes.timeout_seconds and camera_model at
+    _SMOKE_CAMERA_MODEL, as a StepSettings that the step's read_settings checks (C18, D22). So
+    min_placed_frames stays the real config's."""
     preset = config.jobs().default_preset
     values = dict(config.step_settings(_STEP, preset))
     values.update({key: sizes.timeout_seconds for key in TIMEOUT_KEYS.values()})
+    values["camera_model"] = _SMOKE_CAMERA_MODEL
     return preset, StepSettings(values, section=_STEP, preset=preset)
 
 

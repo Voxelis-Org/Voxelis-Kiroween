@@ -47,10 +47,11 @@ class DatabaseCamera:
     """A row of the cameras table of a COLMAP database (F12)."""
 
     camera_id: int
-    model_id: int  # COLMAP's camera model id, like 3 for RADIAL (F2)
+    model_id: int  # COLMAP's camera model id, like 3 for RADIAL or 4 for OPENCV (F2)
     width: int  # in pixels
     height: int  # in pixels
-    params: tuple[float, ...]  # the params blob, read as little-endian doubles, f first for RADIAL
+    # the params blob, read as little-endian doubles: f first for RADIAL, fx first for OPENCV
+    params: tuple[float, ...]
     prior_focal_length: bool  # true when COLMAP trusts the focal length
 
 
@@ -101,8 +102,9 @@ def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | 
     the copy's prior_focal_length is still false. Otherwise it marks the focal length as trusted,
     also when it rejects its estimate and keeps the starting focal length, so a copy whose f is
     bit for bit the Database's rejected it (F11). RADIAL has one focal parameter, f, which the
-    Calibration reads and writes (F17). The reason completes the Req 5.5 warning,
-    "The focal length calibration <reason>, ...".
+    Calibration reads and writes (F17). OPENCV's first one is fx, and the Calibration sets fx and
+    fy to its one estimate together (D22), so params[0] tells for both. The reason completes the
+    Req 5.5 warning, "The focal length calibration <reason>, ...".
     """
     if not after.prior_focal_length:
         return "found no image pairs to calibrate"
@@ -112,8 +114,8 @@ def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | 
 
 
 def _focal_bytes(camera: DatabaseCamera) -> bytes:
-    """The bytes of the camera's f, its first param, params[0] (F2, F17), to compare bit for
-    bit."""
+    """The bytes of the camera's first focal length, its first param, params[0]: RADIAL's f or
+    OPENCV's fx (F2, F17), to compare bit for bit."""
     return np.array(camera.params[:1], dtype=_DOUBLES).tobytes()
 
 

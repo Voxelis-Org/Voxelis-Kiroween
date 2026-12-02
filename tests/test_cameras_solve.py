@@ -819,3 +819,22 @@ def test_calibration_failure_compares_the_copys_camera_with_the_databases(
         connection.execute("UPDATE cameras SET params = ?, prior_focal_length = ?",
                            (blob((focal, *START_PARAMS[1:])), prior))
     assert calibration_failure(read_camera(database), read_camera(copy)) == reason
+
+
+# The Database's OPENCV camera for the same Pick, model id 4, with fx = fy = 1.2 × 16 and every
+# distortion parameter at 0 (D22): fx, fy, cx, cy, k1, k2, p1, p2.
+OPENCV_START_PARAMS = (19.2, 19.2, 8.0, 6.0, 0.0, 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("focal", "prior", "reason"), CALIBRATED)
+def test_calibration_failure_reads_an_opencv_cameras_fx_and_fy_like_radials_f(
+        tmp_path: Path, focal: float, prior: int, reason: str | None) -> None:
+    """D22: the Calibration sets OPENCV's fx and fy to its one estimate together, as COLMAP's
+    SetFocalLength does, so params[0] tells a Calibration that worked from one that didn't."""
+    database, copy = tmp_path / "database.db", tmp_path / "database_calibrated.db"
+    write_database(database, (4, 16, 12, OPENCV_START_PARAMS, 0))
+    copy_database(database, copy)
+    with closing(sqlite3.connect(copy)) as connection, connection:
+        connection.execute("UPDATE cameras SET params = ?, prior_focal_length = ?",
+                           (blob((focal, focal, *OPENCV_START_PARAMS[2:])), prior))
+    assert calibration_failure(read_camera(database), read_camera(copy)) == reason

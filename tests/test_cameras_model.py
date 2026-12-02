@@ -12,7 +12,9 @@ with the encoders (Req 10.2). Task 8's integration test checks the same layout a
 itself. A decoded model is compared with every float as its 8 bytes and every array as its dtype,
 shape and bytes, so a NaN's sign and payload have to come back as they went in.
 
-Property 7 draws models with Hypothesis: up to 5 cameras of the three models, 6 images and 10
+An OPENCV camera, model id 4 since D22, gets its own test: its record is 88 bytes, with 8 params.
+
+Property 7 draws models with Hypothesis: up to 5 cameras of the four models, 6 images and 10
 points, each kind with ids unique across the whole range of its uint32 or uint64 field. Every
 float is any float64, the infinities and NaNs of either sign with any payload, quiet or
 signalling, included. Each name has up to 30 characters that UTF-8 can encode, with no 0 byte,
@@ -250,6 +252,18 @@ def test_a_pinhole_camera_record_is_56_bytes() -> None:
     assert len(encode_cameras([CAMERAS[0]])) == 8 + 56  # the file's count, then the record
 
 
+def test_an_opencv_camera_record_is_88_bytes_and_reads_back_with_its_eight_params() -> None:
+    """D22: OPENCV, COLMAP's model id 4, holds fx, fy, cx, cy, k1, k2, p1, p2: 24 bytes up to
+    height, then 8 params of 8 bytes, put together here with struct.pack."""
+    params = (1500.0, 1498.5, 960.5, 540.25, -0.125, 0.0625, 0.001, -0.002)
+    record = camera_bytes(5, 4, 1920, 1080, params)
+    assert len(record) == 88
+    camera = Camera(camera_id=5, model_id=4, width=1920, height=1080, params=params)
+    assert encode_cameras([camera]) == uint64(1) + record
+    (back,) = decode_cameras(uint64(1) + record, Path("cameras.bin"))
+    assert camera_key(back) == camera_key(camera)
+
+
 @pytest.mark.parametrize(("name", "count"), [
     pytest.param("000000.jpg", 0, id="no 2D points"),
     # "größe/000001.jpg" is 16 characters, and 18 bytes in UTF-8.
@@ -306,8 +320,9 @@ UINT32S = unsigned(4)  # a camera_id, an image_id or a track element's field
 UINT64S = unsigned(8)  # a point3D_id, a 2D point's point3d_id, a width or a height
 COLOURS = st.tuples(*[st.integers(0, 255)] * 3)  # a point's r, g and b
 # Each camera model Property 7 draws, by model id, with its number of parameters (F2): PINHOLE
-# (fx, fy, cx, cy), RADIAL and RADIAL_FISHEYE (each f, cx, cy, k1, k2).
-PARAMETER_COUNTS = {1: 4, 3: 5, 9: 5}
+# (fx, fy, cx, cy), RADIAL and RADIAL_FISHEYE (each f, cx, cy, k1, k2), and OPENCV (fx, fy, cx,
+# cy, k1, k2, p1, p2), since D22.
+PARAMETER_COUNTS = {1: 4, 3: 5, 4: 8, 9: 5}
 
 
 def float_of_bits(bits: int) -> float:
@@ -471,10 +486,10 @@ def test_a_file_that_ends_too_soon_fails_naming_it_and_where_it_ends(
     assert_refused(message, tmp_path / name, f"ends too soon, {part}")
 
 
-# 0 is SIMPLE_PINHOLE and 2 SIMPLE_RADIAL, which COLMAP has but the step never reads, 4 is
-# OPENCV and 5 OPENCV_FISHEYE, the first draft's Camera_Models, which D19 dropped, and -1 is no
-# camera model at all.
-@pytest.mark.parametrize("model_id", [0, 2, 4, 5, -1])
+# 0 is SIMPLE_PINHOLE and 2 SIMPLE_RADIAL, which COLMAP has but the step never reads, 5 is
+# OPENCV_FISHEYE, the first draft's other Camera_Model, which D19 dropped, and -1 is no camera
+# model at all. 4, OPENCV, is a Camera_Model again since D22.
+@pytest.mark.parametrize("model_id", [0, 2, 5, -1])
 def test_an_unknown_camera_model_id_fails_naming_it(tmp_path: Path, model_id: int) -> None:
     data = uint64(1) + camera_bytes(7, model_id, 320, 240, (260.0, 261.5, 160.0, 120.0))
     message = read_model_refusal(tmp_path, "cameras.bin", data)
