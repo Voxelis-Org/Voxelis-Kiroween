@@ -59,7 +59,6 @@ from splatpipe.jsonio import read_json
 from cloud.aws import job_machine_aws
 from cloud.config import load_cloud_config
 from cloud.errors import CloudError, run_cloud_cli
-from cloud.from_job import seed_from_job
 from cloud.redact import account_redaction
 from cloud.spend_file import LABEL_MACHINE, append_spend_line, spend_line
 
@@ -255,8 +254,7 @@ def run_cloud_job(job_id: str, *, aws: Aws, config: Config, cloud_config: CloudC
 
     Returns the Job_Summary `run_job` produced. The Cloud_Runner only wraps `run_job`; it never
     changes it (Req 10.1, 10.4). In order: refuse a lock-hash drift against the Machine_Image, still
-    powering off (Req 10.9); rebuild the Job_Folder (Req 10.1), then, for a --from-job Job, copy
-    its Source_Job's Seeded_Steps in with seed_from_job, so `run_job` skips them; set the Cap_Deadline for a Step to
+    powering off (Req 10.9); rebuild the Job_Folder (Req 10.1); set the Cap_Deadline for a Step to
     read (Req 10.7); start the best-effort Uploader (Req 10.2); call `run_job` with no Fresh_Option
     (Req 10.1, 10.4); stop the Uploader and write the per-Step and machine Spend_Lines (Req 12.1,
     12.2); redact the text logs it uploads (Req 10.10); run the final authoritative sync (Req 10.5);
@@ -270,14 +268,11 @@ def run_cloud_job(job_id: str, *, aws: Aws, config: Config, cloud_config: CloudC
     try:
         _refuse_lock_drift(aws, job_id)                                   # 1
         rebuild_job_folder(aws, job_id, jobs_folder)                      # 2
-        source = seed_from_job(aws, job_id, folder)                       # 2b, --from-job
         job = open_job(job_id, config)
         _set_cap_deadline(started, job.record.preset, cloud_config)       # 3
         uploader = Uploader(aws, job_id, folder, poll_seconds=cloud_config.poll_seconds)
         with _runner_log(folder):
             _LOG.info("cloud runner started for job %s", job_id)
-            if source is not None:
-                _LOG.info("job %s starts from job %s's files", job_id, source)
             uploader.start()                                              # 4
             try:
                 summary = splatpipe.run.run_job(job_id, steps=steps, config=config)  # 5

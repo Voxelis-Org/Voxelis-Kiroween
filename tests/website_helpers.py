@@ -187,8 +187,9 @@ STATIC = {"/static/style.css": b"body{}", "/favicon.ico": b"\x00\x00\x01\x00",
           "/static/app.js": b"'use strict';", "/viewer/viewer.css": b".splat-viewer{}",
           "/viewer/embed.js": b"import './viewer.js';", "/viewer/viewer.js": b"export {};",
           "/viewer/tour.js": b"export {};", "/viewer/loading.js": b"export {};",
-          "/viewer/haunt.js": b"export {};",
-          "/viewer/vendor/playcanvas.min.mjs": b"export const engine = 1;" * 100}
+          "/viewer/haunt.js": b"export {};", "/viewer/navigate.js": b"export {};",
+          "/viewer/vendor/playcanvas.min.mjs": b"export const engine = 1;" * 100,
+          "/viewer/vendor/camera-controls.mjs": b"import './playcanvas.min.mjs';"}
 
 
 def website(tmp_path: Path, **overrides: Any) -> Any:

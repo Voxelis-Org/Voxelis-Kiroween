@@ -1,38 +1,94 @@
-const stage = document.querySelector('#demo-stage');
-const play = document.querySelector('#demo-play');
+// The landing page's two ways into the Lantern Room: Explore opens it in the full-window stage,
+// and Play opens it there with Pumpkin smash ready to start. #explore and #play in the address do
+// the same, so the app's empty showcase can link straight here. Nothing 3D loads until then.
+const SCENE = { splat: '/assets/lantern-room.ply', cameras: '/assets/lantern-room.json' };
+const LAYOUT = '/viewer/game/lantern-room.json';
 
-play.hidden = false;
+let open = null;
 
-async function openDemo() {
-    if (stage.getAttribute('aria-busy') === 'true' || stage.querySelector('.splat-viewer')) return;
-    stage.setAttribute('aria-busy', 'true');
-    play.disabled = true;
-
+async function readLayout() {
     try {
-        const [{ mountViewer }, { viewerSources }] = await Promise.all([
-            import('/viewer/viewer.js'),
-            import('/viewer/params.js'),
-        ]);
-        const sources = viewerSources('/assets/lantern-room.ply', '/assets/lantern-room.json', location.href);
-        const viewer = document.createElement('div');
-        mountViewer(viewer, sources);
-        stage.replaceChildren(viewer);
-        viewer.focus({ preventScroll: true });
-    } catch (error) {
-        console.error(error);
-        play.disabled = false;
-        play.setAttribute('aria-label', 'Retry opening the 3D viewer');
-        play.textContent = 'Retry';
-        const status = document.createElement('p');
-        status.className = 'js-message';
-        status.setAttribute('role', 'alert');
-        status.textContent = 'Could not start the viewer. Try again.';
-        stage.querySelector('.js-message')?.remove();
-        stage.append(status);
-    } finally {
-        stage.removeAttribute('aria-busy');
+        const answer = await fetch(LAYOUT);
+        return answer.ok ? await answer.json() : null;
+    } catch {
+        return null;
     }
 }
 
-play.addEventListener('click', openDemo);
-document.querySelector('[data-open-demo]').addEventListener('click', openDemo);
+function close(trigger) {
+    open?.stage.destroy();
+    open?.root.remove();
+    open = null;
+    document.body.classList.remove('stage-open');
+    if (location.hash === '#explore' || location.hash === '#play') {
+        history.replaceState(null, '', location.pathname + location.search);
+    }
+    trigger?.focus({ preventScroll: true });
+}
+
+async function openRoom(intent, trigger) {
+    if (open !== null) {
+        return;
+    }
+    const root = document.createElement('div');
+    root.className = 'stage';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', 'The Lantern Room in 3D');
+    document.body.append(root);
+    document.body.classList.add('stage-open');
+    open = { root, stage: null };
+    try {
+        const [{ openStage }, { viewerSources }, layout] = await Promise.all([
+            import('/viewer/stage.js'),
+            import('/viewer/params.js'),
+            readLayout(),
+        ]);
+        const stage = openStage(root, {
+            sources: viewerSources(SCENE.splat, SCENE.cameras, location.href),
+            settings: { fullscreen: true, tour: true, smash: true, layout },
+            title: 'The Lantern Room',
+            credit: 'A procedural demo scene, built in code',
+            home: '/',
+            logo: '/voxelis.svg',
+            intent,
+            onClose: () => close(trigger),
+        });
+        open.stage = stage;
+    } catch (error) {
+        console.error(error);
+        root.remove();
+        open = null;
+        document.body.classList.remove('stage-open');
+        const message = document.createElement('p');
+        message.className = 'js-message';
+        message.setAttribute('role', 'alert');
+        message.textContent = 'The 3D viewer could not start. Reload the page and try again.';
+        document.querySelector('.hero')?.append(message);
+    }
+}
+
+// The stage loads its own stylesheets once, beside the viewer's modules.
+for (const href of ['/viewer/viewer.css', '/viewer/stage.css']) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.append(link);
+}
+
+for (const link of document.querySelectorAll('[data-open]')) {
+    link.addEventListener('click', (event) => {
+        event.preventDefault();
+        openRoom(link.dataset.open === 'play' ? 'play' : 'explore', link);
+    });
+}
+document.addEventListener('keydown', (event) => {
+    // Esc closes the room, unless it's leaving full screen, freeing the mouse or ending a game.
+    if (event.key === 'Escape' && open?.stage && !open.stage.viewer.gameOn && !document.fullscreenElement
+        && !document.webkitFullscreenElement && !document.pointerLockElement) {
+        close();
+    }
+// Heard before the game, which ends itself on the same Esc.
+}, { capture: true });
+if (location.hash === '#explore' || location.hash === '#play') {
+    openRoom(location.hash === '#play' ? 'play' : 'explore', null);
+}

@@ -1,0 +1,238 @@
+/* The full-window stage (stage.js): the viewer filling the window under a small top bar, in the
+   public site's dark purple and pumpkin orange. A public showcase entry's page and the Lantern
+   Room on the public site use it. */
+html:has(body.page-stage), body.page-stage {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #14101b;
+    color: #fff5e8;
+    font-family: system-ui, sans-serif;
+}
+
+.stage {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    background: #14101b;
+    color: #fff5e8;
+    font-family: system-ui, sans-serif;
+}
+
+.stage-viewer.splat-viewer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    aspect-ratio: auto;
+    border-radius: 0;
+}
+
+/* The viewer's own logo, Tour and game buttons give way to the bar's. */
+.splat-viewer.is-staged .splat-viewer-logo {
+    display: none;
+}
+
+.splat-viewer.is-staged .splat-viewer-toast {
+    top: 4rem;
+}
+
+.splat-viewer.is-staged .splat-viewer-smash-hud {
+    top: 4rem;
+}
+
+.stage-bar {
+    position: absolute;
+    z-index: 30;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.5rem max(0.75rem, env(safe-area-inset-right)) 0.5rem max(0.75rem, env(safe-area-inset-left));
+    background: linear-gradient(180deg, rgba(20, 12, 30, 0.88), rgba(20, 12, 30, 0.55) 70%, rgba(20, 12, 30, 0));
+    transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.stage.is-idle .stage-bar {
+    opacity: 0;
+    transform: translateY(-100%);
+    pointer-events: none;
+}
+
+.stage.is-idle {
+    cursor: none;
+}
+
+.stage-logo {
+    display: inline-flex;
+    flex: none;
+}
+
+.stage-logo img {
+    display: block;
+}
+
+.stage-words {
+    min-width: 0;
+    flex: 1;
+}
+
+.stage-title,
+.stage-credit {
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.stage-title {
+    font-weight: 700;
+    font-size: 0.98rem;
+}
+
+.stage-credit {
+    color: #d5c4d8;
+    font-size: 0.75rem;
+}
+
+.stage-buttons {
+    display: flex;
+    flex: none;
+    gap: 0.4rem;
+}
+
+.stage-button {
+    min-height: 40px;
+    padding: 0.45rem 0.8rem;
+    border: 1px solid rgba(255, 174, 99, 0.35);
+    border-radius: 999px;
+    background: rgba(36, 22, 48, 0.85);
+    color: inherit;
+    font: 600 0.85rem/1 system-ui, sans-serif;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.stage-button:hover {
+    border-color: #ffae63;
+    color: #ffd0a1;
+}
+
+.stage-button[aria-pressed="true"] {
+    background: #ffae63;
+    color: #261026;
+}
+
+.stage-button:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.stage-button:focus-visible,
+.stage-logo:focus-visible,
+.stage-start:focus-visible {
+    outline: 2px solid #ffae63;
+    outline-offset: 2px;
+}
+
+.stage-help {
+    position: absolute;
+    z-index: 31;
+    top: 3.6rem;
+    right: 0.75rem;
+    width: min(22rem, calc(100% - 1.5rem));
+    padding: 0.9rem 1.1rem;
+    border: 1px solid rgba(255, 174, 99, 0.3);
+    border-radius: 0.8rem;
+    background: rgba(24, 14, 34, 0.94);
+    box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+    font-size: 0.88rem;
+    line-height: 1.45;
+}
+
+.stage-help h2 {
+    margin: 0 0 0.4rem;
+    font-size: 1rem;
+}
+
+.stage-help p {
+    margin: 0.3rem 0;
+}
+
+/* "Click to explore", over the first frame. */
+.stage-start {
+    position: absolute;
+    z-index: 25;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    width: 100%;
+    margin: 0;
+    border: 0;
+    background: radial-gradient(ellipse at center, rgba(20, 12, 30, 0.25), rgba(20, 12, 30, 0.72));
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.stage-start-label {
+    padding: 0.85rem 1.6rem;
+    border-radius: 999px;
+    background: #ffae63;
+    color: #261026;
+    font-size: 1.15rem;
+    font-weight: 800;
+    box-shadow: 0 0 40px rgba(255, 174, 99, 0.45);
+}
+
+.stage-start-note {
+    color: #e9dcef;
+    font-size: 0.85rem;
+    text-shadow: 0 1px 2px #000;
+}
+
+.stage-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.stage-noscript {
+    padding: 24px;
+}
+
+/* On a phone the bar keeps the logo and the buttons, and the words get what's left. */
+@media (max-width: 40rem) {
+    .stage-button {
+        padding: 0.45rem 0.6rem;
+    }
+
+    .stage-credit {
+        display: none;
+    }
+}
+
+@media (max-width: 26rem) {
+    .stage-words {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stage-bar {
+        transition: none;
+    }
+}

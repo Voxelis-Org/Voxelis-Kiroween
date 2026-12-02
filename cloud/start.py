@@ -13,11 +13,8 @@ Spend_Guard (Req 6.1, 6.3, 3.6). Only once `check_spend` returns does it upload 
 Code_Archive and the Job_Record to `jobs/<id>/input/` (Req 7.8) and call RunInstances through the
 fallback loop (Req 5.3), so no upload and no launch ever happens before the yes (Req 6.6).
 
-`main` is the CLI, `uv run python -m cloud.start <video> [--start S] [--end E] [--preset P]
-[--from-job ID]`. It builds the Runner_Profile `Aws` from `[aws].runner_profile` and prints the new
-Job_Id (Req 1.5). With --from-job, the Source_Job's reports are checked with a free read after the
-Smoke_Marker, and input/from_job.json goes up with the other inputs, so the machine starts from the
-Source_Job's frames, camera solve and depth priors (cloud.from_job).
+`main` is the CLI, `uv run python -m cloud.start <video> [--start S] [--end E] [--preset P]`. It
+builds the Runner_Profile `Aws` from `[aws].runner_profile` and prints the new Job_Id (Req 1.5).
 
 A cloud module may import `splatpipe` to call its public functions; `splatpipe` never imports
 `cloud`. This module imports no boto3 of its own (only `cloud.aws` does) and no GPU package, so it
@@ -44,7 +41,6 @@ from splatpipe.make import make_job
 from cloud.aws import ImageInfo, InstanceInfo, aws_setting, laptop_aws
 from cloud.config import load_cloud_config
 from cloud.errors import CloudError, run_cloud_cli
-from cloud.from_job import FROM_JOB_FILE, SEEDED_STEPS, check_source, from_job_text
 from cloud.launch import build_run_instances_request, client_token, launch_with_fallback
 from cloud.repo import archive_head, head_commit, lock_hashes, uncommitted
 from cloud.select import admit, launch_plan, running_vcpus, select_candidates, step_needs_over
@@ -113,11 +109,8 @@ class Launched:
 def start_job(video: str | Path, *, preset: str | None = None, start: float | None = None,
               end: float | None = None, aws: Aws | None = None, config: Config | None = None,
               cloud_config: CloudConfig | None = None, repo_root: Path | None = None,
-              environ: Mapping[str, str] | None = None, from_job: str | None = None) -> str:
+              environ: Mapping[str, str] | None = None) -> str:
     """Make and launch a Job, and return its Job_Id.
-
-    `from_job`, the --from-job option, names a Source_Job whose frames, cameras and depth the new
-    Job starts from on the machine (cloud.from_job); the website never passes it.
 
     Every check up to `check_spend` is free, local or read-only; the first S3 upload and the
     RunInstances call come only after it returns, so nothing paid starts before the yes (Req 6.1,
@@ -151,7 +144,6 @@ def start_job(video: str | Path, *, preset: str | None = None, start: float | No
         if aws is None:
             aws = laptop_aws(config, profile_key="runner_profile")
         gate = check_image(aws, config, code)
-        source = None if from_job is None else check_source(aws, from_job)  # a free read
 
         # 8. Make the Job. make_job runs every video check here, for free, before any spend (Req 7.1).
         job_id = make_job(video, start=start, end=end, preset=preset, config=config)
@@ -164,17 +156,12 @@ def start_job(video: str | Path, *, preset: str | None = None, start: float | No
         def place_inputs(prefix: str, code_key: str) -> None:
             aws.s3_upload(job.video_path, f"{prefix}/{job.record.video_file}")
             aws.s3_upload(archive, code_key)
-            if source is not None:
-                aws.s3_put_text(f"{prefix}/{FROM_JOB_FILE}", from_job_text(source))
             aws.s3_upload(job.folder / "input" / "job.json", f"{prefix}/job.json")
 
         launched = launch_job(aws, gate, choice, job_id, code, place_inputs, config, cloud_config,
                               environ)
         print(f"Launched a {launched.instance_type} in {launched.zone} ({launched.instance.id}) for "
               f"job {job_id}, running the code at commit {head[:12]}.")
-        if source is not None:
-            print(f"It starts from job {source}'s {', '.join(SEEDED_STEPS)} and runs the steps "
-                  "after them.")
         return job_id
 
 
@@ -261,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config()
         aws = laptop_aws(config, profile_key="runner_profile")
         print(start_job(args.video, preset=args.preset, start=args.start, end=args.end,
-                        aws=aws, config=config, from_job=args.from_job))
+                        aws=aws, config=config))
         return 0
 
     return run_cloud_cli(body)
@@ -376,8 +363,7 @@ def _project_tag_pair(config: Config) -> tuple[str, str]:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """The command line: a video, and an optional --start, --end, --preset and --from-job.
-    There's no --job."""
+    """The command line: a video, and an optional --start, --end and --preset. There's no --job."""
     parser = argparse.ArgumentParser(
         prog="uv run python -m cloud.start", allow_abbrev=False,
         description="Make a job from a phone video and launch it on one GPU machine in the cloud. "
@@ -390,9 +376,6 @@ def _parser() -> argparse.ArgumentParser:
                              "(default: the end of the video)")
     parser.add_argument("--preset", choices=PRESETS,
                         help="the preset (default: default_preset under [jobs] in config.toml)")
-    parser.add_argument("--from-job", dest="from_job", metavar="ID",
-                        help="start from this earlier job's frames, cameras and depth, and run "
-                             "only the steps after them")
     return parser
 
 

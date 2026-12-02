@@ -1,0 +1,378 @@
+/* Pumpkin smash: the round, score, combo, candy, clock and mute button at the top right while a
+   round runs, the aim dot, the controls line, the pause panel, and smash-story.js's Wisp, haunted
+   paper, countdown and score sheet. smash.js links this file; its button is styled in viewer.css. */
+.splat-viewer-smash-hud {
+  position: absolute;
+  z-index: 4;
+  top: 0.6rem;
+  right: 0.6rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.25rem 0.3rem 0.25rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(24, 12, 4, 0.78);
+  box-shadow: 0 0 14px rgba(255, 140, 40, 0.35);
+  color: #ffe2b8;
+  font: 600 0.95rem/1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.splat-viewer-smash-round {
+  color: #d9c2ff;
+  font-size: 0.8rem;
+}
+.splat-viewer-smash-combo {
+  color: #ffd27a;
+  font-weight: 800;
+}
+.splat-viewer-smash-candy.is-low,
+.splat-viewer-smash-clock.is-low {
+  color: #ff9b5a;
+}
+.splat-viewer-smash-clock {
+  min-width: 2.6em;
+  text-align: right;
+}
+.splat-viewer-smash-mute {
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font: 1rem/1 system-ui, sans-serif;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.splat-viewer-smash-mute:focus-visible {
+  outline: 2px solid #ffae63;
+  outline-offset: 2px;
+}
+
+/* A score change, under the score for a moment. */
+.splat-viewer-smash-pop {
+  position: absolute;
+  z-index: 4;
+  top: 3.1rem;
+  right: 1rem;
+  margin: 0;
+  color: #ff8f6b;
+  font: 700 1.05rem/1 system-ui, sans-serif;
+  text-shadow: 0 1px 3px #000;
+  opacity: 0;
+  pointer-events: none;
+}
+.splat-viewer.is-staged .splat-viewer-smash-pop {
+  top: 6.6rem;
+}
+.splat-viewer-smash-pop.is-good {
+  color: #ffd27a;
+}
+
+/* A soft orange glow at the edges when a pumpkin catches you, fading over half a second. */
+.splat-viewer-smash-caught {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 120, 30, 0) 55%, rgba(255, 100, 20, 0.6) 100%);
+  pointer-events: none;
+}
+
+/* The aim dot in the middle while the mouse is locked. */
+.splat-viewer-smash-aim {
+  position: absolute;
+  z-index: 3;
+  top: 50%;
+  left: 50%;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin: -0.35rem 0 0 -0.35rem;
+  border: 2px solid rgba(255, 214, 140, 0.95);
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(255, 150, 40, 0.9);
+  pointer-events: none;
+}
+
+/* The controls, along the bottom at the start of a round and while paused. */
+.splat-viewer-smash-keys {
+  position: absolute;
+  z-index: 4;
+  left: 0.75rem;
+  right: 10rem;
+  bottom: 0.75rem;
+  margin: 0;
+  color: #ffe2b8;
+  font: 0.85rem/1.3 system-ui, sans-serif;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+
+.splat-viewer-smash-paused {
+  position: absolute;
+  z-index: 5;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  max-width: min(22rem, 85%);
+  padding: 1rem 1.4rem;
+  border-radius: 0.8rem;
+  background: rgba(24, 12, 4, 0.88);
+  box-shadow: 0 0 28px rgba(255, 140, 40, 0.45);
+  color: #ffe2b8;
+  text-align: center;
+  font: 0.95rem/1.35 system-ui, sans-serif;
+  cursor: pointer;
+}
+.splat-viewer-smash-paused p {
+  margin: 0 0 0.5rem;
+}
+.splat-viewer-smash-paused .splat-viewer-smash-title {
+  color: #ffb347;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+/* ---- the story: Wisp, the haunted paper, the countdown and the score sheet ---- */
+.smash-story {
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  pointer-events: none;
+}
+.smash-story.is-reading,
+.smash-story.is-sheet {
+  background: radial-gradient(ellipse at center, rgba(12, 6, 20, 0.15) 30%, rgba(12, 6, 20, 0.7) 100%);
+  pointer-events: auto;
+}
+
+/* Wisp floats in from where the scene says (--from-x, --from-y) to beside the paper. */
+.smash-wisp {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: clamp(84px, 12vmin, 140px);
+  height: auto;
+  margin: -70px 0 0 -60px;
+  opacity: 0;
+  filter: drop-shadow(0 0 18px rgba(255, 170, 80, 0.55));
+  transform: translate(var(--from-x, 60vw), var(--from-y, -10vh)) scale(0.4);
+  transition: transform 1.1s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.6s ease;
+  pointer-events: none;
+}
+.smash-wisp.is-side.is-in {
+  opacity: 1;
+  transform: translate(calc(-1 * min(19rem, 40vw)), -6rem) rotate(-6deg);
+  animation: wisp-bob 3.2s ease-in-out 1.1s infinite;
+}
+.smash-wisp.is-pop.is-in {
+  opacity: 1;
+  transform: translate(-28vw, -22vh) rotate(-4deg);
+  animation: wisp-bob 2.6s ease-in-out 1.1s infinite;
+}
+@keyframes wisp-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -10px; }
+}
+/* The captions: what Wisp says, along the bottom in time with the voice, in large, plain,
+   high-contrast text for every listener. */
+.smash-caption {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 3.4rem;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(44rem, calc(100% - 2rem));
+  margin: 0;
+  padding: 0.55rem 1rem;
+  border-radius: 0.5rem;
+  background: rgba(12, 6, 20, 0.86);
+  color: #fffaf0;
+  font: 600 clamp(1rem, 2.2vmin, 1.25rem)/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  text-align: center;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+.smash-caption-who {
+  margin-right: 0.5em;
+  color: #ffae63;
+  font-weight: 800;
+}
+.smash-caption-who::after {
+  content: ":";
+}
+
+/* The haunted paper: torn parchment that glows softly, unrolls from the top and sways a little.
+   Its words are real text in the system's serif fonts. */
+.smash-paper-wrap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(30rem, calc(100% - 2rem));
+  filter: drop-shadow(0 0 22px rgba(255, 170, 80, 0.5));
+  transform: translate(-50%, -50%) scaleY(0.04);
+  transform-origin: 50% 0%;
+  opacity: 0;
+  transition: transform 0.9s cubic-bezier(0.3, 1.2, 0.4, 1), opacity 0.3s ease;
+  pointer-events: auto;
+}
+.smash-paper-wrap.is-unrolled {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+  animation: paper-sway 6s ease-in-out 1s infinite;
+}
+.smash-paper {
+  max-height: calc(100vh - 6rem);
+  max-height: calc(100dvh - 6rem);
+  overflow: auto;
+  padding: 2rem 2.2rem 1.6rem;
+  background:
+    radial-gradient(120% 90% at 50% 40%, #f8ead0 0%, #efd9b0 60%, #dcbf8c 100%);
+  color: #3b1d0c;
+  clip-path: polygon(0% 2%, 5% 0%, 11% 1.6%, 18% 0.2%, 26% 1.8%, 33% 0.4%, 41% 1.5%, 49% 0%, 57% 1.7%, 64% 0.3%, 72% 1.6%, 80% 0.2%, 87% 1.9%, 94% 0.4%, 100% 2.2%, 99% 18%, 100% 36%, 98.8% 55%, 100% 74%, 99% 92%, 100% 98%, 93% 100%, 86% 98.4%, 78% 100%, 70% 98.2%, 61% 99.8%, 53% 98.3%, 45% 100%, 37% 98.5%, 28% 99.9%, 20% 98.2%, 12% 99.7%, 5% 98.4%, 0% 99.5%, 1% 80%, 0% 60%, 1.2% 40%, 0% 20%);
+}
+@keyframes paper-sway {
+  0%, 100% { transform: translate(-50%, -50%) rotate(-0.8deg); }
+  50% { transform: translate(-50%, -50%) rotate(0.8deg); }
+}
+.smash-paper-title {
+  margin: 0 0 0.9rem;
+  color: #8a2e0a;
+  font: 700 1.7rem/1.1 Georgia, "Palatino Linotype", "Book Antiqua", serif;
+  letter-spacing: 0.01em;
+  text-align: center;
+}
+.smash-paper-lines {
+  margin: 0;
+  padding: 0 0 0 1.3rem;
+  font: 1.08rem/1.5 Georgia, "Palatino Linotype", "Book Antiqua", serif;
+}
+/* A line appears in ink as Wisp says it. */
+.smash-paper-line {
+  margin: 0 0 0.45rem;
+  opacity: 0;
+  clip-path: inset(0 100% 0 0);
+  transition: opacity 0.4s ease, clip-path 1.1s ease;
+}
+.smash-paper-line.is-inked {
+  opacity: 1;
+  clip-path: inset(0 0 0 0);
+}
+.smash-paper-line.is-speaking {
+  color: #6a1d00;
+  text-shadow: 0 0 10px rgba(255, 170, 80, 0.55);
+}
+.smash-paper-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1.2rem;
+}
+.smash-paper-button {
+  min-height: 42px;
+  padding: 0.55rem 1.1rem;
+  border: 2px solid #8a2e0a;
+  border-radius: 999px;
+  background: transparent;
+  color: #5a1d05;
+  font: 700 0.95rem/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.smash-paper-button.is-main {
+  border-color: #f58a1f;
+  background: #f58a1f;
+  color: #1c0f02;
+  box-shadow: 0 0 18px rgba(245, 138, 31, 0.45);
+}
+.smash-paper-button:focus-visible {
+  outline: 3px solid #5a1d05;
+  outline-offset: 2px;
+}
+
+/* The score sheet. */
+.smash-stars {
+  margin: 0;
+  color: #d77a00;
+  font-size: 2.2rem;
+  letter-spacing: 0.2em;
+  text-align: center;
+  text-shadow: 0 0 12px rgba(255, 190, 60, 0.6);
+}
+.smash-total {
+  margin: 0.2rem 0 0.8rem;
+  font: 700 1.5rem/1.2 Georgia, "Palatino Linotype", serif;
+  text-align: center;
+}
+.smash-rounds {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 0.98rem/1.4 Georgia, "Palatino Linotype", serif;
+}
+.smash-round {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px dashed rgba(90, 29, 5, 0.35);
+}
+.smash-round-score {
+  font-variant-numeric: tabular-nums;
+}
+.smash-best {
+  margin: 0.7rem 0 0;
+  font-weight: 700;
+  text-align: center;
+}
+
+
+/* The 3-2-1. */
+.smash-count {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: 0;
+  color: #ffd27a;
+  font: 800 clamp(4rem, 16vmin, 9rem)/1 Georgia, serif;
+  text-shadow: 0 0 30px rgba(255, 140, 40, 0.9), 0 2px 4px #000;
+  transform: translate(-50%, -50%);
+}
+.smash-count.is-tick {
+  animation: count-tick 0.9s ease-out;
+}
+@keyframes count-tick {
+  from { transform: translate(-50%, -50%) scale(1.6); opacity: 0.2; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+
+@media (max-width: 40rem) {
+  .smash-wisp.is-side.is-in {
+    transform: translate(-30vw, -42vh) rotate(-6deg) scale(0.8);
+  }
+  .smash-paper {
+    padding: 1.6rem 1.4rem 1.2rem;
+  }
+}
+
+/* With reduced motion the paper doesn't sway or unroll, Wisp doesn't float, and every line shows
+   at once (smash-story.js inks them all). */
+.smash-story.is-still .smash-paper-wrap,
+.smash-story.is-still .smash-paper-wrap.is-unrolled {
+  animation: none;
+  transition: none;
+}
+.smash-story.is-still .smash-wisp {
+  animation: none;
+  transition: none;
+}
+.smash-story.is-still .smash-paper-line {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .smash-paper-wrap, .smash-paper-wrap.is-unrolled, .smash-wisp, .smash-wisp.is-in, .smash-count.is-tick, .smash-paper-line {
+    animation: none !important;
+    transition: none !important;
+  }
+}

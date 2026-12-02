@@ -272,7 +272,11 @@ python3.11 -m app.showcase_command list
 python3.11 -m app.showcase_command remove <job id>
 ```
 
-A showcase entry shows a finished job to every signed-in account. `--licence` is `own`, `cc0`, `cc-by`, `cc-by-sa` or `pexels`, and `cc-by` and `cc-by-sa` need `--credit` with the footage's author.
+A showcase entry is a finished job that every signed-in account can open. `--licence` is `own`, `cc0`, `cc-by`, `cc-by-sa` or `pexels`, and `cc-by` and `cc-by-sa` need `--credit` with the footage's author. `list` prints each entry's job ID, title, licence, credit, and whether it's `shown` or `hidden`.
+
+An entry starts hidden, whether this command or the app adds it, and so does every entry from before the public showcase. Only shown entries are public, at `/showcase` and `/showcase/<job id>` with no sign-in. The accounts in `[website] showcase_owners` in `config.toml` (today `samarth`) get the showcase manager at `/owner/showcase` in the app, linked from their job list. It adds and removes finished jobs, shows or hides them, sets their order, marks one featured (`/showcase/featured` opens it), changes the title, licence and credit, and sets each entry's viewer and game settings: the horizontal field of view, the start view (from the "Use this view" button on the job's page), full screen, tour, haunted mode, move speed, Pumpkin smash and its game layout ([docs/pumpkin-smash.md](pumpkin-smash.md)). With nothing shown, `/showcase` sends people to the Lantern Room on the public site.
+
+A public entry's page loads only the job's `out/clean.sog`, `out/cameras.json` and its settings, through redirects to presigned links that last `showcase_link_seconds`. `clean.ply`, `train.ply`, downloads, job pages and every other job stay behind the sign-in.
 
 ### The read profile and the judges' videos
 

@@ -37,7 +37,9 @@ def test_add_list_and_remove(deps, capsys) -> None:
     assert run(deps, "add", JOB_ID, "--title", "Again", "--licence", "own")[0] == 1
     assert "remove" in capsys.readouterr().err
     code, out = run(deps, "list")
-    assert code == 0 and out == f"{JOB_ID}\tThe old mill\tcc-by\tAda, example.org\n"
+    # Added from CloudShell, an entry starts hidden until an owner shows it in the app.
+    assert code == 0 and out == f"{JOB_ID}\tThe old mill\tcc-by\tAda, example.org\thidden\n"
+    assert "shown" not in deps.aws.items[("showcase", f"job#{JOB_ID}")]
     assert run(deps, "remove", JOB_ID)[0] == 0
     assert run(deps, "remove", JOB_ID)[0] == 1
 

@@ -2,26 +2,30 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14101b">
-  <meta name="description" content="Voxelis turns a phone walkthrough into a shareable 3D Gaussian splat. Try the interactive Kiroween demo.">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Voxelis turns a phone video of a room into a 3D Gaussian splat you can walk through in a browser. Explore the Lantern Room and play Pumpkin smash with Wisp the ghost.">
   <meta property="og:title" content="Voxelis · Kiroween">
-  <meta property="og:description" content="Turn a phone walkthrough into a 3D tour. Explore the Lantern Room in your browser.">
+  <meta property="og:description" content="Film a room on your phone, step back inside it in 3D. Explore the Lantern Room and play Pumpkin smash.">
   <meta property="og:image" content="https://kiroween.voxelis.in/assets/lantern-room.webp">
   <link rel="canonical" href="https://kiroween.voxelis.in/">
   <link rel="icon" type="image/svg+xml" href="/voxelis.svg">
   <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/site.css">
-  <link rel="stylesheet" href="/viewer/viewer.css">
+  <link rel="preload" as="image" href="/assets/lantern-room.webp" type="image/webp">
   <script type="module" src="/demo.js"></script>
   <title>Voxelis · Kiroween</title>
 </head>
 <body>
+  <div class="fog" aria-hidden="true"><span></span><span></span><span></span></div>
   <header class="topbar">
     <div class="wrap topbar-inner">
-      <a class="wordmark" href="/" aria-label="Voxelis home"><img src="/voxelis.svg" width="28" height="28" alt="">Voxelis</a>
+      <a class="wordmark" href="/" aria-label="Voxelis home"><img src="/voxelis.svg" width="30" height="30" alt="">Voxelis</a>
       <nav aria-label="Main">
         <a href="#how-it-works">How it works</a>
+        <a href="#built-with-kiro">Built with Kiro</a>
+        <a href="/showcase">Showcase</a>
         <a href="https://github.com/Voxelis-Org/Voxelis-Kiroween">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
@@ -31,41 +35,61 @@
       <div class="hero-copy">
         <p class="eyebrow">Kiroween 2026</p>
         <h1 id="intro">Film a room.<br><em>Step back inside.</em></h1>
-        <p class="lede">Voxelis turns a phone walkthrough into a 3D Gaussian splat you can explore and share in a browser.</p>
-        <a class="button primary" href="#demo" data-open-demo>Explore the demo <span aria-hidden="true">↗</span></a>
+        <p class="lede">Voxelis turns a phone video of a room into a 3D Gaussian splat you can walk through, share and play in, right in the browser.</p>
+        <div class="actions">
+          <a class="button primary" href="#explore" data-open="explore">Explore the demo</a>
+          <a class="button pumpkin" href="#play" data-open="play"><span aria-hidden="true">🎃</span> Play Pumpkin smash</a>
+          <a class="button secondary" href="/showcase">See the showcase</a>
+          <a class="button secondary" href="/app">Make your own <span class="hint">sign in</span></a>
+        </div>
+        <p class="note">The Lantern Room is a procedural demo scene, built in code. The scenes in the showcase come from real phone videos.</p>
       </div>
       <figure id="demo" class="demo">
-        <div class="demo-stage" id="demo-stage">
-          <img class="demo-poster" src="/assets/lantern-room.webp" width="1200" height="900" alt="A miniature room with purple brick walls, glowing pumpkins, and a lit arched window">
-          <button class="demo-play" type="button" id="demo-play" hidden aria-label="Open the Lantern Room in 3D"><span aria-hidden="true">▶</span></button>
-          <noscript><p class="js-message">Enable JavaScript to open the 3D viewer.</p></noscript>
-        </div>
+        <a class="demo-stage" href="#explore" data-open="explore" aria-label="Explore the Lantern Room in 3D">
+          <img class="demo-poster" src="/assets/lantern-room.webp" width="1200" height="900" alt="A miniature room with purple brick walls, glowing pumpkins and a lit arched window">
+          <span class="demo-play" aria-hidden="true">▶</span>
+        </a>
+        <img class="wisp" src="/viewer/wisp.svg" width="120" height="150" alt="Wisp, a friendly ghost in an orange scarf">
         <figcaption>
-          <div><strong>The Lantern Room</strong><span>Procedurally built demo scene</span></div>
+          <div><strong>The Lantern Room</strong><span>A procedural demo scene, not filmed</span></div>
           <span class="caption-tag"><span aria-hidden="true">◈</span> 3D Gaussian splat</span>
         </figcaption>
       </figure>
+      <noscript><p class="js-message">Turn JavaScript on to open the 3D viewer.</p></noscript>
     </section>
+
+    <section class="smash" aria-labelledby="smash-title">
+      <img class="smash-wisp" src="/viewer/wisp.svg" width="96" height="120" alt="">
+      <div>
+        <h2 id="smash-title">Meet Wisp, and smash some pumpkins</h2>
+        <p>Wisp haunts the Lantern Room and hosts Pumpkin smash: three quick rounds of throwing candy corn at sneaky pumpkins. Hoppers, glowing lanterns that take two hits, and a rare golden one for bonus time. Smash fast for a combo.</p>
+      </div>
+      <a class="button pumpkin" href="#play" data-open="play">Play now</a>
+    </section>
+
     <section id="how-it-works" class="workflow" aria-labelledby="workflow-title">
       <h2 id="workflow-title">From phone to 3D</h2>
       <div class="steps">
-        <article><span class="step-label">Capture</span><h3>Walk through a room</h3><p>Film slowly with your phone. Sweep from different angles so nearby frames overlap.</p></article>
-        <article><span class="step-label">Reconstruct</span><h3>Build the scene</h3><p>Voxelis picks sharp frames, solves their camera poses, predicts depth, and trains a splat on an AWS GPU.</p></article>
-        <article><span class="step-label">Explore</span><h3>Send a walkthrough</h3><p>Play the recorded camera path, look around freely, or share a finished result with one link.</p></article>
+        <article><span class="step-label">1 · Capture</span><h3>Walk through a room</h3><p>Film slowly with your phone, sweeping from different angles so nearby frames overlap.</p></article>
+        <article><span class="step-label">2 · Reconstruct</span><h3>Build the scene</h3><p>Voxelis picks sharp frames, solves their camera poses, predicts depth, and trains a splat on an AWS GPU.</p></article>
+        <article><span class="step-label">3 · Explore</span><h3>Step back inside</h3><p>Walk the filmed path, look around freely, play in it, or share a finished room with one link.</p></article>
       </div>
     </section>
-    <section class="project" aria-labelledby="project-title">
-      <div>
-        <h2 id="project-title">Built in the open</h2>
-        <p>The signed-in app handles uploads, tracks jobs, and lets owners download or share finished tours. The source and setup guides are on GitHub.</p>
+
+    <section id="built-with-kiro" class="kiro" aria-labelledby="kiro-title">
+      <h2 id="kiro-title">Built with Kiro</h2>
+      <div class="steps">
+        <article><span class="step-label">Specs</span><h3>Plan, then build</h3><p>Every pipeline step and the website began as a spec: requirements, a design and tasks with their tests.</p><a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/tree/main/.kiro/specs">Read the specs <span aria-hidden="true">↗</span></a></article>
+        <article><span class="step-label">Hooks</span><h3>Guard rails</h3><p>A guard hook checks commands before they run, including anything that could start paid cloud work, and a devlog hook records each task.</p><a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/tree/main/.kiro/hooks">See the hooks <span aria-hidden="true">↗</span></a></article>
+        <article><span class="step-label">Steering</span><h3>House rules</h3><p>Steering files keep licences permissive, money behind an explicit yes, and the game's rules in one place for the next chat.</p><a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/tree/main/.kiro/steering">Open the steering <span aria-hidden="true">↗</span></a></article>
       </div>
-      <a class="button secondary" href="https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/main/docs/status.md">Project status <span aria-hidden="true">↗</span></a>
+      <p class="more"><a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/main/docs/kiro-usage.md">How Kiro shaped Voxelis <span aria-hidden="true">↗</span></a></p>
     </section>
   </main>
   <footer>
     <div class="wrap footer-inner">
       <a class="wordmark" href="/"><img src="/voxelis.svg" width="24" height="24" alt="">Voxelis</a>
-      <a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/main/LICENSE">MIT License</a>
+      <span class="footer-links"><a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/main/LICENSE">MIT License</a> <a href="https://github.com/Voxelis-Org/Voxelis-Kiroween/blob/main/docs/third-party-licences.md">Credits</a></span>
     </div>
   </footer>
 </body>

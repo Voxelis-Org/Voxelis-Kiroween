@@ -4,6 +4,8 @@
 # Secrets
 .env
 .env.*
+# Samarth's own recordings and the voice audition for Pumpkin smash (scripts/make_voice.py).
+/.voice/
 
 # Python
 .venv/

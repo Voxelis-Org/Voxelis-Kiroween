@@ -204,6 +204,21 @@ test('with no cameras file, the start frames the splat from outside its box', ()
     assert.equal(view.yaw, 0);
     assert.equal(view.pitch, 0);
     near(rotate(view.sceneRotation, [0, -1, 0]), [0, 1, 0], 'up');
+    // The middle of the scene is the box's centre, straight ahead of the camera.
+    near(view.centre, [-1, -2, 3], 'centre');
+});
+
+test("the middle of the scene is the centre of the camera centres' box, in the viewer's frame", () => {
+    // Centres at file (0, 0, 0), (2, 0, 0) and (2, 4, 6); the turn about z flips x and y.
+    const view = startView(parseCameras(example({
+        frames: [
+            { name: 'a', quaternion_wxyz: [1, 0, 0, 0], translation: [0, 0, 0] },
+            { name: 'b', quaternion_wxyz: [1, 0, 0, 0], translation: [-2, 0, 0] },
+            { name: 'c', quaternion_wxyz: [1, 0, 0, 0], translation: [-2, -4, -6] },
+        ],
+    })));
+    near(view.centre, [-1, -2, 3], 'centre');
+    near(view.position, [0, 0, 0], 'the start is still the first camera');
 });
 
 test('matrixToQuaternion undoes quaternionToMatrix', () => {

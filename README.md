@@ -13,7 +13,7 @@ The public demo opens a fictional Lantern Room in the same PlayCanvas viewer use
 - **Film and reconstruct.** The pipeline picks frames, solves cameras, optionally estimates depth, trains a splat, then optionally cleans and compresses it. Job reports record timing and warnings for each stage.
 - **Run and monitor jobs.** The web app uploads video directly to S3, starts a per-job GPU worker within configured limits, and displays upload progress and job status.
 - **Explore, download, and share.** The browser viewer opens cleaned SOG files or falls back to the training PLY. Finished tours can be downloaded, added to a signed-in showcase, or shared through a revocable link.
-- **Work in progress.** Better wall depth priors ([#22](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/22)) and orbit/walk controls plus Pumpkin Smash ([#24](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/24)) are tracked separately. See [project status](docs/status.md) for what remains to verify.
+- **Work in progress.** Orbit/walk controls plus Pumpkin Smash ([#24](https://github.com/Voxelis-Org/Voxelis-Kiroween/pull/24)) are tracked separately. See [project status](docs/status.md) for what remains to verify.
 
 ## Install
 
@@ -51,3 +51,5 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 - [Kiro usage](docs/kiro-usage.md), [specs](.kiro/specs), and [third-party licences](docs/third-party-licences.md)
 
 Voxelis is released under the [MIT License](LICENSE).
+
+Voice: Sarvam AI Bulbul v4 Flash. Wisp's lines in Pumpkin smash are made once, offline, by [`scripts/make_voice.py`](scripts/make_voice.py); the browser never calls Sarvam.

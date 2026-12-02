@@ -21,6 +21,35 @@ const LEVELLED_UP = [0, -1, 0];
 // tall portrait video or a very wide one still gives a usable view, in degrees.
 const MIN_FOV = 30;
 const MAX_FOV = 90;
+// The viewer keeps a horizontal field of view, as games do, so a wider window shows more to the
+// sides and a taller one more above and below. It's kept in this range, in degrees: the same
+// range a showcase entry may set (config.toml's showcase_fov_min and showcase_fov_max).
+export const MIN_HORIZONTAL_FOV = 60;
+export const MAX_HORIZONTAL_FOV = 120;
+// Drawing needs a vertical field of view under 180 degrees; a very tall, narrow window is held
+// at this.
+const MAX_VERTICAL_FOV = 150;
+
+const toRadians = (degrees) => (degrees * Math.PI) / 180;
+const toDegrees = (radians) => (radians * 180) / Math.PI;
+
+export function clampHorizontalFov(degrees) {
+    const value = Number.isFinite(degrees) ? degrees : MIN_HORIZONTAL_FOV;
+    return Math.max(MIN_HORIZONTAL_FOV, Math.min(MAX_HORIZONTAL_FOV, value));
+}
+
+// The vertical field of view, in degrees, that shows a horizontal one on a width by height
+// window: tan(v/2) = tan(h/2) * height / width.
+export function verticalFov(horizontal, width, height) {
+    const aspect = Math.max(width, 1) / Math.max(height, 1);
+    const v = toDegrees(2 * Math.atan(Math.tan(toRadians(horizontal) / 2) / aspect));
+    return Math.min(MAX_VERTICAL_FOV, v);
+}
+
+// The picture's own horizontal field of view, in degrees, kept in the viewer's range.
+export function pictureHorizontalFov(camera) {
+    return clampHorizontalFov(toDegrees(2 * Math.atan(camera.width / 2 / camera.fx)));
+}
 // With no cameras file, the camera starts this many bounding radii from the splat's centre.
 const FALLBACK_DISTANCE = 2.5;
 
@@ -172,11 +201,17 @@ export function forwardOf(yaw, pitch) {
     return [-Math.sin(y) * Math.cos(p), Math.sin(p), -Math.cos(y) * Math.cos(p)];
 }
 
+// The corners of the camera centres' bounding box, [lo, hi].
+function box(centres) {
+    const lo = [0, 1, 2].map((i) => Math.min(...centres.map((c) => c[i])));
+    const hi = [0, 1, 2].map((i) => Math.max(...centres.map((c) => c[i])));
+    return [lo, hi];
+}
+
 // A length that fits the scene, from the spread of the camera centres, for walking speed and the
 // clip planes. COLMAP's scale is arbitrary, so the viewer can't use fixed metres.
 function sceneLength(centres) {
-    const lo = [0, 1, 2].map((i) => Math.min(...centres.map((c) => c[i])));
-    const hi = [0, 1, 2].map((i) => Math.max(...centres.map((c) => c[i])));
+    const [lo, hi] = box(centres);
     const spread = length(sub(hi, lo));
     if (spread > 1e-6) {
         return spread;
@@ -227,25 +262,32 @@ export function viewerPoses(cameras) {
 //   position       [x, y, z]
 //   yaw, pitch     degrees, as yawPitchOf gives them
 //   fov            vertical field of view in degrees
+//   horizontalFov  the picture's horizontal field of view in degrees, which the viewer keeps on
+//                  every window shape unless a showcase entry sets its own
 //   sceneRotation  the splat entity's rotation, a quaternion [x, y, z, w]
 //   sceneLength    a length that fits the scene, from the camera centres
+//   centre         the middle of the scene, the centre of the camera centres' bounding box
 export function startView(cameras) {
     const { sceneMatrix: s, poses, sceneLength: fit } = viewerPoses(cameras);
     const { yaw, pitch } = yawPitchOf(poses[0].forward);
     const vertical = (2 * Math.atan(cameras.camera.height / 2 / cameras.camera.fy) * 180) / Math.PI;
+    const [lo, hi] = box(poses.map((pose) => pose.centre));
     return {
         position: poses[0].centre,
         yaw,
         pitch,
         fov: Math.max(MIN_FOV, Math.min(MAX_FOV, vertical)),
+        horizontalFov: pictureHorizontalFov(cameras.camera),
         sceneRotation: matrixToQuaternion(s),
         sceneLength: fit,
+        centre: scale([lo[0] + hi[0], lo[1] + hi[1], lo[2] + hi[2]], 0.5),
     };
 }
 
 // Where the viewer starts with no usable cameras file: outside the splat's bounding box, looking
 // at its centre along -z. centre and halfExtents are the box in the file's frame, as the engine
-// reads it, and the scene rotation is the plain turn about z.
+// reads it, and the scene rotation is the plain turn about z. The returned centre is the box's
+// centre in the viewer's frame.
 export function fallbackView(centre, halfExtents) {
     const radius = Math.max(length(halfExtents), 1e-3);
     const middle = mulVec(FLIP_Z, centre);
@@ -254,7 +296,9 @@ export function fallbackView(centre, halfExtents) {
         yaw: 0,
         pitch: 0,
         fov: 60,
+        horizontalFov: 80,
         sceneRotation: matrixToQuaternion(FLIP_Z),
         sceneLength: radius * 2,
+        centre: middle,
     };
 }

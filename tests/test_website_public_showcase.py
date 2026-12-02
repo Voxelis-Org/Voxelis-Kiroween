@@ -1,0 +1,343 @@
+"""The public showcase and the owners' showcase manager, end to end over the fake: what a visitor
+with no sign-in sees, that a hidden or unfinished entry and every other file stays private, the
+redirects to presigned links and their cache headers, and that only an owner with a valid CSRF_Token
+changes anything."""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+
+import pytest
+
+from app import pages
+from app.handler import handle
+from app.showcase import check_layout, check_settings, settings_of
+from cloud.errors import CloudError
+from tests.website_helpers import JOB_ID, event, json_body, seed_job, sign_in_as, website, website_config
+
+SITE = "https://kiroween.voxelis.in"
+OTHER = "20261202-120000-fedcba"
+
+
+@pytest.fixture
+def deps(tmp_path: Path):
+    deps = website(tmp_path)
+    deps.static.update({"/viewer/stage-page.js": b"export {};", "/viewer/stage.css": b".stage{}",
+                        "/viewer/audio/intro_1.mp3": b"ID3" + b"\x00" * 2000})
+    seed_job(deps, account="judges")
+    return deps
+
+
+def call(deps, method: str, path: str, **kwargs) -> dict:
+    return handle(event(method, path, **kwargs), deps, deps.clock())
+
+
+def text(answer: dict) -> str:
+    raw = answer.get("body", "")
+    return base64.b64decode(raw).decode() if answer["isBase64Encoded"] else raw
+
+
+def put_entry(deps, job_id: str = JOB_ID, **fields) -> None:
+    item = {"pk": "showcase", "sk": f"job#{job_id}", "title": "Old mill", "licence": "cc-by",
+            "credit": "Ada, example.org", "added_at": 1}
+    item.update(fields)
+    deps.aws.items[("showcase", f"job#{job_id}")] = item
+
+
+def entry_item(deps, job_id: str = JOB_ID) -> dict:
+    return deps.aws.items[("showcase", f"job#{job_id}")]
+
+
+def assert_404(answer: dict) -> None:
+    assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
+    assert "amazonaws" not in answer["headers"]["Content-Security-Policy"]
+
+
+SCENE_PATHS = ["", "/clean.sog", "/cameras.json", "/settings.json", "/viewer/viewer.js"]
+
+
+# What a visitor sees
+
+def test_an_empty_showcase_sends_visitors_to_the_lantern_room(deps) -> None:
+    answer = call(deps, "GET", "/showcase")
+    assert answer["statusCode"] == 200 and "The first real rooms are on their way." in text(answer)
+    assert f"{SITE}/#explore" in text(answer) and f"{SITE}/#play" in text(answer)
+    featured = call(deps, "GET", "/showcase/featured")
+    assert featured["statusCode"] == 302 and featured["headers"]["Location"] == f"{SITE}/#explore"
+
+
+def test_an_entry_from_before_this_change_starts_hidden(deps) -> None:
+    put_entry(deps)                                  # no "shown", as every entry today
+    assert JOB_ID not in text(call(deps, "GET", "/showcase"))
+    for tail in SCENE_PATHS:
+        assert_404(call(deps, "GET", f"/showcase/{JOB_ID}{tail}"))
+    assert not any(op == "s3_download_link" for op, _ in deps.aws.calls)
+
+
+def test_a_shown_entry_is_public_with_its_viewer_and_scene_files(deps) -> None:
+    put_entry(deps, shown=True)
+    listing = text(call(deps, "GET", "/showcase"))
+    assert f'href="/showcase/{JOB_ID}">Explore</a>' in listing and "Old mill" in listing
+    page = call(deps, "GET", f"/showcase/{JOB_ID}")
+    html = text(page)
+    assert page["statusCode"] == 200
+    assert f'data-splat-url="/showcase/{JOB_ID}/clean.sog"' in html
+    assert f'data-cameras-url="/showcase/{JOB_ID}/cameras.json"' in html
+    assert f'data-settings-url="/showcase/{JOB_ID}/settings.json"' in html
+    assert 'data-credit="Footage: Ada, example.org, CC BY"' in html
+    policy = page["headers"]["Content-Security-Policy"]
+    assert "media-src 'self'" in policy and "worker-src blob:" in policy
+    assert "https://voxelis-kiroween-jobs-fake.s3.us-east-1.amazonaws.com" in policy
+    assert "/download" not in html and "/jobs/" not in html and "csrf" not in html
+
+
+def test_the_splat_and_cameras_are_redirects_to_presigned_links(deps) -> None:
+    put_entry(deps, shown=True)
+    splat = call(deps, "GET", f"/showcase/{JOB_ID}/clean.sog")
+    assert splat["statusCode"] == 302 and splat["body"] == ""
+    assert splat["headers"]["Cache-Control"] == "public, max-age=900"
+    link = deps.aws.links[splat["headers"]["Location"]]
+    assert link.key == f"jobs/{JOB_ID}/out/clean.sog" and link.filename is None
+    assert (link.expires - deps.aws.now).total_seconds() == 3600
+    cameras = call(deps, "GET", f"/showcase/{JOB_ID}/cameras.json")
+    assert cameras["statusCode"] == 302 and cameras["headers"]["Cache-Control"] == "no-store"
+    assert deps.aws.links[cameras["headers"]["Location"]].key == f"jobs/{JOB_ID}/out/cameras.json"
+
+
+def test_the_settings_are_the_defaults_until_the_owner_sets_them(deps) -> None:
+    put_entry(deps, shown=True)
+    data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))
+    assert data == {"fov": 100, "start_view": None, "fullscreen": True, "tour": True,
+                    "haunted": False, "move_speed": 100, "smash": True, "layout": None}
+
+
+def test_the_viewer_files_and_the_voice_are_public_only_beside_a_shown_entry(deps) -> None:
+    put_entry(deps, shown=True)
+    module = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/stage-page.js")
+    assert module["statusCode"] == 200 and module["headers"]["Cache-Control"] == "public, max-age=3600"
+    voice = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/intro_1.mp3",
+                 headers={"accept-encoding": "gzip"})
+    assert voice["statusCode"] == 200 and voice["headers"]["Content-Type"] == "audio/mpeg"
+    assert "Content-Encoding" not in voice["headers"]
+    for bad in ("audio/../handler.py", "audio/missing.mp3", "README.md", "page.js"):
+        assert call(deps, "GET", f"/showcase/{JOB_ID}/viewer/{bad}")["statusCode"] == 404, bad
+    assert_404(call(deps, "GET", f"/showcase/{OTHER}/viewer/stage-page.js"))
+
+
+def test_only_a_finished_job_with_a_clean_sog_is_public(deps) -> None:
+    seed_job(deps, OTHER, account="judges", status="failed", files=("clean.sog",))
+    put_entry(deps, OTHER, shown=True)
+    for tail in SCENE_PATHS[:-1]:
+        assert_404(call(deps, "GET", f"/showcase/{OTHER}{tail}"))
+    third = "20261203-120000-aaaaaa"
+    seed_job(deps, third, account="judges", files=("train.ply", "cameras.json"))
+    put_entry(deps, third, shown=True)
+    for tail in SCENE_PATHS[:-1]:
+        assert_404(call(deps, "GET", f"/showcase/{third}{tail}"))
+    assert not any(op == "s3_download_link" for op, _ in deps.aws.calls)
+
+
+def test_the_rest_of_a_shown_job_stays_private(deps) -> None:
+    put_entry(deps, shown=True)
+    for path in (f"/showcase/{JOB_ID}/clean.ply", f"/showcase/{JOB_ID}/train.ply",
+                 f"/showcase/{JOB_ID}/download", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/download",
+                 f"/showcase/{JOB_ID}/out/job.json", f"/showcase/{JOB_ID}/../{OTHER}"):
+        answer = call(deps, "GET", path)
+        assert answer["statusCode"] in (303, 404), path
+        assert answer["headers"].get("Location") in (None, "/signin"), path
+    assert not any(op == "s3_download_link" for op, _ in deps.aws.calls)
+
+
+def test_featured_opens_the_featured_shown_entry(deps) -> None:
+    put_entry(deps, shown=True, featured=True)
+    answer = call(deps, "GET", "/showcase/featured")
+    assert answer["statusCode"] == 302 and answer["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    put_entry(deps, shown=False, featured=True)
+    assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
+
+
+def test_shown_entries_are_listed_in_their_order(deps) -> None:
+    seed_job(deps, OTHER, account="judges")
+    put_entry(deps, JOB_ID, shown=True, order=2, title="Second")
+    put_entry(deps, OTHER, shown=True, order=1, title="First")
+    listing = text(call(deps, "GET", "/showcase"))
+    assert listing.index("First") < listing.index("Second")
+
+
+# The owners' manager
+
+def owner(deps) -> tuple[dict, str]:
+    return sign_in_as(deps, "samarth")
+
+
+def form(csrf: str, **fields: str) -> str:
+    from urllib.parse import urlencode
+    return urlencode({"csrf": csrf, **fields})
+
+
+SAVE = {"title": "Old mill", "licence": "cc-by", "credit": "Ada, example.org", "order": "0",
+        "fov": "100", "move_speed": "100", "fullscreen": "on", "tour": "on", "smash": "on"}
+
+
+def test_the_manager_works_with_zero_entries(deps) -> None:
+    cookies, _ = owner(deps)
+    page = call(deps, "GET", "/owner/showcase", cookies=cookies)
+    assert page["statusCode"] == 200 and "Nothing in the showcase yet." in text(page)
+    jobs = text(call(deps, "GET", "/jobs", cookies=cookies))
+    assert 'href="/owner/showcase">Manage the showcase</a>' in jobs
+
+
+def test_anyone_else_gets_403_and_changes_nothing(deps) -> None:
+    put_entry(deps)
+    before = dict(entry_item(deps))
+    cookies, csrf = sign_in_as(deps, "judges")
+    assert "Manage the showcase" not in text(call(deps, "GET", "/jobs", cookies=cookies))
+    assert call(deps, "GET", "/owner/showcase", cookies=cookies)["statusCode"] == 403
+    for path, body in (("/owner/showcase", form(csrf, job_id=OTHER, title="x", licence="own")),
+                       (f"/owner/showcase/{JOB_ID}", form(csrf, **SAVE, shown="on")),
+                       (f"/owner/showcase/{JOB_ID}/remove", form(csrf))):
+        assert call(deps, "POST", path, cookies=cookies, body=body)["statusCode"] == 403, path
+    view = call(deps, "POST", f"/api/showcase/{JOB_ID}/view", cookies=cookies,
+                headers={"x-csrf-token": csrf}, body=json.dumps({"position": [0, 0, 0], "yaw": 0,
+                                                                  "pitch": 0}))
+    assert view["statusCode"] == 403 and json_body(view)["error"] == "forbidden"
+    assert entry_item(deps) == before
+
+
+def test_an_owner_post_needs_the_csrf_token_and_a_sign_in(deps) -> None:
+    put_entry(deps)
+    cookies, csrf = owner(deps)
+    bad = call(deps, "POST", f"/owner/showcase/{JOB_ID}", cookies=cookies,
+               body=form("wrong", **SAVE, shown="on"))
+    assert bad["statusCode"] == 403 and "shown" not in entry_item(deps)
+    signed_out = call(deps, "POST", f"/owner/showcase/{JOB_ID}", body=form(csrf, **SAVE, shown="on"))
+    assert signed_out["statusCode"] == 303 and signed_out["headers"]["Location"] == "/signin"
+    no_header = call(deps, "POST", f"/api/showcase/{JOB_ID}/view", cookies=cookies,
+                     body=json.dumps({"position": [0, 0, 0], "yaw": 0, "pitch": 0}))
+    assert no_header["statusCode"] == 403 and "settings" not in entry_item(deps)
+
+
+def test_the_owner_adds_shows_features_and_removes(deps) -> None:
+    seed_job(deps, OTHER, account="judges")
+    cookies, csrf = owner(deps)
+    added = call(deps, "POST", "/owner/showcase", cookies=cookies,
+                 body=form(csrf, job_id=JOB_ID, title="Old mill", licence="own"))
+    assert added["statusCode"] == 303 and entry_item(deps)["title"] == "Old mill"
+    assert "shown" not in entry_item(deps)            # added hidden
+    put_entry(deps, OTHER, featured=True, shown=True)
+    saved = call(deps, "POST", f"/owner/showcase/{JOB_ID}", cookies=cookies,
+                 body=form(csrf, **{**SAVE, "fov": "110", "order": "3"}, shown="on", featured="on",
+                           haunted="on"))
+    assert saved["statusCode"] == 303
+    item = entry_item(deps)
+    assert item["shown"] is True and item["featured"] is True and item["order"] == 3
+    assert entry_item(deps, OTHER)["featured"] is False      # one featured at a time
+    assert json.loads(item["settings"])["fov"] == 110 and json.loads(item["settings"])["haunted"]
+    assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    removed = call(deps, "POST", f"/owner/showcase/{JOB_ID}/remove", cookies=cookies, body=form(csrf))
+    assert removed["statusCode"] == 303 and ("showcase", f"job#{JOB_ID}") not in deps.aws.items
+    assert call(deps, "POST", f"/owner/showcase/{JOB_ID}/remove", cookies=cookies,
+                body=form(csrf))["statusCode"] == 404
+
+
+@pytest.mark.parametrize(("changes", "words"), [
+    ({"fov": "59"}, "field of view"), ({"fov": "121"}, "field of view"), ({"fov": "x"}, "field of view"),
+    ({"move_speed": "401"}, "move speed"), ({"order": "-1"}, "order"),
+    ({"licence": "cc-by-sa", "credit": ""}, "credit"), ({"title": ""}, "title"),
+    ({"layout": "{"}, "json"), ({"layout": '{"pumpkins": []}'}, "pumpkins"),
+    ({"layout": '{"pumpkins": [{"position": [0, 0, 0]}]}'}, "normal"),
+    ({"layout": '{"pumpkins": [{"position": [0,0,0], "normal": [0,1,0]}], "guns": 1}'}, "know"),
+])
+def test_a_bad_save_is_refused_with_a_readable_message(deps, changes, words) -> None:
+    put_entry(deps)
+    before = dict(entry_item(deps))
+    cookies, csrf = owner(deps)
+    answer = call(deps, "POST", f"/owner/showcase/{JOB_ID}", cookies=cookies,
+                  body=form(csrf, **{**SAVE, **changes}))
+    assert answer["statusCode"] == 400 and words in text(answer).lower().replace("&#x27;", "'")
+    assert entry_item(deps) == before
+
+
+def test_a_layout_is_saved_and_served_with_the_settings(deps) -> None:
+    put_entry(deps, shown=True)
+    cookies, csrf = owner(deps)
+    layout = {"version": 1, "pumpkins": [{"position": [1, 0, 2], "normal": [0, 1, 0]}],
+              "bowls": [{"position": [0, 0, 1]}], "wisp": [0, 1, 0],
+              "bounds": {"min": [-3, 0, -3], "max": [3, 2, 3]}}
+    saved = call(deps, "POST", f"/owner/showcase/{JOB_ID}", cookies=cookies,
+                 body=form(csrf, **SAVE, shown="on", layout=json.dumps(layout)))
+    assert saved["statusCode"] == 303
+    assert json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))["layout"] == layout
+    call(deps, "POST", f"/owner/showcase/{JOB_ID}", cookies=cookies,
+         body=form(csrf, **SAVE, shown="on", layout=""))
+    assert "layout" not in entry_item(deps)
+
+
+def test_use_this_view_saves_the_start_view(deps) -> None:
+    put_entry(deps, shown=True)
+    cookies, csrf = owner(deps)
+    result = text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert f'data-use-view-url="/api/showcase/{JOB_ID}/view"' in result and "data-settings=" in result
+    view = {"position": [1.5, 2, -3], "yaw": 45, "pitch": -10}
+    answer = call(deps, "POST", f"/api/showcase/{JOB_ID}/view", cookies=cookies,
+                  headers={"x-csrf-token": csrf}, body=json.dumps(view))
+    assert answer["statusCode"] == 200 and json_body(answer) == {"ok": True}
+    data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))
+    assert data["start_view"] == {"position": [1.5, 2.0, -3.0], "yaw": 45.0, "pitch": -10.0}
+    bad = call(deps, "POST", f"/api/showcase/{JOB_ID}/view", cookies=cookies,
+               headers={"x-csrf-token": csrf}, body=json.dumps({**view, "pitch": 91}))
+    assert bad["statusCode"] == 400
+    judges, _ = sign_in_as(deps, "judges")
+    assert "data-use-view-url" not in text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=judges))
+
+
+def test_the_cloudshell_command_still_adds_and_the_manager_lists_it(deps) -> None:
+    import io
+
+    from app.showcase_command import showcase_main
+    from tests.website_helpers import REAL_CONFIG, T0
+    out = io.StringIO()
+    code = showcase_main(["add", JOB_ID, "--title", "From CloudShell", "--licence", "own"],
+                         environ={"AWS_EXECUTION_ENV": "CloudShell"}, make_aws=lambda region: deps.aws,
+                         out=out, config_path=REAL_CONFIG, now=T0)
+    assert code == 0 and "hidden" in out.getvalue()
+    cookies, _ = owner(deps)
+    page = text(call(deps, "GET", "/owner/showcase", cookies=cookies))
+    assert "From CloudShell" in page and "Hidden" in page
+
+
+# The checks on their own
+
+def test_check_settings_keeps_the_limits() -> None:
+    wc = website_config()
+    good = {"fov": 60, "move_speed": 25, "fullscreen": False, "tour": False, "haunted": True,
+            "smash": False, "start_view": None}
+    assert check_settings(good, wc) == good
+    for bad in ({"fov": 121}, {"fov": True}, {"move_speed": 24}, {"tour": "yes"},
+                {"start_view": {"position": [0, 0], "yaw": 0, "pitch": 0}},
+                {"start_view": {"position": [0, 0, float("nan")], "yaw": 0, "pitch": 0}}):
+        with pytest.raises(CloudError):
+            check_settings({**good, **bad}, wc)
+
+
+def test_stored_settings_that_no_longer_fit_fall_back_to_the_defaults() -> None:
+    from app.showcase import ShowcaseEntry
+    wc = website_config()
+    entry = ShowcaseEntry(JOB_ID, "t", "own", None, 0, settings={"fov": 500})
+    assert settings_of(entry, wc)["fov"] == 100
+    assert settings_of(None, wc)["fullscreen"] is True
+
+
+def test_check_layout_limits_its_size_and_spots() -> None:
+    wc = website_config()
+    assert check_layout("  ", wc) is None
+    spot = {"position": [0, 0, 0], "normal": [0, 1, 0]}
+    with pytest.raises(CloudError, match="bytes"):
+        check_layout(json.dumps({"pumpkins": [spot], "note": "x" * 20000}), wc)
+    with pytest.raises(CloudError, match="spots"):
+        check_layout(json.dumps({"pumpkins": [spot] * 65}), wc)
+    with pytest.raises(CloudError, match="bounds"):
+        check_layout(json.dumps({"pumpkins": [spot], "bounds": {"min": [1, 0, 0], "max": [0, 0, 0]}}), wc)
+    assert check_layout(json.dumps({"pumpkins": [spot]}), wc) == {"pumpkins": [spot]}

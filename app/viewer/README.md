@@ -2,8 +2,10 @@
 
 A web viewer for one finished job's splat. It opens `out/clean.sog`, or `out/train.ply` when the job has no clean copy, and starts at the job's first camera in `out/cameras.json`, with up pointing up.
 
-- **Laptop:** drag to turn, scroll (or pinch on a trackpad) to zoom, and WASD or the arrow keys to walk. Space or the **Tour** button plays and pauses the tour.
-- **Phone:** drag with one finger to turn, and pinch to zoom. The **Tour** button plays and pauses the tour.
+The camera moves with the PlayCanvas engine's own camera controls, `scripts/esm/camera-controls.mjs` from the engine's v2.24.3 release. It starts in orbit mode, turning around the middle of the scene, so the room can be seen from every side like a dollhouse. The **Walk** button, beside the **Tour** button, switches to walk mode, which looks around from where the camera stands, and back.
+
+- **Laptop:** a left drag orbits, or looks around in walk mode. A right drag, or a left drag with Shift held, pans. The wheel (or a trackpad pinch) zooms. WASD or the arrow keys move, Q and E go down and up, Shift moves twice as fast and Ctrl half as fast. A double-click focuses on the point under it. Space or the **Tour** button plays and pauses the tour.
+- **Phone:** one finger orbits, two fingers pan, a pinch zooms and a double tap focuses on the point under it. In walk mode, the engine's two on-screen joysticks appear under your thumbs: the one on the left half of the screen moves and the one on the right turns. The **Tour** button plays and pauses the tour.
 
 Until the splat is on screen, a loading screen shows how much of the file has arrived, as a bar, a percentage and megabytes. With no `Content-Length` from the host, it shows only the megabytes and a sliding bar. Once the download is complete, it says the splat is unpacking while the engine decodes it.
 
@@ -13,9 +15,20 @@ When the job has a usable `out/cameras.json` with at least two cameras, the **To
 
 - **Smooth:** the centres and view directions are smoothed over their neighbouring picks, which takes out the hand's shake. The path is then smoothed again over half a second of the tour's clock, so speed and turning change gently. The tour speeds up over its first 0.8 s and slows into its end.
 - **Walking speed:** COLMAP's scale is arbitrary, so the viewer has no metres. The tour covers about one scene length (the diagonal of the camera centres' box) every 8 s, which is about 0.6 m/s for a room 5 m across. The whole walk takes between 20 s and 90 s, and it never turns faster than 30° a second, so a pan on the spot still takes time. These numbers are at the top of `tour.js`.
-- **Looking around:** a one-finger or mouse drag while the tour plays turns the view without stopping the walk. 1.5 s after the last drag, the view eases back to the path's heading.
-- **Taking over:** walking (WASD or the arrows), the wheel, a trackpad scroll or a pinch stops the tour and leaves the camera where it is.
+- **Looking around:** a one-finger or left mouse drag while the tour plays turns the view without stopping the walk. 1.5 s after the last drag, the view eases back to the path's heading.
+- **Taking over:** moving (WASD, the arrows, Q or E), the wheel, a trackpad scroll, a pinch or any two-finger touch, a right or Shift drag, a double-click or double tap, or the **Walk** button stops the tour and gives the camera back to the controls where the tour left it.
 - **Picking up again:** play starts from the path's point nearest the camera and glides onto the path from wherever the camera is, over 0.6 s to 3 s depending on the distance. Within the last 0.5 s of the path, play starts again from the beginning.
+
+## Getting around
+
+`navigate.js` sets the engine's camera controls up for a splat. Distances are in scene lengths, the diagonal of the camera centres' box (with no cameras file, the diameter of the splat's box), because COLMAP's scale is arbitrary.
+
+- **Orbit mode** turns around a point straight ahead of the camera, as far ahead as the middle of the scene: the centre of the camera centres' box, or with no cameras file the centre of the splat's box. So the starting camera stays exactly where the phone was, and the room turns around its middle. A camera looking away from the middle turns around a point 0.1 scene lengths ahead instead. The wheel and a pinch zoom between 0.01 and 10 scene lengths from the point.
+- **Walk mode** turns the view in place. On a laptop the wheel and a right drag still zoom and pan, so only the left drag changes. On a phone, walk mode is the joysticks only.
+- **Moving** with the keys or a joystick goes at 0.4 scene lengths a second, the speed the tour's walk is based on. In orbit mode the keys fly too, and the next left drag orbits again around the point ahead.
+- **Focusing:** a double-click or double tap finds the point of the splat under it with the engine's picker, which draws the splat once more at half the canvas's size and reads its depth, counting splats down to 10% opacity. The engine's own 30% missed about 1 spot in 20 inside a filmed room. Orbit mode glides to turn around that point at the same distance, and walk mode turns to face it. Over the background it does nothing.
+- **Keys:** the engine's keyboard source listens on the whole window, so the viewer moves its key listeners to pass on only keys pressed while the viewer has the focus, and lets go of every key when the focus leaves it. Keys pressed with Cmd or Alt never move it, because macOS sends no key-up for a key let go while Cmd is held.
+- **Handing the camera over:** the controls write the camera every frame. While the tour plays, or while something else borrows the camera (anything in `borrowers` in `viewer.js`, which holds pumpkin smash), the controls still read their input, so their counts of held keys, buttons and fingers stay right, but the viewer puts the camera where the tour or the borrower wants it. A borrower's round gets the viewer's old drag, pinch, wheel and WASD handling from `controls.js`, which moves the viewer's view for its own movement to build on. When the camera comes back, the controls pick up in the visitor's mode from wherever it was left, turning around the point ahead.
 
 ## Haunted mode
 
@@ -23,22 +36,56 @@ A Halloween easter egg, off by default and never saved. Press H while the viewer
 
 It's plain HTML, CSS and JavaScript with no build step and no iframe. It runs on the PlayCanvas engine 2.24.3 (MIT), drawn with WebGL 2. Engine 2.11.0 was the first to read the SOG version 2 that splat-transform 3.8.0 writes, 2.11.1 to 2.11.7 fixed it, and 2.24.0 added reading each file's anti-aliasing flag. The engine also reads SOG version 3, but not the old version 3 layout of splat-transform 3.11.0 and 3.11.1, so if splat-transform ever moves past 3.8.0, skip those two.
 
+## Pumpkin smash
+
+A Halloween game that runs on any scene with a tour's path, hosted by Wisp the ghost. How to fit it to a new scene is in [docs/pumpkin-smash.md](../../docs/pumpkin-smash.md), and its rules for a later chat in [.kiro/steering/pumpkin-smash.md](../../.kiro/steering/pumpkin-smash.md).
+
+- **The opening:** the **Pumpkin smash** button (or **Play** on the full-window stage, or P) stops the tour, turns haunted mode off and dims the room. Wisp floats in and a haunted paper unrolls: a torn, softly glowing parchment that sways a little. The rules appear on it line by line in ink as Wisp says each one, from `audio/lines.json`. Its buttons are **Start**, **Skip** (every line at once) and **Sound on/off**. With `prefers-reduced-motion` the paper doesn't sway and every line shows at once.
+- **The levels:** Start gives a 3-2-1, then three levels from `game/rounds.json`, each adding to the one before. Level 1 is the chase the first game had: pumpkins float about the room, notice you once they see you or hear you close by, glow hotter with an angry face and come after you round the walls, and a smashed one comes back somewhere else, away from you, a moment later. Level 2 adds pumpkins that hop between spots and a tighter candy supply. Level 3 adds glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A pumpkin that catches you costs a point, with a soft orange glow at the edges of the view, and the score never goes below 0. Wisp pops in between levels with a line.
+- **Scoring:** a pumpkin scores 1 and a lantern 3. Smashes within 1.5 s of each other build a combo that multiplies the points, up to 5. Each round has a limited number of candy corn, and a candy bowl, clicked or walked into, fills it up again and is empty for a few seconds.
+- **The end:** the paper comes back as the score sheet: the score, 1 to 3 stars from the whole game's score (25 for two, 50 for three), each level's smashes, catches and points, and the best score in this browser (`localStorage`), while Wisp says one of 3 end lines. **Play again** or **Back to exploring**.
+- **Laptop controls:** the mouse is locked to the view while a round runs, so moving it looks around, and a click throws at the aim dot. WASD walk, Space jumps, G flies (Q and E go down and up), V shows you over your shoulder, and M mutes. Esc frees the mouse and pauses; Esc again, or End smash, ends the game and puts the room back. Where the browser won't lock the mouse, a click throws where it lands.
+- **Phone controls:** drag to look, tap to throw where you tap, and pinch to move.
+- **Where things go:** a scene's Layout (`game/lantern-room.json` for the Lantern Room, or a showcase entry's own) lists pumpkin spots with their surface normals, candy bowl spots, where Wisp floats in from, where a game starts and the play bounds. A pumpkin sits one radius out from its spot along the normal. With no Layout, the spots come from `smash-place.js`: near the filmed path, short of the first wall and spread out, and the game starts, looking level, at the point of the filmed path that sees furthest before any splats.
+- **Wisp** lives on the page, never in the scene, so a throw can never reach it. There's no shooting, no guns and no killing: you throw candy corn and smash pumpkins.
+- **Walls and light:** the splat's centres are counted into a grid of cubes, and a cube with enough splats in it is solid, leaving out floaters and fog; outside the grid is open. You bump into walls, a candy corn stops at the first one, and gravity holds you to the floor. A body that ends up inside something walks straight out of it, and one held still for half a second with a move key down slips free, so you're never stuck. A jump pressed up to 0.15 s early, or just after stepping off a bump, still happens, and fog overhead doesn't stop it. The room is dimmed and lit through the engine's `gsplatModifyVS` chunk with steady orange light from every pumpkin, no flicker and no flash: a pumpkin's light fades in as it appears and out over half a second once it's smashed, and the room warms only slowly as you get fired up.
+- **Shapes and sound:** the pumpkins, lanterns, bowls, candy corn, bursts and your body are made in code as instanced meshes, and the throw, smash and glass sounds with Web Audio. The voice is mp3 clips in `audio/`, played through one audio element after the Play click, with every line also captioned along the bottom in time with the voice, and with the sound off too.
+
 ## Files
 
 | File | What it is |
 |---|---|
-| `viewer.js` | `mountViewer(container, sources)`: the engine, the canvas, loading and the controls |
+| `viewer.js` | `mountViewer(container, sources, options)`: the engine, the canvas, loading, the buttons and the input. `options.settings` is a showcase entry's settings, and the handle it returns plays the tour or the game and gives the camera's view |
+| `motion.js` | Half resolution while the camera moves: every frame's end compares the camera's world transform with the last frame's, drops the canvas to half the resting pixel ratio (1.5 at most) while it moves, and brings it back 250 ms after it stops. Drags, keys, the tour, walk mode and game rounds all count, and it's never stored |
+| `settings.js` | A showcase entry's settings from its `settings.json`, checked and clamped: the horizontal field of view, the start view, full screen, tour, haunted mode, move speed, Pumpkin smash and its layout |
+| `stage.js`, `stage-controls.js`, `stage.css` | The full-window stage for laptops: the top bar that hides after 3 seconds, "Click to explore", full screen with WebKit's fallback, F and the help. `stage-controls.js` holds its pure parts |
+| `stage-page.js` | A public showcase entry's page, `/showcase/<job id>`: reads its settings and opens the stage |
+| `wisp.svg` | Wisp, Pumpkin smash's ghost and the public site's mascot |
 | `params.js` | Which files to load, from a URL parameter or from data attributes |
-| `cameras.js` | Reads `out/cameras.json` and works out the starting camera and every camera in the viewer's frame |
-| `controls.js` | How a drag, a pinch, the wheel and the keys move the camera |
+| `cameras.js` | Reads `out/cameras.json` and works out the starting camera, the middle of the scene and every camera in the viewer's frame |
+| `navigate.js` | The engine's camera controls set up for a splat: orbit and walk mode, the orbit's point, focusing, keeping the keys inside the viewer, double taps, the joysticks' places and who drives the camera |
+| `controls.js` | Turning, zooming and walking by hand, for the tour's looking around and for anything that borrows the camera |
 | `tour.js` | The tour's path from the cameras, and the player that walks it |
 | `haunt.js` | Haunted mode: the dimming, the ghost and the logo's three taps |
+| `smash.js` | Pumpkin smash: its button, the light, the meshes, the mouse lock, input, and the round on screen |
+| `smash-play.js` | Pumpkin smash's motion: the throw and what it reaches, the pieces' gravity, spin and fading, the pools, and the light |
+| `smash-rules.js` | Pumpkin smash's rules: the three levels, countdown, clock, the chase, respawns, catches, score, combo, candy and bowls, lanterns' two hits, the golden pumpkin, stars and the local best, from `game/rounds.json` |
+| `smash-layout.js` | Where things go: a scene's Layout read and checked, spots for a scene with none, dealing spots, hops and the play bounds |
+| `smash-story.js` | Wisp, the haunted paper, the voice and its words, the countdown, Wisp between rounds and the score sheet |
+| `game/rounds.json`, `game/lantern-room.json` | The round settings for every scene, and the Lantern Room's Layout |
+| `audio/lines.json`, `audio/*.mp3` | Wisp's lines, the paper's words and subtitles, and their clips from `scripts/make_voice.py` |
+| `smash-place.js` | The grid of open and solid space from the splat's centres, without floaters and fog, and where pumpkins and lanterns go |
+| `smash-physics.js` | Your body bumping into walls, standing, stepping, jumping and flying, the pumpkins' chase, line of sight, mouse look and the camera over your shoulder |
+| `smash-human.js` | The person you play, made in code, and their walk, jump, flight and throw |
+| `smash-meshes.js` | The pumpkin's wedges, stem and face, the candy corn, the sweet, the sparkle, the lantern and its shards, made in code |
+| `smash-sound.js` | The throw, smash, lantern and caught sounds, made with Web Audio |
+| `smash.css` | Pumpkin smash's score, fury bar, clock, mute button, aim dot, pause and end panels. `smash.js` links it from beside itself |
 | `loading.js` | The loading screen's percentage and megabytes |
 | `embed.js` | Starts a viewer in every element with a `data-splat-url`, for the website |
 | `page.js`, `index.html` | The standalone page, for testing on a laptop |
-| `viewer.css` | Styles only `.splat-viewer`, what's inside it and the standalone page |
+| `viewer.css` | Styles only `.splat-viewer`, what's inside it and the standalone page, and pumpkin smash's button |
 | `package.json` | Only tells Node that these `.js` files are ES modules, for the tests. No dependencies |
-| `vendor/playcanvas.min.mjs`, `vendor/PLAYCANVAS-LICENSE.txt` | The engine and its licence. Git ignores `vendor/`: `scripts/fetch_viewer_engine.py` downloads them |
+| `vendor/playcanvas.min.mjs`, `vendor/camera-controls.mjs`, `vendor/PLAYCANVAS-LICENSE.txt` | The engine, its camera controls script and their licence. Git ignores `vendor/`: `scripts/fetch_viewer_engine.py` downloads them, and points the camera controls' import of `'playcanvas'` at `./playcanvas.min.mjs` as it writes them |
 
 The tests are in `tests/viewer/*.test.mjs`, which `tests/test_viewer.py` runs with Node's built-in test runner. They need no npm package.
 
@@ -61,15 +108,17 @@ The website serves these from the bundle, read into `Deps.static` like `app.js`:
 
 | Route | File | Content-Type |
 |---|---|---|
-| `GET /viewer/viewer.css` | `app/viewer/viewer.css` | `text/css; charset=utf-8` |
+| `GET /viewer/viewer.css`, `/viewer/smash.css` | the same names in `app/viewer/` | `text/css; charset=utf-8` |
 | `GET /viewer/embed.js` | `app/viewer/embed.js` | `text/javascript; charset=utf-8` |
-| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
+| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/playcanvas.min.mjs` | the engine, 2,895,086 bytes | `text/javascript; charset=utf-8` |
-| `GET /viewer/vendor/PLAYCANVAS-LICENSE.txt` | the engine's MIT licence, which its terms ask us to keep with it | `text/plain; charset=utf-8` |
+| `GET /viewer/vendor/camera-controls.mjs` | the engine's camera controls, 32,599 bytes as written | `text/javascript; charset=utf-8` |
+| `GET /viewer/vendor/PLAYCANVAS-LICENSE.txt` | the MIT licence of the engine and its scripts, which its terms ask us to keep with them | `text/plain; charset=utf-8` |
 
-- The scripts are ES modules, and browsers refuse a module with any other Content-Type under `nosniff`. They import each other by relative path, so they must sit side by side under `/viewer/`, with the engine under `/viewer/vendor/`.
+- The scripts are ES modules, and browsers refuse a module with any other Content-Type under `nosniff`. They import each other by relative path, so they must sit side by side under `/viewer/`, with the engine and its camera controls under `/viewer/vendor/`.
 - `index.html` and `page.js` are only for the laptop. The website doesn't need to serve them.
-- **The engine isn't in git**, so the Deploy_Command's `git archive` doesn't have it. After extracting `app/` into the build folder, the deploy runs `python3.11 scripts/fetch_viewer_engine.py --into <build>/app/viewer/vendor` from the same commit. It uses only the standard library, and it checks both files against their pinned sha256, so a commit still always builds the same bundle bytes.
+- Every other file here is in `VIEWER_FILES` in `app/handler.py`, which serves them under `/viewer/` and `/shared/<token>/viewer/`. `tests/test_viewer.py` checks that every file a viewer module imports or links is in it.
+- **The engine isn't in git**, so the Deploy_Command's `git archive` doesn't have it. After extracting `app/` into the build folder, the deploy runs `python3.11 scripts/fetch_viewer_engine.py --into <build>/app/viewer/vendor` from the same commit. It uses only the standard library, and it checks all three files against their pinned sha256, and the camera controls again as written, so a commit still always builds the same bundle bytes.
 - A Lambda function URL answers at most 6 MB. The engine is 2.9 MB, about 3.9 MB once base64-encoded, so it fits. Sending it gzipped, 0.75 MB, is faster on a phone when the request's `Accept-Encoding` allows it.
 - `Cache-Control: no-store` would send the 2.9 MB engine again with every Result_Page. The viewer's files hold no Account data, so something like `Cache-Control: private, max-age=3600` suits them.
 
@@ -84,7 +133,8 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; w
 - `worker-src blob:`: the engine sorts the splats in a Web Worker that it starts from a `blob:` URL. Without `worker-src`, browsers fall back to `script-src 'self'`, which blocks it. Tested in Chrome: the worker is refused and nothing is drawn.
 - `img-src blob:`: Safari on WebGL decodes the `.sog`'s WebP images through a `blob:` URL in an `<img>`. Chrome and Firefox use `createImageBitmap` and don't need it. This comes from the engine's source and hasn't been tested in Safari yet.
 - `connect-src 'self' <s3_origin>` is already the website's. The viewer fetches the splat and `cameras.json` from the job bucket with `fetch()`, and nothing else.
-- There's no inline script or style, no `eval` and no WebAssembly, so nothing else is needed. The engine sets the canvas's size through `element.style`, and the viewer moves the loading bar and the ghost the same way, which the policy doesn't block. The ghost's SVG is built with `createElementNS`, with no `style` attributes.
+- There's no inline script or style, no `eval` and no WebAssembly, so nothing else is needed. The engine sets the canvas's size through `element.style`, and the viewer moves the loading bar, the ghost and walk mode's joysticks the same way, which the policy doesn't block. The ghost's SVG is built with `createElementNS`, with no `style` attributes. Pumpkin smash adds a `<link>` to `smash.css` on our own origin, which `style-src 'self'` allows, and Web Audio needs nothing from the policy.
+- No import map: the engine's camera controls import it as `'playcanvas'`, which a browser resolves only through an import map, and an import map is an inline `<script>`, which `script-src 'self'` blocks. So the fetch step points that import at `./playcanvas.min.mjs`. The viewer imports the engine as `./vendor/playcanvas.min.mjs`, the same URL, so the browser loads it once and the controls share its classes.
 
 ### The job bucket's CORS
 
@@ -126,3 +176,4 @@ For a Done or Done with warnings Job with a Result_File, the Viewer_Slot gets th
 - It draws with WebGL 2, with no anti-aliasing, at no more than 1.5 device pixels per CSS pixel on a touch screen (2 with a mouse), and only while it's on screen.
 - The `.sog` is the phone copy. A `train.ply` of a `quality` job can hold 3,000,000 splats, about 700 MB, too much for a phone, so the website should show the PLY only when there's no clean copy, as `result_file` does.
 - The canvas has `touch-action: none`, so a drag or a pinch moves the camera, not the page.
+- The engine's controls read the Gamepad API every frame, which some browsers give only to https pages and localhost. On a phone trying a laptop's copy over plain http, the viewer gives the controls an empty list of gamepads, so they still work.

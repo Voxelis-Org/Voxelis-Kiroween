@@ -9,8 +9,19 @@ from html.parser import HTMLParser
 import pytest
 
 from app import pages
+from app.showcase import FOOTAGE_LICENCES, ShowcaseEntry
 from app.statuses import JobView, StepTime
-from tests.website_helpers import REPO_ROOT
+from tests.website_helpers import REPO_ROOT, website_config
+
+SITE = "https://kiroween.voxelis.in"
+
+
+def entry(title: str, **changes) -> ShowcaseEntry:
+    values = dict(job_id="20261201-120000-abcdef", title=title, licence="cc-by", credit=title,
+                  added_at=0)
+    values.update(changes)
+    return ShowcaseEntry(**values)
+
 
 HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>', "' onmouseover='x",
            "</main>&amp;", "ünïcödé\u202e", "a\x00b"]
@@ -44,7 +55,11 @@ def test_values_are_escaped_everywhere(value: str) -> None:
     plain = "plain"
     built = [
         lambda v: pages.signin_page(v, v),
-        lambda v: pages.showcase_page([("20261201-120000-abcdef", v, v)], csrf=v),
+        lambda v: pages.public_showcase_page([("20261201-120000-abcdef", v, v)], site=SITE),
+        lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100})], csrf=v,
+                                            licences=FOOTAGE_LICENCES, wc=website_config()),
+        lambda v: pages.stage_page(title=v, credit=v, base="/showcase/x/viewer", splat_url="/s.sog",
+                                   cameras_url=None, settings_url="/s.json", site=SITE),
         lambda v: pages.result_page(view(readable_error=v, warnings=((v, v),), preset=v,
                                          status="failed"),
                                     csrf=v, poll_seconds=20, viewer=pages.Viewer(v, v), download=True,
@@ -62,7 +77,9 @@ def test_values_are_escaped_everywhere(value: str) -> None:
 
 def test_every_page_has_the_viewport_and_the_stylesheet_and_no_inline_script() -> None:
     for html in (pages.signin_page("t"), pages.not_found_page(), pages.error_page(),
-                 pages.job_list_page([], csrf="c"), pages.showcase_page([], csrf="c")):
+                 pages.job_list_page([], csrf="c"), pages.public_showcase_page([], site=SITE),
+                 pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES,
+                                           wc=website_config())):
         assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in html
         assert '<link rel="stylesheet" href="/static/style.css">' in html
         assert "<script>" not in html and "style=" not in html and " on" + "click" not in html
@@ -138,7 +155,7 @@ def test_the_header_has_the_nav_the_menu_button_and_marks_the_current_page() -> 
     assert '<a href="/start">Start</a>' in html and '<a href="/showcase">Showcase</a>' in html
     assert '<input type="hidden" name="csrf" value="c">' in html and 'action="/signout"' in html
     assert html.count('aria-current="page"') == 1
-    assert '<a href="/showcase" aria-current="page">' in pages.showcase_page([], csrf="c")
+    assert '<a href="/showcase" aria-current="page">' in pages.public_showcase_page([], site=SITE)
     assert "menu-button" not in pages.not_found_page()      # signed out: the brand only
 
 
@@ -153,14 +170,58 @@ def test_the_job_list_is_cards_with_a_date_a_coloured_pill_and_a_button() -> Non
     assert "Your jobs" in html and 'href="/start"' in html
 
 
-def test_the_showcase_is_cards_that_open_the_tour() -> None:
-    html = pages.showcase_page([("20261201-120000-abcdef", "Old library", "Footage: CC BY, A. Person"),
-                                ("20261203-093000-aaaaaa", "Kitchen", None)], csrf="c")
+def test_the_public_showcase_is_cards_that_open_each_room() -> None:
+    html = pages.public_showcase_page([("20261201-120000-abcdef", "Old library",
+                                        "Footage: CC BY, A. Person"),
+                                       ("20261203-093000-aaaaaa", "Kitchen", None)], site=SITE)
     assert html.count('<li class="card">') == 2 and 'class="cards showcase"' in html
     assert '<h2 class="card-title">Old library</h2>' in html
     assert '<p class="credit">Footage: CC BY, A. Person</p>' in html
-    assert html.count('<span class="pill status-done">Ready</span>') == 2
-    assert html.count(">Open tour</a>") == 2 and "3 Dec 2026, 09:30 UTC" in html
+    assert 'href="/showcase/20261201-120000-abcdef">Explore</a>' in html
+    assert 'href="/showcase/20261203-093000-aaaaaa">Explore</a>' in html
+    assert "/jobs/" not in html and "csrf" not in html and "app.js" not in html
+    assert "started as a phone video" in html and 'class="wisp-art"' in html
+
+
+def test_an_empty_public_showcase_sends_people_to_the_lantern_room_and_its_game() -> None:
+    html = pages.public_showcase_page([], site=SITE)
+    assert "The first real rooms are on their way." in html
+    assert f'href="{SITE}/#explore">Explore the Lantern Room</a>' in html
+    assert f'href="{SITE}/#play">Play Pumpkin smash</a>' in html
+    assert '<li class="card">' not in html
+
+
+def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
+    job = "20261201-120000-abcdef"
+    html = pages.stage_page(title="Old library", credit="Footage: Ada, CC BY",
+                            base=f"/showcase/{job}/viewer", splat_url=f"/showcase/{job}/clean.sog",
+                            cameras_url=f"/showcase/{job}/cameras.json",
+                            settings_url=f"/showcase/{job}/settings.json", site=SITE)
+    assert f'data-splat-url="/showcase/{job}/clean.sog"' in html
+    assert f'data-cameras-url="/showcase/{job}/cameras.json"' in html
+    assert f'data-settings-url="/showcase/{job}/settings.json"' in html
+    assert 'data-title="Old library"' in html and 'data-credit="Footage: Ada, CC BY"' in html
+    assert f'<script type="module" src="/showcase/{job}/viewer/stage-page.js"></script>' in html
+    assert "viewport-fit=cover" in html and "<script>" not in html and "style=" not in html
+    assert "site-header" not in html and "/static/app.js" not in html
+
+
+def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
+    wc = website_config()
+    html = pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES, wc=wc)
+    assert 'action="/owner/showcase"' in html and "Nothing in the showcase yet." in html
+    shown = entry("Old library", shown=True, featured=True)
+    settings = {"fov": 100, "move_speed": 100, "fullscreen": True, "tour": True, "haunted": False,
+                "smash": True, "start_view": None}
+    html = pages.owner_showcase_page([(shown, settings)], csrf="c", licences=FOOTAGE_LICENCES, wc=wc)
+    assert f'action="/owner/showcase/{shown.job_id}"' in html
+    assert f'action="/owner/showcase/{shown.job_id}/remove"' in html
+    assert html.count('name="csrf" value="c"') == 4        # sign out, add, save and remove
+    for name in ("shown", "featured", "fullscreen", "tour", "smash"):
+        assert f'name="{name}" checked>' in html, name
+    assert 'name="haunted">' in html
+    assert 'name="fov" type="number" min="60" max="120" value="100"' in html
+    assert '<option value="cc-by" selected>CC BY</option>' in html
 
 
 def test_a_card_date_comes_from_the_start_time_or_the_job_id() -> None:

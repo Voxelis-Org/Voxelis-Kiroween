@@ -70,6 +70,7 @@ def fake_fetch(script: Path, vendor: Path) -> None:
     assert script.name == "fetch_viewer_engine.py" and script.is_file()
     vendor.mkdir(parents=True, exist_ok=True)
     (vendor / "playcanvas.min.mjs").write_text("export const engine = 1;\n")
+    (vendor / "camera-controls.mjs").write_text("import './playcanvas.min.mjs';\n")
     (vendor / "PLAYCANVAS-LICENSE.txt").write_text("MIT\n")
 
 
@@ -108,7 +109,8 @@ def test_a_deploy_uploads_the_bundle_and_makes_a_change_set(clone: Path) -> None
     with zipfile.ZipFile(io.BytesIO(fake.objects[key])) as bundle:
         names = set(bundle.namelist())
     for wanted in ("config.toml", "app/handler.py", "app/lambda_function.py", "app/static/app.js",
-                   "app/viewer/embed.js", "app/viewer/vendor/playcanvas.min.mjs", "cloud/aws.py",
+                   "app/viewer/embed.js", "app/viewer/vendor/playcanvas.min.mjs",
+                   "app/viewer/vendor/camera-controls.mjs", "cloud/aws.py",
                    "splatpipe/config.py", "baked/commit.json", "baked/code.tar", "boto3/__init__.py"):
         assert wanted in names, wanted
     for unwanted in ("app/uv.lock", "app/pyproject.toml", "app/viewer/README.md",
