@@ -73,8 +73,7 @@ REAL_SHARED = {
     "clean_ply": "clean.ply",
     "clean_sog": "clean.sog",
     "min_seen_frames": 2,
-    # 0 turns the faint filter off: at 0.005 it removed a faint white wall in a real job.
-    "min_opacity": 0.0,
+    "min_opacity": 0.005,  # as in the reference run of IMG_0653
     "faint_cube_divisions": 128,
     "faint_min_per_cube": 8,
     "faint_min_paint_share": 0.10,
