@@ -147,12 +147,14 @@ class DepthSettings:
     fit_min_points: int
     fit_miss_ratio: float
     fit_max_median_error: float
+    fit_baseline_error: float  # since December 2026
+    fit_baseline_ratio: float
     min_gpu_memory_gb: int  # the cloud-only Step_Need, checked and kept, never used (Req 3.4, 8.5)
 
 def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> DepthSettings
 ```
 
-Built like `splatpipe/train/settings.py`, with its own small table of kinds so it imports nothing private from the Train_Step: each key is read with `settings[key]`, so a missing key raises the Step_Runner's own message (Req 8.6), and its value is checked with `type()` exactly, so a bool is never a number. The kinds (Req 8.3): `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` `true` or `false` (`type(value) is bool`); `moge_weights` a `str` of one or more characters; `fit_miss_ratio` and `fit_max_median_error` numbers above 0, kept as floats. A refusal reads "The setting `<key>` in [depth] is `<value>`, but it must be `<kind>`. Change it to `<kind>`.", with the value shown as TOML writes it. Every key is a Shared_Setting, so its table is always `[depth]`.
+Built like `splatpipe/train/settings.py`, with its own small table of kinds so it imports nothing private from the Train_Step: each key is read with `settings[key]`, so a missing key raises the Step_Runner's own message (Req 8.6), and its value is checked with `type()` exactly, so a bool is never a number. The kinds (Req 8.3): `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` `true` or `false` (`type(value) is bool`); `moge_weights` a `str` of one or more characters; `fit_miss_ratio`, `fit_max_median_error` and `fit_baseline_ratio` numbers above 0 and `fit_baseline_error` a number of 0 or more, all kept as floats. A refusal reads "The setting `<key>` in [depth] is `<value>`, but it must be `<kind>`. Change it to `<kind>`.", with the value shown as TOML writes it. Every key is a Shared_Setting, so its table is always `[depth]`.
 
 ### `splatpipe/depth/fit.py` (pure)
 
@@ -173,13 +175,17 @@ def spread(values: np.ndarray) -> tuple[float, float]  # (Spread, median)
 class FitOutcome:
     kind: str  # "fitted", "few_points", "flat" or "poor_fit"
     fit_points: int  # the first fit's points
-    kept_points: int  # the second fit's points, 0 when there was no second fit
-    scale: float | None  # the second fit's, for "fitted"
+    kept_points: int  # the kept fit's: the second fit's, or every Fit_Point when the first stayed
+    scale: float | None  # the kept fit's, for "fitted"
     offset: float | None
     median_error: float | None
     metres_per_unit: float | None
 
 def depth_fit(targets: np.ndarray, moge_values: np.ndarray, settings: DepthSettings) -> FitOutcome
+def relative_depth_errors(targets: np.ndarray, moge_values: np.ndarray,
+                          scale: float, offset: float) -> np.ndarray
+def constant_guess_error(targets: np.ndarray) -> float
+def good_fit(median_error: float, guess_error: float, settings: DepthSettings) -> bool
 def prior_arrays(output: MoGeOutput, outcome: FitOutcome) -> Prior
 def job_metres_per_unit(entries: Sequence[PriorEntry]) -> float
 ```
@@ -201,16 +207,16 @@ Each point left is a Fit_Point, with Target t = 1 / z and MoGe_Value m = 1 / MoG
 
 **Spread**: with numpy's median μ(x), Spread(x) = mean(|x − μ(x)|).
 
-**The Depth_Fit** (Req 5.2–5.9). With n Fit_Points, N = `fit_min_points` (10), r = `fit_miss_ratio` (3) and E = `fit_max_median_error` (0.15):
+**The Depth_Fit** (Req 5.2–5.9), as the reference run of IMG_0653 fitted its frames. With n Fit_Points, N = `fit_min_points` (10), r = `fit_miss_ratio` (3), E = `fit_max_median_error` (0.15), b = `fit_baseline_error` (0.05) and q = `fit_baseline_ratio` (0.5):
 
 1. n < N: `"few_points"` (Req 5.2).
 2. First fit. Spread(m) = 0: `"flat"` (Req 5.3). Otherwise s₁ = Spread(t) / Spread(m) and o₁ = μ(t) − s₁ · μ(m) (Req 5.4).
 3. Misses: dᵢ = |s₁ · mᵢ + o₁ − tᵢ|. Keep the points with dᵢ ≤ r · μ(d) (Req 5.5).
-4. Fewer than N kept: `"few_points"`. Spread of the kept m is 0: `"flat"` (Req 5.6).
-5. Second fit on the kept points with the same formulas: s₂ and o₂. s₂ = 0: `"flat"` (Req 5.7). s₂ is a ratio of Spreads, so it's never below 0.
-6. Over **every** Fit_Point, the kept and the dropped (Req 5.8): pᵢ = s₂ · mᵢ + o₂, and the Relative_Depth_Error eᵢ = |tᵢ / pᵢ − 1| when pᵢ > 0, else infinity. This equals |1 / pᵢ − zᵢ| / zᵢ with zᵢ = 1 / tᵢ.
-7. μ(e) > E: `"poor_fit"`. Otherwise `"fitted"`, with scale s₂, offset o₂ and `median_error` μ(e) (Req 5.9). numpy's median of an array holding infinities sorts them last, and a median that lands on or between infinities is infinite, so it fails the check.
-8. A Fitted_Frame's Metres_Per_Unit is μ(tᵢ / mᵢ) over the kept points, the median of MoGe's depth / z (Req 6.1).
+4. Fewer than N kept: the first fit stays, s₂ = s₁ and o₂ = o₁, and every Fit_Point counts as kept (Req 5.6). Until December 2026 that was `"few_points"`. Otherwise a Spread of the kept m of 0 is `"flat"` (Req 5.6).
+5. Otherwise the second fit on the kept points with the same formulas: s₂ and o₂. s₂ = 0: `"flat"` (Req 5.7). s₂ is a ratio of Spreads, so it's never below 0. When the first fit stays, s₁ is above 0: a Spread(t) of 0 would make every Miss 0 and keep every point.
+6. Over **every** Fit_Point, the kept and the dropped (Req 5.8), `relative_depth_errors`: pᵢ = s₂ · mᵢ + o₂, and the Relative_Depth_Error eᵢ = |tᵢ / pᵢ − 1| when pᵢ > 0, else `NO_DEPTH_ERROR`, 1.0, a Fixed_Constant, as the reference run counted it (infinity until December 2026). This equals |1 / pᵢ − zᵢ| / zᵢ with zᵢ = 1 / tᵢ.
+7. `good_fit` (Req 5.9): with the Constant_Guess_Error g = μ(|tᵢ / μ(t) − 1|) from `constant_guess_error`, μ(e) > E, or g ≥ b and μ(e) > q · g: `"poor_fit"`. Otherwise `"fitted"`, with scale s₂, offset o₂ and `median_error` μ(e). Every tᵢ is above 0, so μ(t) is too.
+8. A Fitted_Frame's Metres_Per_Unit is μ(tᵢ / mᵢ) over the kept points, every Fit_Point when the first fit stayed, the median of MoGe's depth / z (Req 6.1).
 
 Every step works in float64. The "at least half are kept" argument of the requirements' note holds for numpy's median of either parity: with n even, μ(d) is the mean of the two middle misses, so at least n / 2 misses are at most μ(d), and r ≥ 1 keeps all of them.
 
@@ -258,7 +264,7 @@ def no_fit_failure(tally: Tally, settings: DepthSettings) -> ExpectedFailure
 The step adds the tally as `fitted_images`, `few_points_images`, `flat_images` and `poor_fit_images`. The two texts:
 
 - Req 7.9: "Depth priors were made for `<fitted>` of `<frames>` frames. Of the others, `<few>` had too few of the camera solve's points, `<flat>` were flat and `<poor>` fitted poorly, so they train without a depth prior."
-- Req 7.7 (D3): "None of the `<frames>` frames fitted the camera solve's points, so no depth priors were made: `<few>` had fewer than `<fit_min_points>` of the points, `<flat>` were flat, and `<poor>` fitted poorly, with a median depth error above `<fit_max_median_error>`. The job goes on and trains without depth priors."
+- Req 7.7 (D3): "None of the `<frames>` frames fitted the camera solve's points, so no depth priors were made: `<few>` had fewer than `<fit_min_points>` of the points, `<flat>` were flat, and `<poor>` fitted poorly, with a median depth error above `<fit_max_median_error>` or above `<fit_baseline_ratio>` times that of one depth for the whole frame. The job goes on and trains without depth priors."
 
 ### `splatpipe/depth/gpu_api.py` (the Depth_GPU_Module's interface, on the CPU)
 
@@ -684,7 +690,7 @@ Every dataclass is frozen, unless the table says otherwise, and holds numpy arra
 
 | Dataclass | Module | Holds | Made by | Read by |
 |---|---|---|---|---|
-| `DepthSettings` | `depth/settings.py` | The 8 checked `[depth]` settings. | `read_settings` | every depth function |
+| `DepthSettings` | `depth/settings.py` | The 10 checked `[depth]` settings. | `read_settings` | every depth function |
 | `MoGeOutput` | `depth/gpu_api.py` | One Frame's `depth` (h, w) float32, `normal` (h, w, 3) float32 and `mask` (h, w) bool. | `infer`, the stand-in | `fit_points`, `prior_arrays`, `check_moge_output` |
 | `FitPoints` | `depth/fit.py` | One Frame's Targets and MoGe_Values, (n,) float64 each. | `fit_points` | `depth_fit` |
 | `FitOutcome` | `depth/fit.py` | The kind, the two point counts, and for a Fitted_Frame the scale, offset, median error and Metres_Per_Unit. | `depth_fit` | the step, `prior_arrays` |
@@ -753,7 +759,7 @@ Stored pixel (x, y) is centred at ((x + 0.5) × W / w, (y + 0.5) × H / h) in th
 | `name` | The image's name in `images.bin`. Its Prior_File's path is derived from it, and the index names no path (Req 7.4). |
 | `quaternion`, `translation` | The image's Image_Pose, (w, x, y, z) and (x, y, z), exactly as `images.bin` gives them, before any normalising. |
 | `scale`, `offset` | The second fit's scale and offset. |
-| `fit_points`, `kept_points` | The first and the second fit's points. |
+| `fit_points`, `kept_points` | The first fit's points and the kept fit's: the second fit's, or every Fit_Point when the first stayed. |
 | `median_error` | The median Relative_Depth_Error, over every Fit_Point. |
 | `metres_per_unit` | This Frame's Metres_Per_Unit. |
 
@@ -802,6 +808,10 @@ fit_min_points = 10
 fit_miss_ratio = 3
 # A frame gets no depth prior when its median relative depth error is above this.
 fit_max_median_error = 0.15
+# When one depth for the whole frame has a median relative depth error of this or more, the fit must beat it, as in the reference run of IMG_0653.
+fit_baseline_error = 0.05
+# Then a frame gets a depth prior only when its median error is at most this times that one depth's.
+fit_baseline_ratio = 0.5
 # Least GPU memory the job's machine needs for this step, in GB. The step never checks it.
 min_gpu_memory_gb = 16
 
@@ -1187,7 +1197,7 @@ All tests run with `uv run pytest` on the CPU, with no GPU, no network and no AW
 | File | What it tests |
 |---|---|
 | `tests/test_depth_settings.py` | The real config, read by path, has `[depth]` with exactly the 8 Shared_Settings and values of Req 8.2 and three empty Preset tables, for each Preset (8.1, 8.2, 18.10). `moge_weights` equals `cloud.image.MOGE_WEIGHTS` (8.4). Each key with a value outside its kind, a bool where a number belongs and a number where `use_fp16` belongs, gives a message naming the key, `[depth]` and the kind (8.3). A missing key gives the Step_Runner's message (8.6). `set_depth` changes one key for one test (8.8). With the real Config and Step_List, `step_needs_over` gives 24, 24 and 48 GB for the three Presets and every type on each Fallback_List still fits (8.5, 18.10). |
-| `tests/test_depth_fit.py` | Properties 2 and 3. `field_of_view(1920, 960)` is 90°. `geometry_pixels` leaves out a false mask, an infinite depth and a depth of 0 (4.7). `fit_points` on the plane scene keeps the points in front, inside the Frame and on a Geometry_Pixel, and leaves out one behind the camera, one outside the image, one on a pixel with no geometry, one whose keypoint id was −1 and one whose id names no point (5.1, A1). `depth_fit` gives `"few_points"` for 9 points, `"flat"` for equal MoGe_Values in the first and in the second fit, and `"poor_fit"` when the dropped points alone push the median error over (5.2, 5.3, 5.6, 5.8); a hand-made set whose median error is exactly 0.15 fits and one just above doesn't (5.9). `prior_arrays` gives 0s and `mask` false at a negative fitted value, at one that rounds to 0 or overflows in float32, and at a non-finite normal (5.11). The Metres_Per_Unit of the plane scene is the one chosen, per Frame and for the job (6.1, 6.2). |
+| `tests/test_depth_fit.py` | Properties 2 and 3. `field_of_view(1920, 960)` is 90°. `geometry_pixels` leaves out a false mask, an infinite depth and a depth of 0 (4.7). `fit_points` on the plane scene keeps the points in front, inside the Frame and on a Geometry_Pixel, and leaves out one behind the camera, one outside the image, one on a pixel with no geometry, one whose keypoint id was −1 and one whose id names no point (5.1, A1). `depth_fit` gives `"few_points"` for 9 points, keeps the first fit when a second would have 9, gives `"flat"` for equal MoGe_Values in the first and in the second fit, and `"poor_fit"` when the dropped points alone push the median error over (5.2, 5.3, 5.6, 5.8); with the Constant_Guess check off, a hand-made set whose median error is exactly 0.15 fits and one just above doesn't, and with the real settings that set is poor, because 0.15 is above half its Constant_Guess_Error of 6 / 23 (5.9). `relative_depth_errors` counts a fitted depth of 0 or less as 1.0, `constant_guess_error` is the median error of the Targets' median, and `good_fit` holds at 0.15 and at exactly half a guess of 0.05 and fails just above each (5.8, 5.9). `prior_arrays` gives 0s and `mask` false at a negative fitted value, at one that rounds to 0 or overflows in float32, and at a non-finite normal (5.11). The Metres_Per_Unit of the plane scene is the one chosen, per Frame and for the job (6.1, 6.2). |
 | `tests/test_depth_files.py` | `check_inputs` refuses each of the four missing paths in turn, reading nothing (2.2). `read_frame` scales a JPEG of a known BGR colour down with `INTER_AREA` to the Prior_Size and gives RGB, and keeps a camera smaller than 512 at its size; it refuses a missing file, junk bytes and a JPEG one pixel wider with the Train_Step's messages (2.7, 4.1, 4.2). `write_prior_file` and `write_prior_index` turn ENOSPC into the Req 7.10 message, and the index write leaves no `depth.json` or `depth.json.tmp` (7.6, 7.10). |
 | `tests/test_depth_gpu_api.py` | `load_depth_gpu` turns a missing `torch` into the Req 3.2 failure, lets another missing name through, and asks for `DEPTH_GPU_MODULE` (3.2). `check_machine` refuses no CUDA, then a missing weights file with no `import_moge` call, then `MissingPackage("utils3d")` naming it, in that order, and checks no memory (3.2–3.5). `load_moge` and `run_moge` turn `WrongCheckpoint` and `DepthOutOfMemory` into their messages, naming the frame (3.11, 3.13), and `run_moge` passes `resolution_level` and `use_fp16` from the settings (4.4). |
 | `tests/test_depth_step.py` | With `FakeDepthGpu` and the plane scene, through `splatpipe.depth.run` (18.4–18.7): a done run leaves one `.npz` per Frame and `depth.json`, whose fields and Metres_Per_Unit are the plane's, read back by `read_prior_set` against the model; the report holds the counts and four timings and the 8 settings (7.1–7.4, 9.1, 9.2, 9.4, 9.6). The order of Req 1.4 from the stand-in's call log, and from pairs of faults: a bad setting with no `work/cameras/` gives the setting's message, no `work/cameras/` gives the camera solve message with no stand-in call, a refusing probe with a corrupt `points3D.bin` gives the GPU message, and the model is read only after `load_model` (1.4, 3.1). Every Expected_Failure that needs no GPU, each naming what its requirement says, with `expected: true` and no "Traceback" (1.7, 18.7). `OfflineModeOff` gives `expected: false` with its message in `technical` (3.8). One Frame whose mask leaves too few Fit_Points gives the Req 7.9 warning with the counts (7.9, 9.5). No Frame fitting fails with the Req 7.7 message and leaves `work/depth/` empty (7.7, D3). `DepthOutOfMemory` on the third Frame fails with its name, leaves no index, and the report holds the counts and timings of the first two (3.13, 7.8, 9.3). `release` is called once after a done run, a no-fit run, an out-of-memory run and a failed load, and never before `load_model` (3.14). The frames go to `infer` in `images.bin`'s order, a junk file in `images/` and a `masks/` folder are never opened (2.1, 2.8, 4.5). A second run after a junk file is put in `work/depth/` leaves no junk (1.11). Listing the Job_Folder before and after a done run shows only `work/depth/` files and `out/reports/depth.json` new (1.9, 18.6). `__main__.main` prints `depth: done` and gives 0, or prints the Readable_Error and gives 1 (1.1, 1.2). `run_job` with both stand-ins and the plane scene gives `done`; with the depth stand-in refusing, `done with warnings`, with the depth step's entry `failed` and its message (1.5, 1.6). |

@@ -92,7 +92,8 @@ The user didn't decide these. Each is the recommended answer, marked in the requ
 - **Spread**: the mean absolute deviation of some values around their median, mean(|x − median(x)|), with numpy's median: the middle value, or the mean of the two middle values.
 - **Depth_Fit**: the two-pass fit of Requirement 5, which gives one Frame's scale and offset so that scale × MoGe_Value + offset matches the Target.
 - **Miss**: one Fit_Point's |scale × MoGe_Value + offset − Target| with the first fit's scale and offset.
-- **Relative_Depth_Error**: one Fit_Point's |1 / (scale × MoGe_Value + offset) − z| / z with the second fit's scale and offset, or infinity when scale × MoGe_Value + offset isn't above 0.
+- **Relative_Depth_Error**: one Fit_Point's |1 / (scale × MoGe_Value + offset) − z| / z with the kept fit's scale and offset, or 1.0 when scale × MoGe_Value + offset isn't above 0, as the reference run of IMG_0653 counted it (infinity until December 2026).
+- **Constant_Guess_Error**: the median, over a Frame's Fit_Points, of |Target / the Targets' median − 1|: the median Relative_Depth_Error of one depth for the whole Frame.
 - **Fitted_Frame**: a Frame whose Depth_Fit passes every check of Requirement 5.
 - **Fitted_Inverse_Depth**: scale × (1 / MoGe's `depth`) + offset at a Geometry_Pixel of a Fitted_Frame, with that Frame's second-fit scale and offset.
 - **Metres_Per_Unit**: the estimate of how many metres one unit of the camera solve is (Requirement 6, A3).
@@ -228,10 +229,10 @@ Terms it uses as the cloud-jobs spec defines them: Cloud_Runner, User_Data, Star
 3. IF the Spread of a Frame's MoGe_Values is 0, THEN THE Depth_Step SHALL leave the Frame out as a flat Frame (A2).
 4. THE Depth_Fit SHALL set the scale to the Spread of the Targets divided by the Spread of the MoGe_Values, and the offset to the median of the Targets minus the scale times the median of the MoGe_Values.
 5. THE Depth_Fit SHALL work out each Fit_Point's Miss with the first fit's scale and offset, then fit again, with criterion 4's formulas, on only the Fit_Points whose Miss is at most `fit_miss_ratio` (3) times the median Miss.
-6. IF fewer than `fit_min_points` Fit_Points are left for the second fit, or the Spread of their MoGe_Values is 0, THEN THE Depth_Step SHALL leave the Frame out, as a Frame with too few points or as a flat Frame (A2).
-7. IF the second fit's scale is 0, THEN THE Depth_Step SHALL leave the Frame out as a flat Frame (A2).
-8. THE Depth_Fit SHALL work out the median Relative_Depth_Error with the second fit's scale and offset over every Fit_Point of the Frame, the Fit_Points the second fit left out included (A2).
-9. IF the median Relative_Depth_Error is above `fit_max_median_error` (0.15), THEN THE Depth_Step SHALL leave the Frame out as a Frame whose fit is poor, and WHEN the median is at most `fit_max_median_error`, THE Depth_Step SHALL keep the Frame as a Fitted_Frame.
+6. IF fewer than `fit_min_points` Fit_Points are left for the second fit, THEN THE Depth_Fit SHALL keep the first fit as the Frame's, with every Fit_Point counted as kept, as the reference run of IMG_0653 did, and IF the Spread of the MoGe_Values left for the second fit is 0, THEN THE Depth_Step SHALL leave the Frame out as a flat Frame (A2). Until December 2026 a Frame with too few points left for the second fit was left out with too few points.
+7. IF the kept fit's scale is 0, THEN THE Depth_Step SHALL leave the Frame out as a flat Frame (A2).
+8. THE Depth_Fit SHALL work out the median Relative_Depth_Error with the kept fit's scale and offset over every Fit_Point of the Frame, the Fit_Points the second fit left out included (A2).
+9. IF the median Relative_Depth_Error is above `fit_max_median_error` (0.15), or the Constant_Guess_Error is `fit_baseline_error` (0.05) or more and the median Relative_Depth_Error is above `fit_baseline_ratio` (0.5) × the Constant_Guess_Error, THEN THE Depth_Step SHALL leave the Frame out as a Frame whose fit is poor, as the reference run of IMG_0653 did, and otherwise THE Depth_Step SHALL keep the Frame as a Fitted_Frame. Until December 2026 only `fit_max_median_error` decided.
 10. THE Depth_Fit and the Fit_Point selection SHALL be numpy functions that import no torch, so the Test_Suite tests them with no GPU.
 11. THE Depth_Step SHALL give a Fitted_Frame's Prior_Size pixel a prior only where the pixel is a Geometry_Pixel and the Fitted_Inverse_Depth is above 0 (A2).
 12. FOR ALL sets of at least 2 × `fit_min_points` distinct MoGe_Values above 0, all scales above 0 and all offsets that keep every Target above 0, where every Target is exactly the scale times its MoGe_Value plus the offset, THE Depth_Fit SHALL keep the Frame as a Fitted_Frame and give back the scale within a relative error of 10⁻⁹ and the offset within 10⁻⁹ × the larger of |offset| and the largest Target (property).
@@ -285,8 +286,8 @@ Note for the design: criterion 12 uses at least 2 × `fit_min_points` points bec
 #### Acceptance Criteria
 
 1. THE Config SHALL hold a `[depth]` Step_Section with the three Preset tables `[depth.fast]`, `[depth.default]` and `[depth.quality]`, each empty, with a comment above each table saying that every `[depth]` setting is shared, and with a short comment for every key (A10).
-2. THE `[depth]` section SHALL hold these Shared_Settings: `long_edge = 512`, `moge_weights = "/opt/models/moge-2-vitb-normal/model.pt"`, `resolution_level = 9`, `use_fp16 = true`, `fit_min_points = 10`, `fit_miss_ratio = 3`, `fit_max_median_error = 0.15` and `min_gpu_memory_gb = 16` (A15).
-3. IF a `[depth]` setting is present but isn't the kind of value the setting must be, THEN THE Depth_Step SHALL fail with an Expected_Failure, before the Depth_Step checks the Camera_Solve_Output, whose Readable_Error names the setting, its table and what it must be: `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` true or false; `moge_weights` a string of one or more characters; and `fit_miss_ratio` and `fit_max_median_error` numbers above 0. A bool is never a number here.
+2. THE `[depth]` section SHALL hold these Shared_Settings: `long_edge = 512`, `moge_weights = "/opt/models/moge-2-vitb-normal/model.pt"`, `resolution_level = 9`, `use_fp16 = true`, `fit_min_points = 10`, `fit_miss_ratio = 3`, `fit_max_median_error = 0.15`, `fit_baseline_error = 0.05` and `fit_baseline_ratio = 0.5` (since December 2026) and `min_gpu_memory_gb = 16` (A15).
+3. IF a `[depth]` setting is present but isn't the kind of value the setting must be, THEN THE Depth_Step SHALL fail with an Expected_Failure, before the Depth_Step checks the Camera_Solve_Output, whose Readable_Error names the setting, its table and what it must be: `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` true or false; `moge_weights` a string of one or more characters; `fit_miss_ratio`, `fit_max_median_error` and `fit_baseline_ratio` numbers above 0; and `fit_baseline_error` a number of 0 or more. A bool is never a number here.
 4. THE Test_Suite SHALL check that the real Config's `moge_weights` equals `MOGE_WEIGHTS` in `cloud/image.py` (A10).
 5. THE `min_gpu_memory_gb` in `[depth]` SHALL be the Depth_Step's one Step_Need, which the Start_Command takes into the largest need over every Step, as `cloud/select.py` already does, with no change to the cloud code (A10).
 6. IF a setting is missing from `[depth]`, THEN THE Step_Runner's existing check SHALL fail the Depth_Step with the Step_Runner's Readable_Error, which names the section, the table and the key.
@@ -304,7 +305,7 @@ Note for the design: criterion 12 uses at least 2 × `fit_min_points` points bec
 3. WHEN the Depth_Step fails, THE Depth_Report SHALL hold exactly the counts and timings of criteria 1 and 2 that the step had worked out before the step failed.
 4. THE Depth_Step SHALL add each count as a whole number given as an int and each timing as a number of seconds, so the Step_Runner's checks never refuse one.
 5. WHERE the Depth_Step warns under Requirement 7, criterion 9, THE Depth_Report SHALL hold that warning.
-6. THE Depth_Report SHALL be the Step_Runner's ordinary Step_Report, written to `out/reports/depth.json`, with the 8 settings of Requirement 8, criterion 2, which the Step_Runner puts there itself.
+6. THE Depth_Report SHALL be the Step_Runner's ordinary Step_Report, written to `out/reports/depth.json`, with the 10 settings of Requirement 8, criterion 2, which the Step_Runner puts there itself.
 
 ### Requirement 10: Training reads the priors
 

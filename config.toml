@@ -735,6 +735,10 @@ fit_min_points = 10
 fit_miss_ratio = 3
 # A frame gets no depth prior when its median relative depth error is above this.
 fit_max_median_error = 0.15
+# When one depth for the whole frame has a median relative depth error of this or more, the fit must beat it, as in the reference run of IMG_0653.
+fit_baseline_error = 0.05
+# Then a frame gets a depth prior only when its median error is at most this times that one depth's.
+fit_baseline_ratio = 0.5
 # Least GPU memory the job's machine needs for this step, in GB. The step never checks it.
 min_gpu_memory_gb = 16
 

@@ -1195,7 +1195,7 @@ Each object in `priors` holds:
 | `name` | The image's name in `images.bin`. |
 | `quaternion`, `translation` | The image's pose, (w, x, y, z) and (x, y, z), exactly as `images.bin` gives them, before any normalising, so a reader can tell priors made for an earlier camera solve. |
 | `scale`, `offset` | The second pass's scale and offset. |
-| `fit_points`, `kept_points` | The fit points of the first pass and of the second. |
+| `fit_points`, `kept_points` | The fit points of the first pass, and the points of the fit the frame kept: the second pass's, or every fit point when the first pass's fit stayed. |
 | `median_error` | The median relative depth error, over every fit point. |
 | `metres_per_unit` | This frame's metres per camera solve unit. |
 
@@ -1216,13 +1216,14 @@ The fit has two passes, worked out in float64. A set of numbers' spread is their
 1. A frame with fewer than `fit_min_points` (10) fit points is left out, with too few points.
 2. The first pass: the scale is the targets' spread over the MoGe values' spread, and the offset is the targets' median minus the scale times the MoGe values' median. A frame whose MoGe values have a spread of 0 is left out as flat.
 3. Each point's miss is |scale × MoGe value + offset − target|. The second pass keeps the points whose miss is at most `fit_miss_ratio` (3) times the median miss, so a few points far off the rest can't pull the fit.
-4. When fewer than `fit_min_points` points are kept, the frame is left out with too few points. When the kept MoGe values have a spread of 0, it's left out as flat.
-5. The second pass fits the kept points the same way, and its scale and offset are the frame's. A scale of 0 leaves the frame out as flat. The scale is a ratio of spreads, so it's never below 0.
-6. The 15% check: over every fit point, the ones the second pass dropped included, the fitted inverse depth p is scale × MoGe value + offset, and the relative depth error is |target / p − 1|, which is |1 / p − z| / z. Where p isn't above 0, the error is infinite. A frame whose median relative depth error is above `fit_max_median_error` (0.15) is left out as a poor fit.
+4. When fewer than `fit_min_points` points are kept, the first pass's fit stays the frame's, and every fit point counts as kept, as in the reference run of IMG_0653. Until December 2026 such a frame was left out with too few points. Otherwise, when the kept MoGe values have a spread of 0, the frame is left out as flat.
+5. Otherwise the second pass fits the kept points the same way, and its scale and offset are the frame's. A scale of 0 leaves the frame out as flat. The scale is a ratio of spreads, so it's never below 0.
+6. The 15% check: over every fit point, the ones the second pass dropped included, the fitted inverse depth p is scale × MoGe value + offset, and the relative depth error is |target / p − 1|, which is |1 / p − z| / z. Where p isn't above 0, so the fitted depth is at infinity or behind the camera, the error counts as 1.0, as in the reference run of IMG_0653. Until December 2026 it was infinite. A frame whose median relative depth error is above `fit_max_median_error` (0.15) is left out as a poor fit.
+7. The check against one depth: one depth for the whole frame, the targets' median, has its own median relative depth error, the median of |target / median target − 1|. When that's `fit_baseline_error` (0.05) or more, a frame whose median relative depth error is above `fit_baseline_ratio` (0.5) times it is left out as a poor fit too, so a fit must beat one depth for the whole frame, as in the reference run of IMG_0653. A frame whose depths barely vary, with that error below 0.05, skips this check.
 
-Every frame that passes is a fitted frame, and gets a prior file. At each geometry pixel, its fitted inverse depth is the second pass's scale × (1 / MoGe's depth) + offset, worked out in float64 and stored as float32. A pixel keeps its prior only where that float32 value is finite and above 0 and every component of MoGe's normal is finite. Every other pixel gets 0s and a false mask.
+Every frame that passes is a fitted frame, and gets a prior file. At each geometry pixel, its fitted inverse depth is the frame's scale × (1 / MoGe's depth) + offset, worked out in float64 and stored as float32. A pixel keeps its prior only where that float32 value is finite and above 0 and every component of MoGe's normal is finite. Every other pixel gets 0s and a false mask.
 
-A fitted frame's metres per unit is the median, over the second pass's kept points, of target / MoGe value, which is MoGe's depth over the camera solve's z: how many metres one camera solve unit is, as MoGe-2 sees it. The job's is the median of the fitted frames'. Both go in `depth.json` as an estimate only. The step changes no camera, pose or point, and nothing is rescaled, so the scene stays in the camera solve's units.
+A fitted frame's metres per unit is the median, over the kept points, every fit point when the first pass's fit stayed, of target / MoGe value, which is MoGe's depth over the camera solve's z: how many metres one camera solve unit is, as MoGe-2 sees it. The job's is the median of the fitted frames'. Both go in `depth.json` as an estimate only. The step changes no camera, pose or point, and nothing is rescaled, so the scene stays in the camera solve's units.
 
 ### Config section
 
@@ -1235,18 +1236,20 @@ A fitted frame's metres per unit is the median, over the second pass's kept poin
 | `fit_min_points` | `[depth]` | `10` | The fewest fit points a frame needs in each of its two passes to get a depth prior. |
 | `fit_miss_ratio` | `[depth]` | `3` | The second pass leaves out the points that miss the first pass's fit by more than this times the median miss. |
 | `fit_max_median_error` | `[depth]` | `0.15` | A frame gets no depth prior when its median relative depth error is above this. |
+| `fit_baseline_error` | `[depth]` | `0.05` | When one depth for the whole frame has a median relative depth error of this or more, the frame's fit must beat it, as in the reference run of IMG_0653. |
+| `fit_baseline_ratio` | `[depth]` | `0.5` | Then a frame gets a depth prior only when its median relative depth error is at most this times that one depth's. |
 | `min_gpu_memory_gb` | `[depth]` | `16` | The least GPU memory the job's cloud machine needs for this step, in GB. The step never checks it. |
 
 `[depth.fast]`, `[depth.default]` and `[depth.quality]` are empty, each with a comment above it saying that every `[depth]` setting is shared, so every preset makes the same priors. The real `config.toml` has a comment on the line directly above every key.
 
 - The step checks every setting before it checks the camera solve output. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be, like "The setting resolution_level in [depth] is 10, but it must be a whole number from 0 to 9. Change it to a whole number from 0 to 9." A bool is never a number here. A missing key fails the step with the step runner's message, which names `[depth]`, the preset's table and the key.
-- `long_edge`, `fit_min_points` and `min_gpu_memory_gb` must be whole numbers above 0, `resolution_level` a whole number from 0 to 9, `use_fp16` true or false, `moge_weights` a string of one or more characters, and `fit_miss_ratio` and `fit_max_median_error` numbers above 0.
+- `long_edge`, `fit_min_points` and `min_gpu_memory_gb` must be whole numbers above 0, `resolution_level` a whole number from 0 to 9, `use_fp16` true or false, `moge_weights` a string of one or more characters, `fit_miss_ratio`, `fit_max_median_error` and `fit_baseline_ratio` numbers above 0, and `fit_baseline_error` a number of 0 or more.
 
 `min_gpu_memory_gb` is the step's one machine need: the job's cloud machine needs a GPU with 16 GB for this step. The cloud spec reads it to pick the machine. The step itself checks it like the other settings, but never uses it, so it runs on any GPU that torch can see.
 
 ### Step report fields
 
-- `settings`: the 8 settings in `[depth]`. The preset tables add none.
+- `settings`: the 10 settings in `[depth]`. The preset tables add none.
 - `timings.load_model`: building MoGe-2 and loading its weights onto the GPU.
 - `timings.infer`: decoding the frames, scaling them down and running MoGe-2 on them, summed over the frames.
 - `timings.fit`: the fit points and the two passes, summed over the frames.
@@ -1256,7 +1259,7 @@ A fitted frame's metres per unit is the median, over the second pass's kept poin
 - `counts.fitted_images`: the fitted frames, each with a prior file.
 - `counts.few_points_images`: the frames left out with too few fit points, in either pass.
 - `counts.flat_images`: the frames left out as flat.
-- `counts.poor_fit_images`: the frames left out as a poor fit, with a median relative depth error above `fit_max_median_error`.
+- `counts.poor_fit_images`: the frames left out as a poor fit, with a median relative depth error above `fit_max_median_error`, or above `fit_baseline_ratio` times that of one depth for the whole frame when that is `fit_baseline_error` or more.
 - `counts.peak_gpu_memory_bytes`: the most GPU memory torch's allocator held at once from the GPU check on, from `torch.cuda.max_memory_allocated()`. The step adds it once MoGe-2 has started to load, whether the step is done or fails.
 - `warnings`, only when the step left out some frames but fitted at least one: "Depth priors were made for <fitted> of <frames> frames. Of the others, <few> had too few of the camera solve's points, <flat> were flat and <poor> fitted poorly, so they train without a depth prior."
 - `error`, when it failed. The step raises `ExpectedFailure` for each failure it foresees, so `expected` is `true` and `readable` is the step's own message, saying what went wrong and what to do. Those failures are:
@@ -1265,7 +1268,7 @@ A fitted frame's metres per unit is the median, over the second pass's kept poin
   - a machine without torch, MoGe's code, huggingface_hub or a package they import, which names the package and says that the step runs only on a GPU machine image built with MoGe's code; one where torch sees no CUDA GPU; and one with no file at `moge_weights`, which says to rebuild the machine image with `uv run python -m cloud.image`;
   - a file at `moge_weights` that isn't the MoGe-2 ViT-B normal checkpoint, because it can't be loaded, isn't a dict that holds `model_config` and `model`, has a `model_config` that doesn't build MoGe-2, or fails the strict load;
   - torch running out of GPU memory while the step loads MoGe-2, or while it runs MoGe-2 on a frame, which the error names;
-  - no fitted frame: "None of the <frames> frames fitted the camera solve's points, so no depth priors were made: <few> had fewer than <fit_min_points> of the points, <flat> were flat, and <poor> fitted poorly, with a median depth error above <fit_max_median_error>. The job goes on and trains without depth priors.";
+  - no fitted frame: "None of the <frames> frames fitted the camera solve's points, so no depth priors were made: <few> had fewer than <fit_min_points> of the points, <flat> were flat, and <poor> fitted poorly, with a median depth error above <fit_max_median_error> or above <fit_baseline_ratio> times that of one depth for the whole frame. The job goes on and trains without depth priors.";
   - a prior file or the prior index that can't be written, like on a full disk, with the file and the reason.
 
 huggingface_hub found online after MoGe's import is a bug in the step, because it means something imported huggingface_hub before the GPU module set `HF_HUB_OFFLINE`. The step then fails with the general bug message, `expected` is `false`, and the message in `technical` says so. Any other error is a bug too, with the general message.

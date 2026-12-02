@@ -217,7 +217,7 @@ class Missing(enum.Enum):
 # What set_cameras takes in place of a value to leave that key out of the test config.
 MISSING: Final = Missing.MISSING
 
-# The test config's 8 [depth] Shared_Settings: the real values (depth-priors spec, Req 8.2). Each
+# The test config's 10 [depth] Shared_Settings: the real values (depth-priors spec, Req 8.2). Each
 # value has the TOML type it has in the real config, so fit_miss_ratio is the whole number 3.
 # Every [depth] setting is shared, so its three Preset tables are empty.
 DEPTH = {
@@ -228,6 +228,8 @@ DEPTH = {
     "fit_min_points": 10,
     "fit_miss_ratio": 3,
     "fit_max_median_error": 0.15,
+    "fit_baseline_error": 0.05,
+    "fit_baseline_ratio": 0.5,
     "min_gpu_memory_gb": 16,
 }
 
