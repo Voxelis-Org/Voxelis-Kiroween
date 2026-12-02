@@ -57,14 +57,14 @@ Each item is a proposal for the user to confirm or change. O1 to O11 are the ope
 | Command | Key | Limit (s) | What the guess is based on |
 |---|---|---|---|
 | `feature_extractor` | `feature_extractor_timeout_seconds` | 900 | CPU SIFT on 400 picks, each doubled to 3200 px by `first_octave = -1`: a few seconds per pick per core, so a few minutes on 8 vCPUs. |
-| `sequential_matcher` (each run) | `sequential_matcher_timeout_seconds` | 1800 | About 5,880 near pairs at a `near_overlap` of 15 and about 9,700 at quality's 25, and at most about 1,500 far pairs. Brute-force matching of up to 8,192 by 8,192 descriptors costs a fraction of a second per pair per core, plus RANSAC: up to about ten minutes on 8 vCPUs, for quality's near run. |
-| `view_graph_calibrator` | `view_graph_calibrator_timeout_seconds` | 600 | One focal length fit and a RANSAC refit of up to about 10,800 pairs at quality's overlap: a few minutes at most. |
+| `sequential_matcher` (each run) | `sequential_matcher_timeout_seconds` | 1800 | 399 near pairs at a `near_overlap` of 1, and at most 2,690 far pairs, those 2, 4 ... 256 Picks ahead. Brute-force matching of up to 8,192 by 8,192 descriptors costs a fraction of a second per pair per core, plus RANSAC: a few minutes on 8 vCPUs, for the far run. |
+| `view_graph_calibrator` | `view_graph_calibrator_timeout_seconds` | 600 | One focal length fit and a RANSAC refit of up to 3,089 pairs: a few minutes at most. |
 | `global_mapper` | `global_mapper_timeout_seconds` | 1800 | Global mapping of 400 frames takes minutes, on 8 vCPUs too. The fixed seed turns off a solver ordering, which can make positioning slower. |
 | `mapper` | `mapper_timeout_seconds` | 3600 | Incremental mapping of 400 frames with repeated global bundle adjustment on the CPU, the slowest command: ten to twenty minutes on 8 vCPUs. |
 | `image_undistorter` | `image_undistorter_timeout_seconds` | 600 | 400 warps and JPEG writes at quality 100: a few minutes at most. |
 | `image_undistorter_standalone` | `image_undistorter_standalone_timeout_seconds` | 120 | One PNG: seconds. |
 
-These are guesses, not measurements. They take the largest job the settings allow, 400 picks (`max_picks` in `[frames]`) of 1600 px on the long edge (`long_edge`), on an 8-vCPU type: g5.2xlarge or g6.2xlarge, the smallest types on the fast Fallback_List, or g6e.2xlarge, the smallest on quality's. A Job can land on one of them because `min_vcpus` is a soft need. Quality's `near_overlap` of 25 gives about 9,700 near pairs, so the matching and calibration rows count quality's pairs. Each limit leaves a few times the expected time.
+These are guesses, not measurements. They take the largest job the settings allow, 400 picks (`max_picks` in `[frames]`) of 1600 px on the long edge (`long_edge`), on an 8-vCPU type: g5.2xlarge or g6.2xlarge, the smallest types on the fast Fallback_List, or g6e.2xlarge, the smallest on quality's. A Job can land on one of them because `min_vcpus` is a soft need. Every Preset's `near_overlap` is 1 (D6), so the matching and calibration rows count the 3,089 pairs that 400 Picks get, each Pick with the Picks 2^k ahead. Each limit leaves a few times the expected time.
 
 The limits also have to fit inside the cloud's Time_Cap. Otherwise a hung command would meet the Time_Cap before its own Time_Limit, and the step's failed Cameras_Report would never be written. Since D17 the step reads the Cap_Deadline, `SPLATPIPE_CAP_DEADLINE`, with `read_cap_deadline`, as the Training_Step does, and caps each command's Time_Limit at the seconds left before it (Requirement 17). So a hung command fails the step at the Cap_Deadline at the latest, whatever its key holds, and several long commands can no longer reach the Time_Cap together either: the fast preset's Cap_Deadline comes 110 minutes after the machine starts, the fast Time_Cap of 120 minutes minus `upload_margin_minutes = 10`, and that leaves the step's failed report and the upload their 10 minutes. The Time_Cap stays the cloud's backstop (cloud-jobs Req 10.8). The seven keys keep the values above (D17), and the first real cloud runs should replace these guesses with measured times plus a margin.
 
@@ -1353,16 +1353,16 @@ undistortion_jpeg_quality = 100
 undistortion_num_threads = -1
 
 [cameras.fast]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.default]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.quality]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 25
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 ```
 
 That's 173 Option_Keys, `camera_model` included: 1 for every command, 19 for `feature_extractor`, 26 for `sequential_matcher`, 9 for `view_graph_calibrator`, 44 for `global_mapper`, 63 for `mapper` and 11 for the undistorters. With the 17 other Shared_Settings, `[cameras]` holds 190 keys, and each Preset table holds `near_overlap`. D19 and D20 change only `camera_model`'s value and comment, the comment of `fisheye_fov_degrees` and the comments of the two `ba_refine_extra_params` keys, so the count stays.

@@ -69,9 +69,12 @@ REAL_OWN = {
     "min_vcpus": 16,
     "min_memory_gb": 16,
 }
-# The near_overlap in each Preset table of the real [cameras] (Req 12.4). The test config's are
-# the same.
-NEAR_OVERLAP = {"fast": 15, "default": 15, "quality": 25}
+# The near_overlap in each Preset table of the real [cameras] (Req 12.4, D6). The test config's
+# are the same.
+NEAR_OVERLAP = {"fast": 1, "default": 1, "quality": 1}
+# The reference solve of IMG_0653 matched with one quadratic sequential run of overlap 25, which
+# pairs pick i with pick i + 2^k for k from 0 to 24 (D6).
+REFERENCE_OVERLAP = 25
 # The four settings of the Levelling, which CamerasSettings keeps in its LevelSettings.
 LEVEL_KEYS = ("up_agreement", "heading_min_degrees", "axis_point_min_eigen_share",
               "axis_point_min_front_share")
@@ -417,6 +420,29 @@ def test_the_real_cameras_section_holds_the_designs_values_for_the_other_setting
     assert shared["global_mapper_multiple_models"] is True  # Req 12.5
     assert shared["mapper_multiple_models"] is True
     assert shared["undistortion_blank_pixels"] == 0  # Req 8.6
+
+
+def match_pairs(picks: int, overlap: int, *, quadratic: bool) -> set[tuple[int, int]]:
+    """The pairs (i, j) of `picks` Picks that one sequential_matcher run makes, as COLMAP 4.2.1's
+    pairing gives them: i with i + 1 to i + overlap, or with i + 2^k for k from 0 to overlap − 1
+    when `quadratic`, each only when that Pick exists."""
+    steps = [2**k for k in range(overlap)] if quadratic else list(range(1, overlap + 1))
+    return {(i, i + step) for i in range(picks) for step in steps if i + step < picks}
+
+
+@pytest.mark.parametrize("preset", PRESET_NAMES)
+def test_the_real_match_runs_together_make_exactly_the_reference_solves_pairs(preset: str) -> None:
+    """D6: near_overlap 1 and the Far_Match_Run's far_overlap together pair each Pick with the
+    Picks 1, 2, 4, 8 ... ahead, exactly the pairs of the reference solve's one quadratic run of
+    overlap 25: 1 to 128 ahead for its 200 Picks, and up to 256 ahead for 400."""
+    real = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["cameras"]
+    near, far = real[preset]["near_overlap"], real["far_overlap"]
+    for picks in (2, 3, 17, 200, 257, 400):
+        ours = (match_pairs(picks, near, quadratic=False)
+                | match_pairs(picks, far, quadratic=True))
+        assert ours == match_pairs(picks, REFERENCE_OVERLAP, quadratic=True), picks
+    farthest = max(j - i for i, j in match_pairs(200, far, quadratic=True))
+    assert farthest == 128
 
 
 @pytest.mark.parametrize(("key", "option"), list(TRUE_ONLY_KEYS.items()))

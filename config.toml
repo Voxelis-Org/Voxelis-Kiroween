@@ -709,16 +709,16 @@ undistortion_jpeg_quality = 100
 undistortion_num_threads = -1
 
 [cameras.fast]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.default]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.quality]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 25
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [depth]
 # Longest edge of the depth priors, in pixels. A smaller camera isn't scaled up.
