@@ -104,13 +104,13 @@ def project(point: np.ndarray, the_view: TrainingView) -> tuple[float, float, fl
 
 @pytest.mark.parametrize(("preset", "splats", "budget"), [
     ("fast", 1_000_000, 333_333),
-    ("default", 2_000_000, 500_000),
+    ("default", 1_000_000, 333_333),
     ("quality", 3_000_000, 500_000),
 ])
 def test_the_real_presets_budget_is_a_third_of_their_splats_up_to_backproject_max(
         preset: str, splats: int, budget: int) -> None:
-    """⌊1,000,000 / 3⌋ is 333,333, and a third of 2,000,000 or 3,000,000 is above the real
-    backproject_max of 500,000 (A7). A backproject_max of 0 turns the Back_Projected_Splats off."""
+    """⌊1,000,000 / 3⌋ is 333,333 for fast and default, and a third of 3,000,000 is above the
+    real backproject_max of 500,000 (A7). A backproject_max of 0 turns the Back_Projected_Splats off."""
     real = read_settings(load_config(REAL_CONFIG).step_settings("train", preset), "train", preset)
     assert real.max_splats == splats
     got = back_project_budget(real)
