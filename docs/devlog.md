@@ -524,5 +524,5 @@ The website becomes Splattr on splattr.voxelis.in, built in a normal chat with n
 - **The tour.** The tour walks from stop to stop and never replays the filming: the owner's named stops, or with none, filmed cameras that see far, stand at eye height, look near level and aren't mid-turn, spread by heading and joined in one loop. A* through the walls grid the game builds keeps every leg out of the walls. On the IMG_0653 room, headless Chrome recorded 3,555 frames of the tour, none in or through a solid cube.
 - **The blink.** Samarth saw the live viewer go blurry while moving and flash at every stop. The half-resolution switch resized the canvas whenever the camera started or stopped, and resizing a WebGL canvas clears it. Headless Chrome counted 10 black frames in 30 s of a drag, a walk, the tour and a game round; with the switch gone there were none, at one canvas size.
 - **Pumpkin smash in the IMG_0653 room.** A headless play-through listed 14 problems first, and the game's own commit fixed them: a measured room layout on the tilted floor, a rules page before every level, throws that arc from the crosshair and hit only a target's real shape.
-- **Sarvam out.** Wisp's lines are words on the paper only, and the wisp-voice merge is reverted.
+- **No recorded voice.** Wisp's lines are words on the paper only, and the wisp-voice merge is reverted.
 
