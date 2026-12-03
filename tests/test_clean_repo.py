@@ -72,30 +72,40 @@ REAL_SHARED = {
     "train_ply": "train.ply",
     "clean_ply": "clean.ply",
     "clean_sog": "clean.sog",
+    "frustum_filter": True,
+    "mask_threshold": 128,
     "min_seen_frames": 2,
-    # 0 turns the faint filter off: at 0.005 it removed a faint white wall in a real job.
-    "min_opacity": 0.0,
+    "min_opacity": 0.005,
+    "ply_min_opacity": 0.05,
     "faint_cube_divisions": 128,
     "faint_min_per_cube": 8,
     "faint_min_paint_share": 0.10,
     "extent_trim_percent": 1,
     "neighbours": 8,
     "isolation_ratio": 8.0,
+    "crop_enabled": False,
+    "crop_min_cameras": 8,
+    "crop_stray_camera_factor": 5.0,
+    "crop_max_axis_miss": 0.35,
+    "crop_min_ahead_share": 0.9,
+    "crop_max_axis_condition": 100_000_000,
+    "crop_radius_factor": 3.0,
+    "crop_camera_margin": 1.2,
+    "crop_max_removed_fraction": 0.4,
     "max_removed_fraction": 0.70,
     "min_kept_splats": 10_000,
     "warn_kept_fraction": 0.5,
     "max_source_splats": 8_000_000,
     "max_workers": 4,
-    "splat_transform_timeout_seconds": 3600,
+    "splat_transform_timeout_seconds": 300,
+    "sog_min_opacity": 0.05,
+    "sog_budget_cube_divisions": 32,
+    "sog_projection_batch_splats": 131_072,
 }
-# Each Preset's table: the two Preset_Settings of Req 6.3, with the values Req 6.4 gives them.
-# No Preset keeps higher bands in the Viewer_Copy, because splat-transform's SH compression under
-# -g cpu ran past its hour on the first real job's 912K Gaussians, and with 0 bands it takes
-# seconds. The Clean_Splat keeps every band.
 REAL_PRESETS = {
-    "fast": {"sog_sh_bands": 0, "sh_iterations": 10},
-    "default": {"sog_sh_bands": 0, "sh_iterations": 10},
-    "quality": {"sog_sh_bands": 0, "sh_iterations": 20},
+    "fast": {"sog_sh_bands": 0, "sh_iterations": 10, "sog_max_splats": 600_000, "sog_max_bytes": 12 * 2**20},
+    "default": {"sog_sh_bands": 0, "sh_iterations": 10, "sog_max_splats": 900_000, "sog_max_bytes": 20 * 2**20},
+    "quality": {"sog_sh_bands": 0, "sh_iterations": 20, "sog_max_splats": 1_500_000, "sog_max_bytes": 35 * 2**20},
 }
 # The most Gaussians whose Splat_Data fits in a quarter of the job machine's 8 GB, 2 * 10**9
 # bytes, at 62 float32 properties, or 248 bytes, a Gaussian: 8,064,516 (Req 6.17, A7).
@@ -104,7 +114,7 @@ MOST_SOURCE_SPLATS = 2 * 10**9 // 248
 GPU_NAMES = frozenset({"torch", "torchvision", "gsplat", "cupy", "pycuda", "triton", "nvidia",
                        "cuda"})
 # What a file in splatpipe/clean/ may import, by top-level name (Req 8.5). cloud isn't one.
-CLEAN_MAY_IMPORT = sys.stdlib_module_names | {"numpy", "scipy", "splatpipe"}
+CLEAN_MAY_IMPORT = sys.stdlib_module_names | {"cv2", "numpy", "scipy", "splatpipe"}
 # The GPU packages that neither pyproject.toml nor uv.lock may name (Req 6.11): these names, and
 # any name that starts with nvidia- or cuda-, like the CUDA packages torch's CUDA wheels pull in.
 GPU_PACKAGES = frozenset({"torch", "torchvision", "gsplat", "cupy", "pycuda", "triton"})
@@ -142,7 +152,7 @@ FILES_IN_OUT_PHRASES = (
 # The whole clean section: it names train.ply and binary_little_endian and says every other
 # property is carried through unchanged (Req 9.4), and it says SOG version 2 and 8 GB (Req 9.6).
 SECTION_PHRASES = ("train.ply", "binary_little_endian", "every other property through",
-                   "SOG meta version 2", "8 GB")
+                   "SOG v2", "8 GB")
 # The step list says the clean step is in STEP_LIST as an optional step, by its entry (Req 9.5).
 STEP_LIST_PHRASE = 'StepEntry("clean", "splatpipe.clean", False)'
 # README.md's Install part names npm ci and Node 22 (Req 9.8).
@@ -235,10 +245,7 @@ def says(text: str, phrase: str) -> bool:
 
 # The real config.toml
 
-def test_the_real_clean_section_holds_the_sixteen_shared_and_the_two_preset_settings() -> None:
-    """Req 6.1 to 6.4. Read as tomllib reads it, [clean] holds the sixteen Shared_Settings and its
-    three Preset tables, and each Preset table holds the two Preset_Settings, all with the values
-    of Req 6.4, and nothing else."""
+def test_the_real_clean_section_holds_the_shared_and_preset_settings() -> None:
     assert real_clean_section() == {**REAL_SHARED, **REAL_PRESETS}
 
 
@@ -290,7 +297,7 @@ def test_nothing_under_splatpipe_imports_a_gpu_package() -> None:
     assert found == []
 
 
-def test_splatpipe_clean_imports_only_the_standard_library_numpy_scipy_and_splatpipe() -> None:
+def test_splatpipe_clean_imports_only_the_standard_library_and_cpu_dependencies() -> None:
     """Req 8.5. cloud isn't in the standard library, so an import from cloud/ fails this too."""
     found = [(where, name) for path in sorted(CLEAN.rglob("*.py"))
              for where, name in imports_of(path) if top(name) not in CLEAN_MAY_IMPORT]

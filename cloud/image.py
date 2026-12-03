@@ -209,6 +209,7 @@ for name in {names}; do
 done
 cd {JOB_ROOT}
 uv sync --frozen --no-dev
+"$VENV_PY" -c "import numpy, scipy.optimize, scipy.sparse.csgraph, cv2, PIL.Image"
 
 # 4. ffmpeg 7.1 with the zscale filter, from zimg 3.0.6. The private image may carry ffmpeg's GPL
 #    build because the image is never shared or made public.

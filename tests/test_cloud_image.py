@@ -1028,3 +1028,15 @@ def test_certifi_row_and_rules_line_name_httpx_and_httpcore_and_never_requests()
              if "certifi" in line]
     assert not any("requests" in line.lower() for line in lines)
     assert lines == [CERTIFI_LINE]
+
+
+def test_install_checks_the_plain_wall_methods_cpu_packages_right_after_uv_sync() -> None:
+    """The refine step's vendored method imports only numpy, SciPy and OpenCV (its own test pins
+    that), and the step's wrapper Pillow, all from uv.lock. The build fails unless they import,
+    before anything slow is built, and nothing is installed for them outside uv.lock."""
+    script = _script()
+    check = '"$VENV_PY" -c "import numpy, scipy.optimize, scipy.sparse.csgraph, cv2, PIL.Image"'
+    assert script.count(check) == 1
+    assert (_index(script, "uv sync --frozen --no-dev") < _index(script, check)
+            < _index(script, "git clone --branch release-3.0.6"))
+    assert len(script.encode("utf-8")) <= 16384

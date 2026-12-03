@@ -88,6 +88,7 @@ class Prior:
     inverse_depth: np.ndarray  # (h, w) float32, above 0 where mask is true and 0 elsewhere
     normal: np.ndarray  # (h, w, 3) float32, unit normals in the camera frame, or 0s
     mask: np.ndarray  # (h, w) bool, true exactly at the pixels with a prior
+    weight: float = 1.0  # site fit trust, with legacy fitted priors fully trusted
 
 
 @dataclass(frozen=True)

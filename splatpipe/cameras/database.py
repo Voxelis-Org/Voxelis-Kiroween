@@ -3,7 +3,7 @@
 The Calibration runs on a copy of the Database, so the Database stays as the Match_Runs left it for
 the Incremental_Run (Req 5.1, 5.2). copy_database makes the Calibration_Copy with sqlite3's backup
 API, which copies a consistent database whatever journal files lie beside it (C1). The step calls
-it after the Far_Match_Run has exited, so no COLMAP process has the Database open (Req 2.11). A
+it after the matcher has exited, so no COLMAP process has the Database open (Req 2.11). A
 sqlite3.Error or an OSError, like a full disk, is the Req 11.12 failure, naming the
 Calibration_Copy and the reason.
 
@@ -100,21 +100,23 @@ def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | 
     Calibration exited with 0. With no image pairs, view_graph_calibrator changes no camera, so
     the copy's prior_focal_length is still false. Otherwise it marks the focal length as trusted,
     also when it rejects its estimate and keeps the starting focal length, so a copy whose f is
-    bit for bit the Database's rejected it (F11). RADIAL has one focal parameter, f, which the
-    Calibration reads and writes (F17). The reason completes the Req 5.5 warning,
+    bit for bit the Database's rejected it (F11). OPENCV has separate fx and fy, both checked here. The reason completes the Req 5.5 warning,
     "The focal length calibration <reason>, ...".
     """
     if not after.prior_focal_length:
         return "found no image pairs to calibrate"
-    if _focal_bytes(after) == _focal_bytes(before):
+    focals = _focals(after)
+    if not focals.size or not np.isfinite(focals).all() or not (focals > 0).all():
+        return "returned invalid focal lengths"
+    if focals.tobytes() == _focals(before).tobytes():
         return "rejected its focal length estimate and kept the starting one"
     return None
 
 
-def _focal_bytes(camera: DatabaseCamera) -> bytes:
-    """The bytes of the camera's f, its first param, params[0] (F2, F17), to compare bit for
-    bit."""
-    return np.array(camera.params[:1], dtype=_DOUBLES).tobytes()
+def _focals(camera: DatabaseCamera) -> np.ndarray:
+    """Read both focal parameters for the two-focal-length models."""
+    count = 2 if camera.model_id in (1, 4, 5) else 1
+    return np.array(camera.params[:count], dtype=_DOUBLES)
 
 
 def _open_existing(path: Path) -> sqlite3.Connection:

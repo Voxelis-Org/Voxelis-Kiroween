@@ -17,6 +17,7 @@ Everything is tiny and on the CPU.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,7 @@ import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
-from splatpipe.clean.filters import Kept, run_filters
+from splatpipe.clean.filters import run_filters
 from splatpipe.clean.limits import check_limits
 from splatpipe.clean.unseen import Views, read_views, unseen_keep
 from splatpipe.errors import ExpectedFailure
@@ -167,31 +168,33 @@ def test_a_broken_model_fails_with_the_model_readers_message(tmp_path: Path) -> 
 
 # run_filters and the limits
 
-def test_run_filters_drops_the_unseen_after_the_broken_and_counts_them_next() -> None:
+def test_run_filters_counts_unseen_after_geometry_cleanup() -> None:
     data = gaussians(20)  # a lattice of centres from 0 to 3 in each coordinate
     data["x"][0] = np.nan  # broken
     data["z"][1:16] = -100.0  # behind both frames: 15 of 20 unseen
     # Both frames 10 behind the lattice, so they see all of it, and a z of -100 is behind them.
     frames = views((0.0, 0.0, 10.0), (0.0, 0.0, 10.0))
     counts: dict[str, int] = {}
-    kept = run_filters(data, clean_settings(), counts.__setitem__, views=frames)
-    assert list(counts)[:2] == ["dropped_broken", "dropped_unseen"]
+    # A huge isolation_ratio keeps the 4 seen ones, which sit far from the 15 behind.
+    s = clean_settings(isolation_ratio=1e9)
+    kept = run_filters(data, s, counts.__setitem__, views=frames)
+    assert list(counts)[1:5] == ["dropped_faint", "dropped_isolated", "dropped_crop", "dropped_unseen"]
     assert (counts["dropped_broken"], counts["dropped_unseen"]) == (1, 15)
     assert kept.dropped_unseen == 15 and kept.rows.tolist() == list(range(16, 20))
-    # 16 of 20 dropped, but neither the broken nor the unseen count toward the cap of 70%.
-    assert check_limits(20, kept, clean_settings(warn_kept_fraction=0)) is None
+    # 16 of 20 dropped, but the unseen ones don't count toward the cap of 70%.
+    assert check_limits(20, kept, replace(s, warn_kept_fraction=0)) is None
 
 
 def test_without_views_the_unseen_filter_doesnt_run() -> None:
     counts: dict[str, int] = {}
     kept = run_filters(gaussians(20), clean_settings(), counts.__setitem__)
-    assert "dropped_unseen" not in counts and kept.dropped_unseen == 0
+    assert counts["dropped_unseen"] == kept.dropped_unseen == 0
 
 
-def test_the_limits_failures_name_the_unseen_filters_drops_and_min_seen_frames() -> None:
-    kept = Kept(np.arange(5), dropped_broken=1, dropped_faint=2, dropped_isolated=3,
-                dropped_unseen=89)
-    with pytest.raises(ExpectedFailure) as caught:
-        check_limits(100, kept, clean_settings(min_kept_splats=6))
-    message = str(caught.value)
-    assert "the unseen filter 89" in message and "min_seen_frames" in message
+def test_frustum_filter_can_be_switched_off() -> None:
+    data = gaussians(3)
+    data["z"] = -100.0
+    frames = views((0.0, 0.0, 10.0), (0.0, 0.0, 10.0))
+    kept = run_filters(data, clean_settings(frustum_filter=False), dict().__setitem__, views=frames)
+    assert kept.dropped_unseen == 0
+    assert kept.rows.tolist() == [0, 1, 2]

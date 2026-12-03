@@ -1,39 +1,25 @@
-"""The Broken_Filter: it drops the Gaussians that nothing can draw.
-
-A Gaussian is broken when one of its eleven Required_Properties is a NaN or an infinity, or when
-its rotation quaternion has zero length (Req 2.2). The filter runs first in the Filter_Order, on
-every Gaussian of the Splat_Data, so the Faint_Filter and the Isolated_Filter only ever see finite
-centres, opacities and scales. It reads no field outside REQUIRED, so a NaN or an infinity in a
-colour or another Carried_Property stays, and write_splat carries it into the Clean_Splat
-unchanged (Req 2.3, A11).
-
-From splatpipe, this module imports only splatpipe.clean.ply_read.
-"""
+"""Reject unusable Gaussian rows before measuring geometry or opacity."""
 
 from __future__ import annotations
 
 import numpy as np
 
-from splatpipe.clean.ply_read import REQUIRED
+# The four properties that hold a Gaussian's rotation quaternion.
+_QUATERNION = ("rot_0", "rot_1", "rot_2", "rot_3")
 
 
 def broken_keep(data: np.ndarray) -> np.ndarray:
-    """Which Gaussians of `data` the Broken_Filter keeps, as a bool array with one per Gaussian.
+    """True for each row whose every property is finite and whose quaternion isn't all zero.
 
-    A Gaussian is kept when np.isfinite holds for every field in REQUIRED, which it always does
-    for an integer field, and its quaternion isn't four zeros (Req 2.2). A quaternion's length is
-    0 exactly when all four components are 0.0 or -0.0, so each one is tested with == 0 and
-    nothing is squared: a square overflows float32 for a component above about 1.8e19, which
-    would raise under the tests' error settings. The rule looks at each Gaussian's own
-    Required_Properties alone, so running it again on what it kept keeps every one (Req 2.3,
-    2.19).
-
-    The mask is built in place, one field at a time, so besides it only a few bool temporaries
-    of one byte a Gaussian are alive at once.
+    Every field of the record counts, colours and carried properties included, so a NaN
+    anywhere drops the row. The quaternion is tested one component at a time against 0 (-0.0
+    included), never squared, so no float32 value can overflow or underflow here. Applying the
+    filter to its own survivors keeps them all.
     """
     keep = np.ones(len(data), dtype=bool)
-    for name in REQUIRED:
+    for name in data.dtype.names or ():
         keep &= np.isfinite(data[name])
-    keep &= ~((data["rot_0"] == 0) & (data["rot_1"] == 0) & (data["rot_2"] == 0)
-              & (data["rot_3"] == 0))
-    return keep
+    turns = np.zeros(len(data), dtype=bool)
+    for name in _QUATERNION:
+        turns |= data[name] != 0
+    return keep & turns

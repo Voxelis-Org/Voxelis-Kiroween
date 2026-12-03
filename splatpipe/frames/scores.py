@@ -1,29 +1,7 @@
 """The frame scores and frame sizes, as pure maths on arrays, with no tool and no file.
 
-A frame here is a 2-D uint8 array of brightness from 0 to 255, a scale that is a Fixed_Constant.
-Each Score_Frame gets three scores:
-
-- Sharpness (Req 3.2): the variance of OpenCV's 3 × 3 Laplacian (ksize=1) with OpenCV's default
-  border, which is reflect-101. The kernel and the border are Fixed_Constants. A variance is
-  never below 0.
-- Motion (Req 3.3, 3.4): the mean absolute change in brightness from the Score_Frame before,
-  from the exact integer sum of the changes, so it's never above 255. With no frame before, as
-  for the first Score_Frame, it's 0.
-- Contrast (Req 3.5): the standard deviation of the brightness, from the 256-bin histogram with
-  Python ints. Its numerator is exact, so it's never above 127.5, and a frame that's half 0 and
-  half 255 gives exactly 127.5 (Req 3.7).
-
-The Scorer takes the Score_Frames one at a time, scores each against the one before and then
-keeps a reference to that frame alone. So whatever the stream's length, it holds at most two
-frames: its own previous one and the caller's current one (Req 1.12). It keeps each frame's
-Frame_Time and scores, in the order they came (Req 3.6).
-
-score_shape and pick_size work out sizes from the Displayed_Shape in integers, rounding half up,
-and never give an edge below 1 pixel. The Score_Frame is always score_width wide, so a video
-narrower than that is scaled up for scoring (Req 3.1). The Pick_Size is the video's own size
-when its long edge is at most long_edge, so a Pick is never larger than the video (Req 8.1).
-
-This module imports only numpy, cv2 and the standard library.
+Scoring is streamed at low resolution, score_width wide, and the colour picks use a separate
+long-edge cap.
 """
 
 from __future__ import annotations
@@ -31,7 +9,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
 # The 0 to 255 brightness scale, a Fixed_Constant: each histogram bin's level and its square.
@@ -40,8 +17,21 @@ _SQUARES = _LEVELS * _LEVELS
 
 
 def sharpness(frame: np.ndarray) -> float:
-    """The variance of the frame's Laplacian: OpenCV's 3 × 3 kernel with its default border."""
-    return float(cv2.Laplacian(frame, cv2.CV_64F, ksize=1).var())
+    """How sharp a grey frame is: the spread of its Laplacian over the interior.
+
+    The four-neighbour Laplacian (centre −4, the four edge neighbours 1, corners 0) is worked out
+    in float64 at every pixel whose four neighbours are all inside the frame, and the result is
+    the population variance of those values. A frame under 3 pixels on either side has no such
+    pixel and scores 0.
+    """
+    rows, cols = frame.shape[:2]
+    if rows < 3 or cols < 3:
+        return 0.0
+    grey = np.asarray(frame, dtype=np.float64)
+    centre = grey[1:-1, 1:-1]
+    response = (grey[:-2, 1:-1] + grey[2:, 1:-1] + grey[1:-1, :-2] + grey[1:-1, 2:]
+                - 4.0 * centre)
+    return float(response.var())
 
 
 def motion(previous: np.ndarray | None, frame: np.ndarray) -> float:
@@ -108,12 +98,15 @@ class Scorer:
 
 
 def score_shape(width: int, height: int, score_width: int) -> tuple[int, int]:
-    """The Score_Frame's (width, height) for a Displayed_Shape of width × height (Req 3.1).
+    """The Score_Frame's (width, height) for a Displayed_Shape of width × height, never wider
+    than the video.
 
-    The width is score_width, even for a narrower video, which is scaled up for scoring. The
-    height is height × score_width / width, rounded half up, and at least 1.
+    The width is min(score_width, width), so a portrait video is score_width wide too. The
+    height keeps the shape and is rounded (half to even) to an even number of at least 2.
     """
-    return score_width, _scaled_edge(height, score_width, width)
+    out_width = min(score_width, width)
+    half_height = round(height * out_width / width / 2)
+    return out_width, max(2, 2 * half_height)
 
 
 def pick_size(width: int, height: int, long_edge: int) -> tuple[int, int]:

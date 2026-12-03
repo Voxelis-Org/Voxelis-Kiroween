@@ -186,6 +186,44 @@ def test_cap_deadline_is_start_plus_cap_minus_margin(
     assert os.environ[CAP_DEADLINE_ENV] == expected
 
 
+@pytest.mark.parametrize(("boot_offset", "expect_boot"), [
+    (timedelta(minutes=-3), True),   # the User_Data's, set at boot 3 minutes earlier, wins
+    (timedelta(minutes=5), False),   # a later bootstrap value never moves the deadline later
+], ids=["bootstrap earlier", "bootstrap later"])
+def test_the_cap_deadline_is_the_earlier_of_the_bootstraps_and_the_runners(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new_job: Callable[..., str],
+        boot_offset: timedelta, expect_boot: bool) -> None:
+    uv_hash, package_hash = fake_repo(tmp_path, monkeypatch)
+    set_machine_env(monkeypatch, uv_hash=uv_hash, package_hash=package_hash)
+    cc = cloud_config()
+    runners = START + timedelta(minutes=cc.preset_plan("fast").cap_minutes - cc.upload_margin_minutes)
+    boots = runners + boot_offset
+    # The User_Data's own format: `date -u +%Y-%m-%dT%H:%M:%SZ`.
+    monkeypatch.setenv(CAP_DEADLINE_ENV, boots.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    run_cloud_job(new_job(), aws=FakeAws(), config=load_config(), cloud_config=cc,
+                  steps=fake_steps(True), now=clock(START, START + timedelta(seconds=90)),
+                  shutdown=lambda: None)
+
+    assert datetime.fromisoformat(os.environ[CAP_DEADLINE_ENV]) == (boots if expect_boot else runners)
+
+
+@pytest.mark.parametrize("value", ["soon", "2026-11-20T01:50:00"], ids=["not a time", "no offset"])
+def test_a_bad_bootstrap_deadline_is_a_cloud_error_and_still_powers_off(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new_job: Callable[..., str],
+        value: str) -> None:
+    uv_hash, package_hash = fake_repo(tmp_path, monkeypatch)
+    set_machine_env(monkeypatch, uv_hash=uv_hash, package_hash=package_hash)
+    monkeypatch.setenv(CAP_DEADLINE_ENV, value)
+    shutdowns: list[int] = []
+
+    with pytest.raises(CloudError, match=CAP_DEADLINE_ENV):
+        run_cloud_job(new_job(), aws=FakeAws(), config=load_config(), cloud_config=cloud_config(),
+                      steps=fake_steps(True), now=clock(START), shutdown=lambda: shutdowns.append(1))
+
+    assert shutdowns == [1]
+
+
 # The log redaction (Req 10.10)
 
 def test_uploaded_text_logs_are_redacted_and_json_reports_are_byte_for_byte(

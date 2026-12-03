@@ -9,14 +9,15 @@ an ExpectedFailure that says what the Undistortion got wrong and to run the step
 keeps a camera's own model when every distortion parameter came out within 1e-8 of 0 (F9). The
 settings check keeps mapper_ba_refine_extra_params and global_mapper_ba_refine_extra_params true
 (Req 12.16, D20), so the refusal of a camera that isn't PINHOLE says only that COLMAP keeps a
-camera's own model when its distortion came out as 0, and to run the step again (C8). From the
-Final_Model's RADIAL camera, f, cx, cy, k1, k2, the Undistorted_Camera has fx = fy = f (F18).
+camera's own model when its distortion came out as 0, and to run the step again (C8). The one
+exception is an OPENCV camera kept that way, which normalize_pinhole writes as the same PINHOLE
+camera. From an OPENCV Final_Model, the PINHOLE camera keeps its own fx and fy, which may differ.
 
 With mask_used, COLMAP's image_undistorter_standalone warps the Mask the same way, the Mask_Warp
 (Req 8.3). It reads one line per image from its input file: a name, a model name, a width, a
-height and the parameters (F8). mask_camera_line gives that line for the Final_Model's RADIAL or
-RADIAL_FISHEYE camera, as the Final_Model holds it before the Undistortion, with its five
-parameters f, cx, cy, k1, k2. The line's name is MASK, the Mask's file, which the Mask_Warp reads
+height and the parameters (F8). mask_camera_line gives that line for the Final_Model's camera
+(OPENCV, OPENCV_FISHEYE, RADIAL or RADIAL_FISHEYE), as the Final_Model holds it before the
+Undistortion, with all its parameters. The line's name is MASK, the Mask's file, which the Mask_Warp reads
 from work/frames/ and writes under the same name into colmap/mask_undistorted/. Each parameter is
 written with repr(float), the shortest text that reads back as the same double. With the same
 camera and the same undistortion settings, the Mask_Warp gives the Undistorted_Camera's size
@@ -42,6 +43,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -52,6 +54,11 @@ from splatpipe.errors import ExpectedFailure
 from splatpipe.frames.files import MASK
 
 _PINHOLE = "PINHOLE"  # Fixed_Constant: the Undistorted_Camera's model, and the Levelled_Model's
+_PINHOLE_ID = 1  # PINHOLE's COLMAP model id (F2)
+_OPENCV = "OPENCV"  # the normal Camera_Model, whose first four parameters are PINHOLE's
+# COLMAP's Camera::IsUndistorted: a camera whose every distortion parameter is within this of 0
+# isn't warped, and keeps its own model (F9). A COLMAP constant, not a setting.
+_UNDISTORTED_LIMIT = 1e-8
 # The Undistorted_Mask's two values, Fixed_Constants: black tells the training loss to ignore a
 # pixel, and white tells it to use it (D10).
 _IGNORE = np.uint8(0)
@@ -64,6 +71,25 @@ _KEPT_MODEL = ("COLMAP keeps a camera's own model when the camera's distortion c
                "Run the step again.")
 
 
+def normalize_pinhole(model: Model) -> Model:
+    """`model`, with a lone OPENCV camera that COLMAP kept unwarped written as its PINHOLE.
+
+    COLMAP keeps a camera's own model when every distortion parameter is within
+    _UNDISTORTED_LIMIT of 0 (F9). An OPENCV camera's first four parameters are PINHOLE's fx, fy,
+    cx, cy, so such a camera is the same pinhole camera, and the step goes on with it. Any other
+    model is given back as it is, for check_undistorted to judge.
+    """
+    if len(model.cameras) != 1:
+        return model
+    camera = model.cameras[0]
+    distortion = camera.params[4:]
+    if (CAMERA_MODELS[camera.model_id][0] == _OPENCV
+            and all(abs(value) <= _UNDISTORTED_LIMIT for value in distortion)):
+        camera = replace(camera, model_id=_PINHOLE_ID, params=camera.params[:4])
+        return replace(model, cameras=(camera,))
+    return model
+
+
 def check_undistorted(model: Model, placed: Collection[str], images: Path) -> Camera:
     """The Undistorted_Camera of `model`, the Undistorted_Model, once it passes the Req 8.2
     checks.
@@ -73,7 +99,7 @@ def check_undistorted(model: Model, placed: Collection[str], images: Path) -> Ca
     is PINHOLE, every image uses it, the image names are exactly `placed`, and images/<name> is a
     file for each image. The first check that fails is the Req 8.2 failure, and the refusal of a
     camera that isn't PINHOLE says that COLMAP keeps a camera's own model when its distortion
-    came out as 0 (C8). From a RADIAL Final_Model, the camera it gives has fx = fy (F18).
+    came out as 0 (C8). The PINHOLE camera may have independent fx and fy.
     """
     if len(model.cameras) != 1:
         raise _wrong(f"wrote {len(model.cameras)} cameras into the undistorted model, but it "
@@ -83,6 +109,9 @@ def check_undistorted(model: Model, placed: Collection[str], images: Path) -> Ca
     if name != _PINHOLE:
         raise ExpectedFailure(f"{_UNDISTORTER} left the camera as {name}, but it should turn it "
                               f"into a {_PINHOLE} camera with no distortion. {_KEPT_MODEL}")
+    fx, fy, cx, cy = camera.params
+    if not np.isfinite((fx, fy, cx, cy)).all() or min(fx, fy) <= 0:
+        raise _wrong("wrote an undistorted camera with invalid intrinsics")
     for image in model.images:
         if image.camera_id != camera.camera_id:
             raise _wrong(f"gave the image {image.name} the camera id {image.camera_id}, but the "
@@ -96,14 +125,14 @@ def check_undistorted(model: Model, placed: Collection[str], images: Path) -> Ca
 
 
 def mask_camera_line(camera: Camera) -> str:
-    """The Mask_Warp's input line for `camera`, the Final_Model's RADIAL or RADIAL_FISHEYE camera
-    as the Final_Model holds it before the Undistortion (Req 8.3, F8):
-    "mask.png <MODEL> <width> <height> <p1> … <pN>", then a newline, like
-    "mask.png RADIAL 320 240 259.7 160.0 120.0 0.01 -0.002" with full precision.
+    """The Mask_Warp's input line for `camera`, the Final_Model's camera as the Final_Model holds
+    it before the Undistortion (Req 8.3, F8): "mask.png <MODEL> <width> <height> <p1> … <pN>",
+    then a newline, like "mask.png OPENCV 320 240 259.7 262.1 160.0 120.0 0.01 -0.002 0.0 0.0"
+    with full precision.
 
     The name is MASK, the Mask's file in work/frames/, the model is the camera's model name, and
-    each parameter, f, cx, cy, k1, k2 in that order, is written with repr(float), the shortest
-    text that reads back as the same double.
+    each parameter, in the model's own order, is written with repr(float), the shortest text that
+    reads back as the same double.
     """
     name, _ = CAMERA_MODELS[camera.model_id]
     params = (repr(float(param)) for param in camera.params)

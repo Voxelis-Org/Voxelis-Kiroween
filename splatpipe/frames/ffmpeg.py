@@ -22,6 +22,8 @@ decode runs one Decode_Pass, with the command decode_command gives:
   the microsecond, so ffmpeg's cut always holds the Used_Part. The FrameGate then makes the exact
   cut, start <= Frame_Time < end, and drops a frame whose time is missing (NOPTS) or isn't after
   the last time it kept, so the Frame_Times strictly increase (Req 1.4, 1.6).
+- A colour pass with pick times starts with select_filter, so only the picks' frames are
+  scaled and tone mapped. ffmpeg still decodes every frame of the Used_Part.
 - scale=W:H,setsar=1 gives every frame the plan's exact size, so each frame on the pipe has a
   known byte count. format=gray gives the Score_Frames and format=bgr24 the Picks' colours.
 - A plan with a ToneMap gets tone_map_filter's text after setsar=1 and before the format. So the
@@ -76,8 +78,9 @@ _NO_TIME = "a frame came without its time"
 _PART_FRAME = "the output ended inside a frame"
 _SHOWINFO = "[Parsed_showinfo_"  # how every line that ffmpeg's showinfo filter logs starts
 # A showinfo frame line: the filter's log context, then n:, pts: and pts_time:, which it captures.
-_FRAME_LINE = re.compile(r"\[Parsed_showinfo_[0-9]+ @ [^\]]*\]\s+n:\s*[0-9]+\s+pts:\s*\S+\s+"
+_FRAME_LINE = re.compile(r"\[Parsed_showinfo_[0-9]+ @ [^\]]*\]\s+n:\s*[0-9]+\s+pts:\s*(\S+)\s+"
                          r"pts_time:(\S+)")
+_TIME_BASE = re.compile(r"config in time_base:\s*([0-9]+)/([1-9][0-9]*)")
 _ASPECT = re.compile(r"([0-9]+):([0-9]+)")  # a sample aspect ratio N:M, like 4:3
 _MICROS = 1_000_000  # microseconds in a second
 
@@ -174,12 +177,19 @@ def seek_text(seconds: float, *, up: bool = False) -> str:
     return f"{whole // _MICROS}.{whole % _MICROS:06d}"
 
 
-# The Tone_Map's filters, a Fixed_Constant with the hable curve and the BT.709 names. zscale makes
-# the light linear, with npl nits as the nominal peak, and moves it to the BT.709 primaries in
-# float RGB. tonemap brings it into SDR with the hable curve, desaturating bright highlights by
-# desat. zscale then gives BT.709 video in TV range. Config gives npl and desat (A13).
-TONE_MAP = ("zscale=t=linear:npl={npl},format=gbrpf32le,zscale=p=bt709,"
-            "tonemap=tonemap=hable:desat={desat},zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+# The Tone_Map's filters, a Fixed_Constant filled in by tone_map_filter with transfer, npl and
+# desat. The input transfer (HLG or PQ), BT.2020 primaries and the BT.2020 non-constant matrix
+# are named explicitly, so zscale never has to guess them from the stream's tags. Linear light
+# goes to planar float RGB, is moved to BT.709 primaries, tone mapped with the hable curve, given
+# the BT.709 transfer and ends as planar 8-bit RGB for the pass's own format filter.
+TONE_MAP = ",".join((
+    "zscale=tin={transfer}:pin=bt2020:min=bt2020nc:t=linear:npl={npl}",
+    "format=gbrpf32le",
+    "zscale=p=bt709",
+    "tonemap=tonemap=hable:desat={desat}",
+    "zscale=t=bt709",
+    "format=gbrp",
+))
 
 
 @dataclass(frozen=True)
@@ -188,6 +198,7 @@ class ToneMap:
 
     npl: float  # tonemap_npl: the nominal peak brightness, in nits, that zscale maps from
     desat: float  # tonemap_desat: how much tonemap desaturates bright highlights, 0 for none
+    transfer: str = "arib-std-b67"  # ffprobe name for the input transfer
 
 
 def tone_map_filter(tone_map: ToneMap) -> str:
@@ -196,7 +207,8 @@ def tone_map_filter(tone_map: ToneMap) -> str:
     Each number is written as repr(float(value)), like 100.0, 0.25 or 1e-05. ffmpeg reads that as
     a plain number, and it never holds the : or , that would end a filter option.
     """
-    return TONE_MAP.format(npl=repr(float(tone_map.npl)), desat=repr(float(tone_map.desat)))
+    return TONE_MAP.format(transfer=tone_map.transfer, npl=repr(float(tone_map.npl)),
+                           desat=repr(float(tone_map.desat)))
 
 
 @dataclass(frozen=True)
@@ -212,6 +224,11 @@ class DecodePlan:
     height: int
     colour: bool  # bgr24 when True, gray when False
     tone_map: ToneMap | None = None  # None: decode without the Tone_Map
+    pick_times: tuple[float, ...] = ()  # empty for the scoring pass
+    # How far, in seconds, a frame's time may lie from a pick time for select to let it through.
+    # The frames step gives 0.45 of the smallest gap between the score pass's frames, so only the
+    # pick's own frame lies that near, whatever precision ffmpeg prints times with.
+    pick_tolerance: float = 0.0
 
 
 def decode_command(plan: DecodePlan) -> list[str]:
@@ -221,7 +238,9 @@ def decode_command(plan: DecodePlan) -> list[str]:
     """
     pixels = "bgr24" if plan.colour else "gray"
     tone_map = [] if plan.tone_map is None else [tone_map_filter(plan.tone_map)]
-    filters = [f"scale={plan.width}:{plan.height}", "setsar=1", *tone_map, f"format={pixels}",
+    select = [_select_filter(plan)] if plan.pick_times else []
+    filters = [*select, f"scale={plan.width}:{plan.height}", "setsar=1", *tone_map,
+               f"format={pixels}",
                "showinfo=checksum=0"]
     return ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", "info",
             "-ss", seek_text(plan.start), "-to", seek_text(plan.end, up=True),
@@ -229,6 +248,35 @@ def decode_command(plan: DecodePlan) -> list[str]:
             "-map", f"0:{plan.stream_index}", "-an", "-sn", "-dn",
             "-vf", ",".join(filters),
             "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
+
+
+def select_filter(pick_times: tuple[float, ...], start: float, tolerance: float) -> str:
+    """The select filter that keeps only the frames at `pick_times`, so the colour pass scales and
+    tone maps the picks alone.
+
+    Both passes use the same seek and stream, so select's t, the frame's time on the clock after
+    -ss, is a pick's Frame_Time less the -ss value. A frame passes when its t lies less than
+    `tolerance` from one of those. The FrameGate and the frames step's exact match on Frame_Time
+    then decide which frames are picks, so a tolerance only needs to keep out the frames next to
+    a pick. Each number is repr(float), which ffmpeg's expressions read as the same number.
+    """
+    offset = float(seek_text(start))
+    checks = (f"lt(abs(t-{time - offset!r}),{float(tolerance)!r})" for time in pick_times)
+    return "select='" + "+".join(checks) + "'"
+
+
+def pick_tolerance(times: np.ndarray) -> float:
+    """The colour pass's select tolerance: 0.45 of the smallest gap between the score pass's
+    Frame_Times, which strictly increase, so no other frame of the pass lies that near a pick.
+    With one frame there's no neighbour to keep out, and it's 1 s."""
+    if times.size < 2:
+        return 1.0
+    return 0.45 * float(np.diff(times).min())
+
+
+def _select_filter(plan: DecodePlan) -> str:
+    """The plan's select filter, from its pick times, start and tolerance."""
+    return select_filter(plan.pick_times, plan.start, plan.pick_tolerance)
 
 
 class NotAFrame(enum.Enum):
@@ -241,7 +289,7 @@ class NotAFrame(enum.Enum):
 NOT_A_FRAME: Final = NotAFrame.NOT_A_FRAME
 
 
-def parse_frame_time(line: str) -> float | None | NotAFrame:
+def parse_frame_time(line: str, time_base: Fraction | None = None) -> float | None | NotAFrame:
     """The pts_time of a showinfo frame line, None when it's NOPTS, or NOT_A_FRAME.
 
     A frame line starts with the Parsed_showinfo_<n> log context and holds n:, pts: and
@@ -251,10 +299,12 @@ def parse_frame_time(line: str) -> float | None | NotAFrame:
     match = _FRAME_LINE.match(line)
     if match is None:
         return NOT_A_FRAME
-    if match[1] == "NOPTS":
+    if match[2] == "NOPTS":
         return None
     try:
-        return float(match[1])
+        if time_base is not None:
+            return float(int(match[1]) * time_base)
+        return float(match[2])
     except ValueError:
         return NOT_A_FRAME
 
@@ -367,10 +417,13 @@ class _StderrReader:
 
     def _read(self) -> None:
         """Read every line of stderr, decoded as UTF-8 with bytes that aren't UTF-8 replaced."""
+        time_base = None
         try:
             for raw in self._stderr:
                 line = raw.decode("utf-8", errors="replace").strip()
-                time = parse_frame_time(line)
+                if line.startswith(_SHOWINFO) and (match := _TIME_BASE.search(line)):
+                    time_base = Fraction(int(match[1]), int(match[2]))
+                time = parse_frame_time(line, time_base)
                 if time is not NOT_A_FRAME:
                     self.times.put(time)
                 elif line and not line.startswith(_SHOWINFO):

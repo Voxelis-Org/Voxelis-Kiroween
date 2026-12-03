@@ -2,11 +2,15 @@ r"""A stand-in for splat-transform, which the clean step's tests run in place of
 
 A test gives export_sog a find that returns (sys.executable, this file), so export_sog runs this
 script with the argument list it builds for splat-transform, through the real subprocess call,
-its timeout, its kill and its decoding, on a machine with no Node (Req 10.6). The script ignores
-every argument but the last, the .sog it was told to write, and does what FAKE_SPLAT_TRANSFORM in
-its environment says:
+its timeout, its kill and its decoding, on a machine with no Node (Req 10.6). The script reads
+only the last argument, the .sog it was told to write, plus, in ok mode, the input PLY and the
+opacity filter, and does what FAKE_SPLAT_TRANSFORM in its environment says:
 
-- ok writes OK_BYTES, a few bytes, to the .sog and exits with 0.
+- ok exits with 0 after writing the .sog. When one of the arguments is a readable PLY, the .sog
+  is a minimal SOG v2 bundle made from it, as splat-transform 3.8.0 lays one out: meta.json with
+  version 2 and the count left after any `--filter-value opacity,gte,X`, and non-empty
+  textures, the sh0 one a PNG whose alpha is each kept opacity times 255, truncated. Otherwise
+  it's OK_BYTES, a few bytes.
 - fail prints FAIL_CHARS characters of lines, with \r progress redraws and colour codes, to stdout
   and stderr both, as real tools do, and exits with FAIL_EXIT_CODE. Its very last line is
   LAST_LINE, on stderr, in plain text.
@@ -26,9 +30,14 @@ can import its constants. Its name doesn't start with test_, so pytest doesn't c
 """
 
 import itertools
+import json
+import math
 import os
+import struct
 import sys
 import time
+import zipfile
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
@@ -90,6 +99,73 @@ def fail_output() -> list[tuple[Stream, str]]:
     return output
 
 
+def write_ok(argv: list[str], target: Path) -> None:
+    """Write ok's .sog: a minimal SOG v2 bundle from the PLY among `argv`, or OK_BYTES."""
+    source = next((Path(arg) for arg in argv[:-1] if arg.endswith(".ply") and Path(arg).is_file()),
+                  None)
+    if source is None:
+        target.write_bytes(OK_BYTES)
+        return
+    alphas = kept_alphas(source, opacity_floor(argv))
+    names = {"means": ["means_l.webp", "means_u.webp"], "scales": ["scales.webp"],
+             "quats": ["quats.webp"], "sh0": ["sh0.webp"]}
+    meta = {"version": 2, "count": len(alphas),
+            **{key: {"files": files} for key, files in names.items()}}
+    # A fixed time stamp on every member, so the same input always gives the same bytes, as the
+    # real CLI's output does, however the test's two runs straddle the zip's 2-second clock.
+    def member(name: str) -> zipfile.ZipInfo:
+        return zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+
+    with zipfile.ZipFile(target, "w") as bundle:
+        bundle.writestr(member("meta.json"), json.dumps(meta))
+        for key, files in names.items():
+            for name in files:
+                bundle.writestr(member(name),
+                                rgba_png(alphas if key == "sh0" else [255] * len(alphas)))
+
+
+def opacity_floor(argv: list[str]) -> float | None:
+    """The X of `--filter-value opacity,gte,X` in `argv`, or None."""
+    for flag, value in zip(argv, argv[1:]):
+        name, _, rest = value.partition(",")
+        if flag in ("--filter-value", "-V") and name == "opacity" and rest.startswith("gte,"):
+            return float(rest[4:])
+    return None
+
+
+def kept_alphas(source: Path, floor: float | None) -> list[int]:
+    """The alpha bytes of the Gaussians in the float-only binary PLY `source` that the filter
+    keeps: the stored logit at least logit(floor), compared in double precision, then the
+    sigmoid times 255 truncated, as splat-transform 3.8.0 does."""
+    data = source.read_bytes()
+    end = data.index(b"end_header\n") + len(b"end_header\n")
+    lines = data[:end].decode("ascii").splitlines()
+    count = next(int(line.split()[2]) for line in lines if line.startswith("element vertex"))
+    names = [line.split()[2] for line in lines if line.startswith("property")]
+    column = names.index("opacity")
+    cutoff = -math.inf if floor is None else math.log(floor / (1 - floor))
+    rows = struct.iter_unpack(f"<{len(names)}f", data[end:end + 4 * len(names) * count])
+    logits = [row[column] for row in rows]
+    return [int(255 / (1 + math.exp(-logit))) for logit in logits if logit >= cutoff]
+
+
+def rgba_png(alphas: list[int]) -> bytes:
+    """An RGBA PNG holding one texel per value of `alphas`, grey with that alpha, in rows of a
+    square-ish texture whose spare texels are 0."""
+    width = max(1, math.ceil(math.sqrt(len(alphas))))
+    height = max(1, math.ceil(len(alphas) / width))
+    texels = [*alphas, *[0] * (width * height - len(alphas))]
+    raw = b"".join(b"\0" + b"".join(bytes((128, 128, 128, a)) for a in texels[y * width:(y + 1) * width])
+                   for y in range(height))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+
 def refuse(problem: str) -> int:
     """Print one line on stderr that names this script and the problem, and give
     USAGE_EXIT_CODE."""
@@ -111,7 +187,7 @@ def main(argv: list[str]) -> int:
     target = Path(argv[-1])
     match mode:
         case "ok":
-            target.write_bytes(OK_BYTES)
+            write_ok(argv, target)
         case "fail":
             for stream, text in fail_output():
                 say(stream, text)

@@ -29,6 +29,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ class Pick:
 
     number: int  # its Pick_Number, its place in time order from 0
     file: str  # pick_name(number), like "000000.jpg", its name in both images/ and grey/
+    seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -168,7 +170,11 @@ def _pick(check: _Check, entry: object, name: str) -> Pick:
     if file != expected:
         raise check.refused(f"In the frames record {check.record}, {name}.file is {file!r}, but "
                             f"it must be {expected!r}, the frames step's name for pick {number}.")
-    return Pick(number=number, file=file)
+    seconds = entry.get("seconds")  # Older records and synthetic fixtures may omit times.
+    if seconds is not None and (type(seconds) not in (int, float) or seconds < 0 or
+                                not math.isfinite(seconds)):
+        raise check.wrong(f"{name}.seconds", "a finite capture time in seconds, 0 or more")
+    return Pick(number=number, file=file, seconds=seconds)
 
 
 def _read_record(record: Path, job_id: str) -> object:

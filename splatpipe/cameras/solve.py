@@ -1,50 +1,4 @@
-"""The solve flow: COLMAP's extraction, matching, calibration and mapping, the one Fallback and the
-Placed_Check, up to the Final_Model, read whole.
-
-solve is the small state machine of the design's "The solve flow". Each state runs at most one
-COLMAP_Command through the runner it's given, colmap.run_colmap in the step and a stand-in in the
-tests, and the RunResult, with the files the command wrote, decides the next state. The commands
-run one at a time, each after the one before has returned, and none runs twice or is retried
-(Req 2.11, 2.12):
-
-1. The Feature_Extraction, then the Near_Match_Run and the Far_Match_Run on the same Database.
-2. For RADIAL, the Calibration_Copy, then the Calibration on it, so the Database stays as the
-   Match_Runs left it (Req 5.1, 5.2). A non-zero exit, a crash included, a rejected camera and no
-   image pairs are each a Failed_Calibration (Req 5.4, A3). After an exit of 0, the copy's camera
-   row next to the Database's tells the last two from a Calibration that worked (O5). For
-   RADIAL_FISHEYE there's no Calibration, because view_graph_calibrator skips fisheye cameras
-   (F17), only the Req 5.3 warning.
-3. Unless the Calibration failed, the Global_Run: on the Calibration_Copy for RADIAL, and on the
-   Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9). It gives up on a non-zero exit, a crash
-   included, on an exit of 0 with no Model, and on a Kept_Model that fails the Placed_Check
-   (Req 6.3 to 6.5).
-4. After a Failed_Calibration, with the Req 5.5 warning, or when the Global_Run gives up, with the
-   Req 6.7 warning, the Fallback: the one Incremental_Run, on the Database (Req 5.5, 6.6, 6.7).
-   Its non-zero exit fails the step with the Filming_Advice (Req 6.10), and when it writes no
-   Model, the Final_Model counts 0 Placed_Frames (Req 6.11).
-5. The Final_Model is the Kept_Model of the run that made it (Req 6.9). One that fails the
-   Placed_Check is the Placed_Failure, before any Undistortion (Req 7.2, 7.3). Otherwise it's read
-   whole and given back.
-
-Every command goes through run_timed, which caps its Time_Limit at the seconds left before the
-Cap_Deadline in solve's `deadline` just before it starts, and fails the step with no process
-started when no time is left (Req 17.3 to 17.5, C13, C14). A Timeout of any command fails the step
-with no Fallback, with the Req 2.8 message under its key's limit and the Req 17.6 message under a
-limit the Cap_Deadline set (C15), and so does a non-zero exit of the extractor or of a Match_Run
-(Req 2.9). Each command's timing is added as soon as the command returns, whatever its result.
-The stage timings matching and mapping are added when their blocks finish, so a failed report
-holds the failing command's timing but not its stage's (Req 13.2, 13.3). Each count is added as an
-int (Req 13.1, 13.4).
-
-kept_model and placed_needed are pure, and model_counts reads each Model's images.bin. The
-Kept_Model has the most Placed_Frames, and the lowest Model number among those with as many
-(Req 6.8). The Placed_Check needs placed_needed Placed_Frames, worked out with the exact fraction
-of min_placed_share, so 0.3 of 10 Picks needs exactly 3 (Req 7.1, C7). An image counts as a
-Placed_Frame when its name is a Pick's file (C11).
-
-From splatpipe, this module imports only splatpipe.errors and the step's colmap, commands,
-database, frames_input, model and settings.
-"""
+"""Run matching, focal calibration and mapping with Voxelis’s incremental rescue."""
 
 from __future__ import annotations
 
@@ -61,8 +15,9 @@ from typing import Literal, Protocol
 
 from splatpipe.cameras import commands
 from splatpipe.cameras.colmap import NO_DEADLINE, ColmapRun, Deadline, RunResult, capped, exit_text
-from splatpipe.cameras.commands import RADIAL_FISHEYE, Paths
+from splatpipe.cameras.commands import FISHEYE_MODELS, OPENCV_FISHEYE, Paths
 from splatpipe.cameras.database import calibration_failure, copy_database, read_camera
+from splatpipe.cameras.diagnostics import registration_diagnostics, report_registration
 from splatpipe.cameras.frames_input import FramesInput
 from splatpipe.cameras.model import Model, read_images, read_model
 from splatpipe.cameras.settings import CamerasSettings
@@ -78,9 +33,9 @@ _FILMING_ADVICE = ("Film the place again: move slower, hold the phone steadier, 
                    "between views, and film surfaces with more texture. Then make a new job "
                    "from the new video.")
 # The warnings of the mapping stage (Req 5.3, 5.5, 6.7).
-_FISHEYE = ("The camera model is RADIAL_FISHEYE, so the focal length calibration was skipped, "
+_FISHEYE = ("The camera model is {model}, so the focal length calibration was skipped, "
             "because COLMAP's view_graph_calibrator only fits pinhole cameras. The fisheye "
-            "camera starts from fisheye_fov_degrees = {degrees} in [cameras].")
+            "camera starts from {prior} in [cameras].")
 _CALIBRATION_FAILED = ("The focal length calibration {reason}, so the global mapper didn't run "
                        "and the incremental mapper ran instead.")
 _GLOBAL_GAVE_UP = "The global mapper {reason}, so the incremental mapper ran instead."
@@ -229,22 +184,23 @@ def solve(report: Report, run: Callable[[ColmapRun], RunResult], cfg: CamerasSet
     run_or_fail(report, run, commands.feature_extractor(cfg, frames, paths, env),
                 deadline=deadline)
     with timed(report, "matching"):
-        run_or_fail(report, run, commands.sequential_matcher(cfg, paths, env, far=False),
-                    deadline=deadline)
-        run_or_fail(report, run, commands.sequential_matcher(cfg, paths, env, far=True),
+        run_or_fail(report, run, commands.sequential_matcher(cfg, paths, env),
                     deadline=deadline)
     with timed(report, "mapping"):
         return _mapping(_Flow(report, run, cfg, frames, paths, env, deadline))
 
 
 def _mapping(flow: _Flow) -> Solved:
-    """The mapping stage, steps 2 to 5 of the module's list: the Calibration for RADIAL, or the
-    Req 5.3 warning for RADIAL_FISHEYE, then the mappers, then the Final_Model."""
-    calibration_ran = flow.cfg.camera_model != RADIAL_FISHEYE
+    """The mapping stage: the Calibration for the perspective models, OPENCV and RADIAL, or the
+    Req 5.3 warning for the fisheye models, then the mappers, then the Final_Model."""
+    calibration_ran = flow.cfg.camera_model not in FISHEYE_MODELS
     if calibration_ran:
         failure, database = _calibrate(flow), flow.paths.calibrated
     else:
-        flow.report.add_warning(_FISHEYE.format(degrees=flow.cfg.fisheye_fov_degrees))
+        prior = ("fisheye_focal_width_ratio" if flow.cfg.camera_model == OPENCV_FISHEYE
+                 else "fisheye_fov_degrees")
+        flow.report.add_warning(_FISHEYE.format(model=flow.cfg.camera_model,
+                                                prior=f"{prior} = {getattr(flow.cfg, prior)}"))
         failure, database = None, flow.paths.database
     mapper, models, fallback_reason = _mappers(flow, failure, database)
     final, folder, model = _final_model(flow, mapper, models)
@@ -352,10 +308,13 @@ def _final_model(flow: _Flow, mapper: Literal["global", "incremental"],
     flow.report.add_count("models_found", len(models))
     flow.report.add_count("placed_frames", placed)
     needed = flow.needed()
+    output = flow.paths.global_models if from_global else flow.paths.incremental_models
     if kept is None or placed < needed:
+        images = () if kept is None else read_images(output / str(kept.number) / _IMAGES)
+        names = {image.name for image in images if image.name in flow.frames.numbers}
+        report_registration(flow.report, registration_diagnostics(flow.frames, names))
         raise ExpectedFailure(f"Only {placed} of the {len(flow.frames.picks)} picks could be "
                               f"placed, but the step needs at least {needed}. {_FILMING_ADVICE}")
-    output = flow.paths.global_models if from_global else flow.paths.incremental_models
     folder = output / str(kept.number)
     model = read_model(folder)
     flow.report.add_count("points3d", len(model.points.ids))

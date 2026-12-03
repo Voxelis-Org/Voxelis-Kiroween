@@ -130,6 +130,20 @@ def read_splat(header: PlyHeader) -> np.ndarray:
     return data
 
 
+def read_column(header: PlyHeader, name: str) -> np.ndarray:
+    """One vertex property of `header`'s file, as a new native-order array, read through a
+    read-only memory map so only that column is copied (4 bytes a Gaussian for a float).
+
+    The clean step reads its own written clean.ply back with this, to check the opacity floor
+    in the file itself. The map is closed before this returns, so the file can be renamed.
+    """
+    mapped = np.memmap(header.path, dtype=header.dtype(header.byte_order), mode="r",
+                       offset=header.data_offset, shape=(header.count,))
+    column = np.array(mapped[name], dtype=mapped.dtype[name].newbyteorder("="))
+    del mapped  # the only reference, so CPython closes the map here
+    return column
+
+
 # Reading the header
 
 def _read(path: Path, handle: BinaryIO) -> PlyHeader:

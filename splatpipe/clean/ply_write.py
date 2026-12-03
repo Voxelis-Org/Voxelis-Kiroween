@@ -3,8 +3,7 @@
 `write_splat` writes the chosen rows of the Splat_Data to a new file. The file holds only the
 `vertex` element, with the trained splat's properties in the same order and with the same
 declared types, and every `comment` and `obj_info` line of its header in their order (Req 4.1 to
-4.3). Each row goes out as its raw bytes, so every value comes back bit for bit, a NaN in a colour
-included (Req 4.4). `read_splat` has already made the Splat_Data little-endian, whatever the
+4.3). Each row goes out as its raw bytes, so every value in a selected row comes back bit for bit (Req 4.4). `read_splat` has already made the Splat_Data little-endian, whatever the
 trained splat's byte order was.
 
 From splatpipe, this module imports only splatpipe.errors and splatpipe.clean.ply_read.

@@ -15,12 +15,8 @@ check_inputs (Req 2.2) checks that images/ is a folder, then that each model fil
 file, and refuses the first one missing, naming it and the camera solve step. It reads nothing,
 so the step runs it before the GPU checks.
 
-read_frame decodes a Frame with the Train_Step's own read_training_image, so a Frame with no file,
-one OpenCV can't decode and one that isn't the Shared_Camera's size are refused with the
-Train_Step's messages (Req 2.7). It scales the Frame to the Prior_Size with the Train_Step's
-scaled_down, INTER_AREA, when the Frame is larger, and turns it from cv2's BGR to RGB (Req 4.1,
-4.2). The division by 255 happens on the GPU. cv2 only decodes still images and scales them
-here, and never reads or writes video.
+read_frame reads a frame at the prior size with Pillow, scaled with Pillow's bilinear filter, and
+refuses a missing, unreadable or wrong-size frame with the Train_Step's own messages.
 
 write_prior_file and write_prior_index call the Prior_Format's write_prior and write_index, and
 turn an OSError into an ExpectedFailure that names the file and the reason, like "No space left
@@ -37,11 +33,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import cv2
 import numpy as np
+from PIL import Image
 
 from splatpipe.errors import ExpectedFailure
-from splatpipe.train.files import IMAGES, MODEL_FILES, SPARSE, read_training_image, scaled_down
+from splatpipe.train.files import IMAGES, MODEL_FILES, SPARSE, read_training_image
 from splatpipe.train.priors import (PRIOR_INDEX, Prior, PriorIndex, prior_path, write_index,
                                     write_prior)
 
@@ -65,15 +61,24 @@ def check_inputs(cameras: Path) -> None:
 
 
 def read_frame(cameras: Path, name: str, camera: Camera, width: int, height: int) -> np.ndarray:
-    """The Frame `name` in `cameras`, work/cameras/, as (height, width, 3) uint8 RGB at the
-    Prior_Size `width` × `height` (Req 2.7, 4.1, 4.2).
+    """The undistorted frame `name` as uint8 RGB at width × height, refused with the camera
+    solve's messages when it's missing or the wrong size.
 
-    It's decoded and checked against the Shared_Camera `camera` with the Train_Step's
-    read_training_image, and scaled down with INTER_AREA only when it's larger than the
-    Prior_Size, which the Training_Size rule never makes larger than the Frame.
+    Pillow decodes the frame and scales it with its bilinear filter, whose support widens with
+    the scale-down, so it averages the pixels it drops. A frame Pillow can't open, or of another
+    size than the camera, goes to read_training_image, which raises the camera solve's message.
     """
-    image = read_training_image(cameras / IMAGES, name, camera)
-    return cv2.cvtColor(scaled_down(image, width, height), cv2.COLOR_BGR2RGB)
+    path = cameras / IMAGES / name
+    try:
+        with Image.open(path) as image:
+            if image.size == (camera.width, camera.height):
+                scaled = image.convert("RGB").resize((width, height), Image.Resampling.BILINEAR)
+                return np.array(scaled, dtype=np.uint8)
+    except OSError:
+        pass
+    read_training_image(cameras / IMAGES, name, camera)
+    raise ExpectedFailure(f"Pillow could not read {name!r} at the solved camera size. Run the "
+                          "camera solve step on this job again.")
 
 
 def write_prior_file(folder: Path, name: str, prior: Prior) -> None:

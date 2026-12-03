@@ -67,16 +67,16 @@ def test_the_ffmpeg_row_says_what_ffprobe_reads_and_that_the_tools_are_never_ven
 
 def test_numpy_and_headless_opencv_say_yes_and_opencv_never_reads_or_writes_video() -> None:
     """Frames spec, Req 12.6. Training spec, Req 13.16: the opencv-python-headless row also names
-    the train step's JPEG frames and PNG masks. Depth-priors spec, Req 17.7: it also names the
-    depth step's JPEG frames, and still says it never reads or writes video."""
-    for name in ("numpy", "opencv-python-headless"):
+    the train step's JPEG frames and PNG masks, and still says it never reads or writes video.
+    The depth step now decodes and scales its frames with Pillow's bilinear resize, so the Pillow
+    row names that in place of the old depth-priors Req 17.7 words."""
+    for name in ("numpy", "opencv-python-headless", "pillow"):
         assert licence_row(name)["Installed"] == "Yes", f"The {name} row should say Yes"
     how = licence_row("opencv-python-headless")["How we use it"]
     train = ("The train step decodes the camera solve's JPEG frames and PNG masks and scales "
              "them down")
-    depth = "The depth step decodes the camera solve's JPEG frames and scales them down"
-    for words in (train, depth):
-        assert words in how, f"The opencv-python-headless row should say {words!r}"
+    assert train in how, f"The opencv-python-headless row should say {train!r}"
+    assert "metric site priors from MoGe" in licence_row("pillow")["How we use it"]
     assert "never reads or writes video" in how, (
         "The opencv-python-headless row should say it never reads or writes video")
 
@@ -191,12 +191,14 @@ def test_the_step_list_part_names_the_frames_cameras_depth_train_and_clean_entri
     required, the depth step, optional, the train step, required, and then the clean step,
     optional, each written as the real Step_List's entry. The frames spec's three sentences, the
     old one on a later spec adding the clean step's entry, and every side's words on the camera
-    solve spec or the training spec still to add its entry are gone."""
+    solve spec or the training spec still to add its entry are gone. The pipeline overhaul adds the
+    plain-wall refine step, optional, between depth and train."""
     step_list = doc_part(pipeline_parts(), 2, "The step list")
     phrases = ("The list holds the frames step and the cameras step, both required, the depth "
-               "step, optional, the train step, required, and then the clean step, optional",
-               "A job is done once all five steps are done, and done with warnings when the three "
-               "required steps are done and the depth step or the clean step fails")
+               "step, optional, the refine step, optional, the train step, required, and then the "
+               "clean step, optional",
+               "A job is done once all six steps are done, and done with warnings when the three "
+               "required steps are done and the depth step, the refine step or the clean step fails")
     missing = [words for words in phrases if words not in step_list]
     assert not missing, f"The part headed The step list should say {missing}"
     # Each entry as the code writes it, in the real Step_List's order, with frames first.
@@ -370,11 +372,16 @@ CAMERAS = "Step: cameras"
 WORK_FOLDER_PARTS = ("`colmap/`", "`images/`", "`masks/`", "`sparse/`", "`solve.json`")
 MODEL_FILES = ("`cameras.bin`", "`images.bin`", "`points3D.bin`")
 # The Cameras_Report's counts (Req 13.1) and timings (Req 13.2): one for each COLMAP_Command,
-# with the two Match_Runs as sequential_matcher_near and sequential_matcher_far, then the stages.
+# with the one match run as sequential_matcher, then the stages. Then the diagnostics' counts.
 CAMERAS_COUNTS = ("picks", "placed_frames", "points3d", "models_found", "fallback_ran",
-                  "kept_from_global", "levelled")
-CAMERAS_TIMINGS = ("feature_extractor", "sequential_matcher_near", "sequential_matcher_far",
-                   "view_graph_calibrator", "global_mapper", "mapper", "image_undistorter",
+                  "kept_from_global", "levelled", "registered_share_basis_points",
+                  "unregistered_runs", "max_unregistered_run_picks",
+                  "max_unregistered_pick_gap_ms", "median_unregistered_pick_gap_ms",
+                  "mean_reprojection_error_millipixels", "camera_spread_milliunits",
+                  "covisibility_components", "largest_covisibility_component",
+                  "min_consecutive_shared_points", "median_consecutive_shared_points",
+                  "weak_consecutive_pairs", "focal_aspect_millis")
+CAMERAS_TIMINGS = ("feature_extractor", "sequential_matcher", "view_graph_calibrator", "global_mapper", "mapper", "image_undistorter",
                    "image_undistorter_standalone", "matching", "mapping", "undistortion",
                    "levelling", "writing")
 
@@ -488,20 +495,22 @@ def test_the_cameras_files_in_out_part_names_every_viewer_field_and_when_the_fil
     assert old not in out, f"The cameras section's Files in out/ part should no longer say {old!r}"
 
 
-def test_the_cameras_section_names_radial_fx_fy_the_cap_deadline_and_the_refine_refusal() -> None:
-    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20): the Camera_Models are RADIAL and
-    RADIAL_FISHEYE, the levelled camera has fx = fy, each Time_Limit is capped at the time left
-    before the Cap_Deadline, and the settings check refuses a false refine key. No OPENCV is left,
-    and no words that the step doesn't read the Cap_Deadline."""
+def test_the_cameras_section_names_opencv_fx_fy_the_cap_deadline_and_the_refine_refusal() -> None:
+    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20), with the overhaul's OPENCV camera:
+    the Camera_Models are OPENCV, OPENCV_FISHEYE and the older RADIAL ones, the levelled camera's
+    fx and fy may differ, there's one match run, each Time_Limit is capped at the time left before
+    the Cap_Deadline, and the settings check refuses a false refine key. No words that the step
+    doesn't read the Cap_Deadline, and no far match run."""
     section = doc_part(pipeline_parts(), 2, CAMERAS)
-    phrases = ('`"RADIAL"`', '`"RADIAL_FISHEYE"`', "fx = fy",
+    phrases = ('`"OPENCV"`', '`"OPENCV_FISHEYE"`', '`"RADIAL"`', '`"RADIAL_FISHEYE"`',
+               "fx and fy may differ", "`colmap sequential_matcher` runs once",
                "When `SPLATPIPE_CAP_DEADLINE` is set, the step caps each limit at the time left "
                "before the cap deadline",
                "`global_mapper_ba_refine_extra_params` and `mapper_ba_refine_extra_params` must be "
                "true, and the settings check refuses false")
     missing = [words for words in phrases if words not in section]
     assert not missing, f"The ## {CAMERAS} section should say {missing}"
-    gone = ("OPENCV", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
+    gone = ("far match run", "`far_overlap`", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
     left = [words for words in gone if words in section]
     assert not left, f"The ## {CAMERAS} section should no longer say {left}"
 
@@ -627,7 +636,7 @@ PRIOR_TRAIN_KEYS = ("plain_gradient", "depth_gradient_falloff", "depth_weight_st
                     "depth_weight_end", "depth_weight_floor", "depth_error_cap", "normal_weight",
                     "normal_start_step", "normal_every", "flatten_reg", "depth_normal_weight",
                     "normal_consistency_weight", "depth_normal_start_fraction",
-                    "backproject_share", "backproject_max")
+                    "dense_budget_divisor", "backproject_max")
 # The five Prior_Terms the Trainer adds to the Loss_Table with a Prior_Set (Req 13.1).
 PRIOR_TERMS = ("depth", "normal", "flatten", "depth_normal", "normal_consistency")
 # The scale-up of a Prior to the Training_Size and the Prior_Pixels (Req 10.6, 10.7).

@@ -119,7 +119,7 @@ def test_with_the_a11_numbers_erank_starts_at_7_sh_degree_3_at_15_and_the_only_r
         ) -> None:
     _, settings = smoke_settings(load_config(REAL_CONFIG), a11_sizes())
     planned = settings.steps
-    assert erank_start(planned, settings.erank_start_fraction) == 7  # round(7/30 × 30)
+    assert erank_start(planned, settings.erank_start_fraction) == 7  # ⌊7/30 × 30⌋
     degrees = [sh_degree(i, settings.sh_degree_interval) for i in range(planned)]
     assert degrees.index(3) == 15  # the first Iteration at SH_Degree 3
     stop = refine_stop(planned, settings.refine_stop_step, settings.refine_stop_fraction)

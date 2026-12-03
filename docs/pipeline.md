@@ -150,10 +150,10 @@ A step name has lowercase ASCII letters, digits and underscores, and starts with
 
 The step list is `STEP_LIST` in `splatpipe/run.py`: the steps the job runner runs, in order. Each entry is a `StepEntry(name, module, required)`. When a required step fails, the job fails. When an optional step fails, the job goes on without it. The fake step isn't in the list, so it never runs on real jobs. The tests pass their own lists.
 
-The list holds the frames step and the cameras step, both required, the depth step, optional, the train step, required, and then the clean step, optional: `StepEntry("frames", "splatpipe.frames", True)`, `StepEntry("cameras", "splatpipe.cameras", True)`, `StepEntry("depth", "splatpipe.depth", False)`, `StepEntry("train", "splatpipe.train", True)` and `StepEntry("clean", "splatpipe.clean", False)`. A job is done once all five steps are done, and done with warnings when the three required steps are done and the depth step or the clean step fails. The requirements for those steps are:
+The list holds the frames step and the cameras step, both required, the depth step, optional, the refine step, optional, the train step, required, and then the clean step, optional: `StepEntry("frames", "splatpipe.frames", True)`, `StepEntry("cameras", "splatpipe.cameras", True)`, `StepEntry("depth", "splatpipe.depth", False)`, `StepEntry("refine", "splatpipe.refine", False)`, `StepEntry("train", "splatpipe.train", True)` and `StepEntry("clean", "splatpipe.clean", False)`. A job is done once all six steps are done, and done with warnings when the three required steps are done and the depth step, the refine step or the clean step fails. The requirements for those steps are:
 
 - Required steps: picking frames, solving cameras and training.
-- Optional steps: depth priors and clean.
+- Optional steps: depth priors, plain-wall refine and clean.
 
 Running a job in the cloud comes in its own spec, and it isn't a step.
 
@@ -331,9 +331,42 @@ On the machine, the Cloud_Runner rebuilds the job folder from the bucket (the `i
 
 The website in `app/` starts jobs through the same Start_Core in `cloud/start.py` (`check_image`, `choose_machine` and `launch_job`, which calls the spend guard first), with its own baked commit's code archive and the whole video as the used part. It reads a job's status from its job summary, `out/job.json`, and its step reports, and its result file by the names in `[clean]`: `clean_sog`, else `train_ply`. The viewer it shows is the one in `app/viewer/`, pinned to the PlayCanvas engine that reads splat-transform 3.8.0's `.sog`.
 
+### Testing on Modal (dev only)
+
+With an active Modal profile, local `ffmpeg` and `ffprobe`, and the owner's spend approval, run these commands from the checkout you want to test. Every command refuses to start unless `APPROVED_SPEND=1` is set on it. The private image caches the dependencies. Each job mounts that checkout's current `splatpipe/` and `config.toml`, including uncommitted edits, and uploads nothing else but the job's video.
+
+```sh
+APPROVED_SPEND=1 uv run python -m scripts.modal_job --build-image
+APPROVED_SPEND=1 uv run python -m scripts.modal_job path/to/video.mov --preset fast --clip-seconds 12
+```
+
+`--build-image` builds the image, then runs a CPU check on it that imports gsplat's compiled module, fused-ssim, torch and MoGe offline, and prints COLMAP's version, ffmpeg's `zscale` and `tonemap` filters, splat-transform's version, the MoGe weights' sha256 and the CUDA architectures in gsplat's module (`sm_86 sm_89`).
+
+The runner saves the local job under `data/jobs/<job-id>/` of the checkout, uploads it to the `voxelis-jobs` Modal Volume (v2), and streams job logs. The defaults are in `[modal]` in `config.toml`: one A10G, 16 physical CPU cores (32 vCPUs, as on a g5.8xlarge), 64 GiB RAM and a four-hour timeout, with no retries. It runs the `STEP_LIST` of the mounted code, so a new step needs no harness change. The options:
+
+- `--clip-seconds N` cuts N seconds from `--start` (default 0) on the laptop with `ffmpeg -c copy`, so the clip keeps the original's codec, HDR tags and rotation and only the clip is uploaded. Without it, `--start` and `--end` trim the footage the job uses, and the whole video is uploaded.
+- `--steps frames,cameras` selects steps, run in pipeline order.
+- `--gpu A10G`, `--gpu L4` or `--gpu L40S` picks the GPU. The CUDA extensions are compiled for these three only.
+- `--set section.key=value` overrides one setting of `config.toml` for this run, like `--set train.fast.steps=2000`. It may change only a setting that exists, to a value of the same kind. Repeat it for more.
+- `--refine on|off` sets `[refine].enabled` for this run. Without the option nothing changes. On a checkout with no refine step, `--refine off` changes nothing and `--refine on` is refused.
+
+Overrides apply to one run and aren't saved with the job, so give them again with `--job <job-id>`.
+
+The image builds its slow layers (ffmpeg, COLMAP, torch, gsplat, fused-ssim, MoGe) without reading any project file, then installs `uv.lock` last with `uv sync --inexact`. A change to `uv.lock` or `package-lock.json` rebuilds only those last minutes; a change to `scripts/modal_harness/image.py` may rebuild everything after the changed layer. The job runs on the image's own Python, with the project venv added to its path and to `PATH` and `PYTHONPATH` for child processes, so steps that start `sys.executable` see the same packages.
+
+An attached run downloads all of `out/` and small JSON files under `work/`. Add `--with-work` to download the full working directory. For a detached job, use `--detach`, then collect the results with `APPROVED_SPEND=1 uv run python -m scripts.modal_job --download <job-id>`. Use `--job <job-id>` to resume from the Volume checkpoint or import a local job, including its `out/` and `work/`, if this is its first run on Modal. Submit each job ID from one laptop at a time.
+
 ### The cap deadline
 
-The Cloud_Runner sets one environment variable for the steps, `SPLATPIPE_CAP_DEADLINE`: the absolute UTC instant, in ISO 8601, by which a step should have saved and stopped. It's the machine's start time plus the preset's time cap, minus `upload_margin_minutes` from `[cloud]`, leaving room to upload the results before the machine's hard time-cap shutdown. The train step reads it and stops training early, so that `out/train.ply` is written and checked `clean_reserve_minutes` before the cap deadline. The cameras step reads it too, and caps each COLMAP command's time limit at the time left before it.
+The machine bootstrap schedules the hard shutdown and sets `SPLATPIPE_CAP_DEADLINE`, the absolute UTC instant in ISO 8601 by which a step should have saved and stopped: the shutdown time minus `upload_margin_minutes` (10) from `[cloud]`, leaving room to upload the results. The Cloud_Runner computes the same instant from its own start and keeps the bootstrap's when that is earlier, so the runner starting a few minutes after boot never moves the deadline into the upload window. The train step reads it and stops training early, so that `out/train.ply` is written and checked `clean_reserve_minutes` (10) before the cap deadline, with `save_margin_minutes` (5) to save it. The clean step reads it too: it fails rather than start after the deadline, and caps splat-transform at `splat_transform_timeout_seconds` (300) or the time left, whichever is shorter. The cameras step reads it too, and caps each COLMAP command's time limit at the time left before it.
+
+| Preset | Expected minutes | Hard cap minutes |
+|---|---:|---:|
+| Fast | 60 | 120 |
+| Default | 90 | 180 |
+| Quality | 150 | 360 |
+
+The refine step is new CPU work between depth and train. A measured run of the refinement method took 1,739 seconds (about 29 minutes) for 190 frames on 16 vCPUs, and the method's timeout is 3,300 seconds (55 minutes), after which training falls back to the MoGe priors. So the expected quotes add 30 minutes to the previous 30/60/120. The hard caps stay at 120/180/360: they are the backstop the website's worst-case spend reservation is priced on (so ten fast jobs still fit `[website]`'s $52 day), and they still hold a refine that runs to its 55-minute timeout. Worst case on fast: frames and cameras about 15 minutes, depth about 5, refine 55, then training stops at the cap deadline less its 15 minutes of save and clean reserve, which leaves it at least 20 minutes, against about 10 for 7,000 steps on an A10G; default leaves at least 80 minutes for 15,000 steps. Training is the step that absorbs a slow refine, because it stops at the deadline rather than overrun it, so the refine step should also cap its own method timeout at the time left before the cap deadline less what training and cleanup need. These are planning estimates: refinement and cleanup times on Voxelis machines, especially the 16- and 8-vCPU fallbacks, still need measurement.
 
 ### What each step asks the machine for
 
@@ -344,6 +377,7 @@ Each step records the machine it needs in its own config section, per preset, as
 | Picking frames | 16 vCPUs, 16 GB RAM |
 | Solving cameras | 16 vCPUs, 16 GB RAM |
 | Depth priors | a GPU with 16 GB VRAM |
+| Plain-wall refine | 16 vCPUs (soft) and 32 GB RAM, from `min_vcpus` and `min_memory_gb` in `[refine]`; CPU only |
 | Training | 4 vCPUs, 32 GB RAM and a GPU with 24 GB (fast and default) or 48 GB (quality) |
 | Clean | 8 vCPUs, 8 GB RAM |
 
@@ -413,7 +447,7 @@ Its report, `out/reports/fake.json`, comes from the step runner, like every step
 
 ## Step: frames
 
-The frames step is in `splatpipe/frames/`, built like the fake step. It picks the frames of the job's video that the camera solve step works from, and saves them in its work folder, `work/frames/`.
+The frames step is in `splatpipe/frames/`, built like the fake step. It picks the frames of the job's video that the camera solve step works from, and saves them in its work folder, `work/frames/`. Its selection is motion-bucket frame selection, on the video's own timestamps instead of frame counts.
 
 Its CLI is `uv run python -m splatpipe.frames --job <id> [--preset P]`, and its plain function is `splatpipe.frames.run(job_id, preset=None)`.
 
@@ -421,28 +455,30 @@ It works in this order:
 
 1. It checks every setting, before any tool runs.
 2. The probe: ffprobe reads the video's size, rotation and colour transfer. For an HDR video, the step also asks ffmpeg whether it has the filters to tone map it.
-3. The score pass: ffmpeg decodes the part of the video to use as small grey score frames, `score_width` pixels wide. The step gives each score frame a sharpness, a motion and a contrast. It keeps those numbers and the time of every frame, but holds only an evenly thinned set of the frames themselves, at most twice `mask_samples`, for the mask.
-4. The still trim cuts off the still part at the start and the one at the end, each when it lasts `min_still_seconds` or more. Still parts in the middle stay, and a video that's still from start to end is kept whole. The frames left are the kept range. From its length, the step works out `target_picks`, the most picks it makes.
-5. The jolt filter drops the kept frames that are blurred next to their neighbours. When it keeps fewer frames than `target_picks`, the step skips it, with a warning.
-6. The step splits the kept range into `target_picks` parts, each with an equal share of the kept range's motion, or of its time when the total motion is 0. It picks the sharpest frame left in each part, the earliest on a tie. A part with no frame left gives no pick. With fewer picks than `min_picks`, the step fails here, before the pick pass.
-7. It looks for pixels stuck to the camera, like a drone's propeller or a watermark, in the mask samples. These are the thinned frames that lie in the kept range, or `mask_samples` of them spread evenly, the first and the last included, when more lie there. Then it decides whether to use the mask.
-8. The pick pass: ffmpeg decodes the same part of the video again, in colour at the pick size. The step saves each pick and its grey copy.
+3. The score pass: ffmpeg decodes the part of the video to use as small grey score frames, `score_width` pixels wide, or the video's own width when it's narrower, with an even height at the video's shape. The step gives each score frame a sharpness, the variance of its four-neighbour Laplacian over the interior pixels, a motion, the mean absolute change in brightness from the frame before, and a contrast. It keeps those numbers and the time of every frame, but holds only an evenly thinned set of the frames themselves, at most twice `mask_samples`, for the mask.
+4. The still trim: a frame is moving when the mean motion over its `motion_window_seconds` window reaches `still_motion`. The kept range runs from the start of the first moving run that lasts `min_moving_seconds` or more to the end of the last one. Shorter moving blips don't count, still parts in the middle stay, and a video with no such run is kept whole. From the kept range and `pick_budget`, the step works out `target_picks`, the most picks it makes.
+5. The jolt filter drops the kept frames whose sharpness is below `jolt_ratio` times the median sharpness of their `jolt_window_seconds` window, taken over every frame of the part of the video to use. When it keeps fewer frames than `target_picks`, the step skips it, with a warning.
+6. The step splits the frames left, the eligible frames, into `target_picks` buckets, each with an equal share of their total motion, and picks the sharpest frame of each bucket, the earliest on a tie. Ineligible frames are removed before the buckets are made, and every bucket holds at least one eligible frame, so the step makes exactly `target_picks` picks, or one per eligible frame when there are fewer. When the eligible frames have no motion at all, it picks the frames nearest to evenly spaced times instead. With fewer picks than `min_picks`, the step fails here, before the pick pass.
+7. The mask: it looks for pixels fixed to the camera, like a drone's propeller or a watermark, in the mask samples, up to `mask_samples` of the thinned frames spread evenly over the whole part of the video to use. It needs at least `mask_min_samples` of them and a median per-pixel standard deviation over time of at least `mask_min_std` grey levels, or it uses no mask. A pixel is fixed when its standard deviation is below `mask_ratio` times that median. An opening of radius `mask_open_radius` removes specks, and only fixed regions that touch the frame's edge stay. The step uses the mask when it covers from `mask_min_coverage` to `mask_max_coverage` of the frame, and then grows it by `mask_dilate_px` pixels.
+8. The pick pass: ffmpeg decodes the same part of the video again, in colour at the pick size. A `select` filter before the scaling lets through only the frames within 0.45 of the smallest gap between score frames of a pick's time, so only the picks are scaled and tone mapped. The step saves each pick and its grey copy.
 9. It writes `mask.png` when it uses the mask, then `frames.json`, last of all.
+
+`target_picks` depends on `pick_budget`. With `"site_cap"` it's the preset's `base_picks`, 120, 150 or 200, whatever the video's length. With `"duration"`, the default, it's min(`max_picks`, max(`base_picks`, ceil(kept seconds / `seconds_per_pick`))), where the kept seconds are `kept_end_seconds` minus `kept_start_seconds`. So a short clip gets the preset's `base_picks`, and a long walk-through gets about one pick per 0.8 s, up to 220, 300 or 400 picks. The 124 s test clip `IMG_0653.MOV` gets 155, 155 and 200 picks with nothing trimmed, and a 259 s walk 220, 300 and 324.
 
 ### What it reads
 
 - The job's copy of the video, through `step.job.video_path`.
-- The job record's `start_seconds` and `end_seconds`. The step uses each frame whose time is at or after `start_seconds` and before `end_seconds`. A frame's time comes from the video's own timestamps, in seconds from the start of the video, so a video with a variable frame rate gets its frames' real times. A frame with no time, or with a time that isn't after the last frame the step took, is skipped, so the times always go up.
+- The job record's `start_seconds` and `end_seconds`. The step uses each frame whose time is at or after `start_seconds` and before `end_seconds`. A frame's time comes from the video's own timestamps, in seconds from the start of the video, so a video with a variable frame rate gets its frames' real times. A frame with no time, or with a time that isn't after the last frame the step took, is skipped, so the times always go up. When showinfo logs its input time base, the step works out each time exactly from the frame's integer pts.
 - Its settings, from `[frames]` and from the job's preset table, like `[frames.fast]`.
 - ffmpeg and ffprobe 5.1 or newer, as command line tools. ffprobe reads the size, rotation, sample aspect ratio and colour transfer of the video's first video stream that isn't cover art. ffmpeg decodes every frame the step uses and hands it over through a pipe.
 
 The job's machine image needs ffmpeg and ffprobe 5.1 or newer, because the step uses ffmpeg's `-fps_mode` option. It runs ffmpeg with `-fps_mode passthrough`, so no frame is repeated or dropped to keep a steady frame rate. Ubuntu 24.04's packaged ffmpeg, version 6.1, is new enough.
 
-An HDR video is one whose colour transfer is `arib-std-b67` (HLG) or `smpte2084` (PQ). For an HDR video, the step asks ffmpeg whether it has the `zscale` and `tonemap` filters. With both, both passes tone map each frame to SDR BT.709, with `tonemap_npl` and `tonemap_desat`, before it's made grey or saved. Without them, both passes read the frames without tone mapping, and the report gets a warning. When ffmpeg fails in the score pass with the tone map, the step adds a warning and runs the score pass again without it, and the pick pass runs without it too. Every other video, one whose colour transfer ffprobe doesn't report included, is read without tone mapping.
+An HDR video is one whose colour transfer is `arib-std-b67` (HLG), like an iPhone's HDR HEVC video, or `smpte2084` (PQ). For an HDR video, the step asks ffmpeg whether it has the `zscale` and `tonemap` filters. With both, both passes tone map each frame to SDR BT.709 after scaling it: `zscale` makes the light linear with the video's transfer named explicitly, BT.2020 primaries and the BT.2020 non-constant-luminance matrix, at a nominal peak of `tonemap_npl`, then moves it to the BT.709 primaries in float RGB, `tonemap` applies the Hable curve with `tonemap_desat`, and `zscale` gives BT.709 planar RGB. Without the filters, both passes read the frames without tone mapping, and the report gets a warning. When ffmpeg fails in the score pass with the tone map, or that pass gives fewer frames than `min_picks`, the step adds a warning and runs the score pass again without it, and the pick pass runs without it too. When the pick pass fails with the tone map or doesn't give back every pick, the step adds the same warning, removes the picks it saved, chooses again from a score pass without the tone map, and runs the pick pass without it. Every other video, one whose colour transfer ffprobe doesn't report included, is read without tone mapping.
 
 ### What it writes
 
-The step writes only into its work folder. The camera solve step reads these files, so their layout and the fields of `frames.json` are the contract between the two steps. The names are fixed in `splatpipe/frames/files.py`, not in `config.toml`.
+The step writes only into its work folder. The camera solve step, and the refine step for the capture times, read these files, so their layout and the fields of `frames.json` are the contract. The names are fixed in `splatpipe/frames/files.py`, not in `config.toml`.
 
 ```
 work/frames/
@@ -453,23 +489,23 @@ work/frames/
 ```
 
 - `images/` holds the picks, as JPEGs at `jpeg_quality`. Each is named after its number in time order, from `000000.jpg`, padded to 6 digits. A pick is the same video frame as its score frame, in colour at the pick size. The pick size is the video's size as a player shows it, with its rotation and sample aspect ratio applied, scaled so the long edge is `long_edge` pixels. A video whose long edge is `long_edge` or shorter keeps its own size, so a pick is never larger than the video.
-- `grey/` holds a grey copy of each pick, with the pick's name and size. Each one is the pick turned grey with global histogram equalisation (OpenCV's `equalizeHist`), as a JPEG at `jpeg_quality`. Only matching uses the grey copies.
-- `mask.png` is one mask for every pick: an 8-bit grey PNG at the pick size that holds only 0 and 255. Black (0) marks a pixel stuck to the camera, and white (255) every other pixel. Each mask pixel copies the score frame pixel under its centre, and nothing grows, shrinks or smooths the stuck pixels. COLMAP takes the mask as its single camera mask, `--ImageReader.camera_mask_path`, and the camera solve step passes it on to training as one mask per image in `work/cameras/masks/`. For both, black means ignore. The step writes the mask only when it uses it: when it has at least 2 mask samples and the stuck pixels cover from `mask_min_coverage` to `mask_max_coverage` of the frame.
+- `grey/` holds a grey copy of each pick, with the pick's name and size. Each one is the pick turned grey with the BT.601 luma weights, 0.299, 0.587 and 0.114 for red, green and blue, truncated to whole levels, then globally histogram-equalised, as a JPEG at `jpeg_quality`. Only matching uses the grey copies.
+- `mask.png` is one mask for every pick: an 8-bit grey PNG at the pick size that holds only 0 and 255. Black (0) marks a pixel fixed to the camera, and white (255) every other pixel. Each mask pixel copies the score-size mask pixel under its centre, after the opening and the growing above. COLMAP takes the mask as its single camera mask, `--ImageReader.camera_mask_path`, and the camera solve step passes it on to training as one mask per image in `work/cameras/masks/`. For both, black means ignore. The step writes the mask only when it uses it.
 - `frames.json` is the frames record, below. The step writes it after every pick, every grey copy and the mask. So a run that fails leaves no `frames.json`, and a work folder without it is unfinished, whatever else it holds.
 
 The step writes nothing before the pick pass. The step runner empties `work/frames/` before the step runs, so a run that fails before the pick pass leaves it empty.
 
-`frames.json` describes the picks and the mask. This example is from a 3840 × 2160 HDR video at 30 frames a second, with the `fast` preset, the part to use from 1.5 s to 61.2 s, and an ffmpeg without `zscale`:
+`frames.json` describes the picks and the mask. This example is from a 3840 × 2160 HLG video at 30 frames a second, with the `fast` preset, the part to use from 1.5 s to 121.2 s, and an ffmpeg with `zscale`:
 
 ```json
 {
   "colour_transfer": "arib-std-b67",
-  "tone_mapped": false,
+  "tone_mapped": true,
   "still_start_seconds": 2.4,
   "still_end_seconds": 0.0,
   "kept_start_seconds": 3.9,
-  "kept_end_seconds": 61.2,
-  "target_picks": 120,
+  "kept_end_seconds": 121.2,
+  "target_picks": 147,
   "jolt_filter_skipped": false,
   "pick_width": 1600,
   "pick_height": 900,
@@ -479,7 +515,11 @@ The step writes nothing before the pick pass. The step runner empties `work/fram
   "picks": [
     {"number": 0, "file": "000000.jpg", "frame_number": 72, "seconds": 3.9,
      "sharpness": 812.5, "motion": 2.1, "contrast": 48.0}
-  ]
+  ],
+  "selection": "site_clean",
+  "pick_budget": "duration",
+  "max_pick_gap_seconds": 1.9,
+  "median_pick_gap_seconds": 0.8
 }
 ```
 
@@ -489,66 +529,74 @@ The step writes nothing before the pick pass. The step runner empties `work/fram
 | `tone_mapped` | Whether both passes ran with the tone map. |
 | `still_start_seconds`, `still_end_seconds` | The seconds the still trim cut at the start and at the end, 0.0 when it cut nothing there. |
 | `kept_start_seconds`, `kept_end_seconds` | Where the kept range starts and ends, in seconds. It starts at its first frame's time. It ends at the time of the frame after its last, or at `end_seconds` when no frame comes after it. |
-| `target_picks` | The number of parts the kept range was split into, so the most picks the step could make. |
+| `target_picks` | The number of buckets, so the most picks the step could make. |
 | `jolt_filter_skipped` | Whether the step skipped the jolt filter. |
 | `pick_width`, `pick_height` | The pick size, in pixels, which is also the grey copies' and the mask's size. |
-| `mask_coverage` | The share of a score frame's pixels that are stuck, from 0 to 1. 0.0 with fewer than 2 mask samples. |
+| `mask_coverage` | The share of a score frame's pixels that are fixed, from 0 to 1, before the mask is grown. 0.0 when the scene barely moved or there were too few samples. |
 | `mask_used` | Whether the step uses the mask. |
 | `mask_file` | `"mask.png"` when the step uses the mask, else `null`. |
 | `picks` | One object per pick, in time order. |
+| `selection`, `pick_budget` | The settings the picks came from. |
+| `max_pick_gap_seconds`, `median_pick_gap_seconds` | The largest and the median gap between consecutive picks' times, only with two picks or more. |
 
 Each object in `picks` holds:
 
 | Field | What it holds |
 |---|---|
 | `number` | The pick's number in time order, from 0. |
-| `file` | Its file name in both `images/` and `grey/`, like `"000000.jpg"`. |
+| `file` | Its file name in both `images/` and `grey/`, like `"000000.jpg"`. Later steps join on this name, never on a place in a list. |
 | `frame_number` | Its score frame's place among the score frames of the part of the video to use, from 0. |
-| `seconds` | Its time, in seconds from the start of the video, on the same clock as `start_seconds` and `end_seconds`. |
-| `sharpness` | The variance of its score frame's Laplacian. |
+| `seconds` | Its capture time, in seconds from the start of the video, on the same clock as `start_seconds` and `end_seconds`. |
+| `sharpness` | The variance of its score frame's four-neighbour Laplacian over the interior pixels. |
 | `motion` | Its score frame's mean absolute change in brightness from the score frame before, from 0 to 255, or 0 for the first score frame. |
 | `contrast` | The standard deviation of its score frame's brightness, from 0 to 127.5. |
 
-Every value is plain JSON. Floats keep full precision, because the camera solve step may match on `seconds`.
+Every value is plain JSON. Floats keep full precision, because later steps match on `seconds`.
 
 ### Config section
 
 | Key | Table | Value | What it is |
 |---|---|---|---|
-| `score_width` | `[frames]` | `320` | The width of the grey score frames, in pixels. Their height keeps the video's shape, so a narrower video is scaled up for scoring. |
+| `selection` | `[frames]` | `"site_clean"` | The frame selection: motion-bucket selection, the only one. |
+| `pick_budget` | `[frames]` | `"duration"` | `"site_cap"` gives every job its preset's `base_picks`, whatever the video's length. `"duration"` gives one pick per `seconds_per_pick`, between `base_picks` and `max_picks`. |
+| `score_width` | `[frames]` | `320` | The width of the grey score frames, in pixels. Their height keeps the video's shape, and a narrower video keeps its own width. |
 | `tonemap_npl` | `[frames]` | `100` | The nominal peak brightness, in nits, that `zscale` maps an HDR video from. |
 | `tonemap_desat` | `[frames]` | `0.0` | How much `tonemap` desaturates an HDR video's bright highlights. 0 turns it off. |
-| `still_motion` | `[frames]` | `1.0` | A frame is still when the mean motion over its window is below this, on the 0 to 255 brightness scale. |
+| `still_motion` | `[frames]` | `1.0` | A frame is moving when the mean motion over its window reaches this, on the 0 to 255 brightness scale. |
 | `motion_window_seconds` | `[frames]` | `1` | The length of the window for the still test, in seconds. |
-| `min_still_seconds` | `[frames]` | `2` | The shortest still start or still end that the still trim cuts, in seconds. |
-| `blip_seconds` | `[frames]` | `0.5` | A run of frames that aren't still counts as still when it's shorter than this many seconds. |
+| `min_moving_seconds` | `[frames]` | `2` | The shortest moving run that can start or end the kept range, in seconds. |
 | `jolt_ratio` | `[frames]` | `0.6` | The jolt filter keeps a frame when its sharpness is at least this share of the median sharpness over its window. |
 | `jolt_window_seconds` | `[frames]` | `1` | The length of the window for the jolt test, in seconds. |
-| `mask_samples` | `[frames]` | `240` | The most mask samples, the score frames used to find the stuck pixels. |
-| `mask_ratio` | `[frames]` | `0.2` | A pixel is stuck when its mean change in brightness, from one mask sample to the next, is below this share of the median over every pixel. |
-| `mask_min_coverage` | `[frames]` | `0.002` | The smallest share of the frame the stuck pixels must cover for the mask to be used. |
-| `mask_max_coverage` | `[frames]` | `0.25` | The largest share of the frame the stuck pixels may cover for the mask to be used. |
+| `mask_samples` | `[frames]` | `240` | The most mask samples, the score frames used to find the fixed pixels. |
+| `mask_min_samples` | `[frames]` | `20` | The fewest mask samples the mask needs. |
+| `mask_min_std` | `[frames]` | `3.0` | The smallest median per-pixel standard deviation over time, in grey levels, that tells the scene moved. |
+| `mask_ratio` | `[frames]` | `0.2` | A pixel is fixed when its standard deviation over time is below this share of the median. |
+| `mask_min_coverage` | `[frames]` | `0.002` | The smallest share of the frame the fixed pixels must cover for the mask to be used. |
+| `mask_max_coverage` | `[frames]` | `0.25` | The largest share of the frame the fixed pixels may cover for the mask to be used. |
+| `mask_open_radius` | `[frames]` | `1` | The radius, in score pixels, of the opening that removes specks. 0 turns it off. |
+| `mask_dilate_px` | `[frames]` | `2` | How far, in score pixels, a used mask is grown. |
 | `jpeg_quality` | `[frames]` | `95` | The JPEG quality of the picks and their grey copies, from 1 to 100. |
 | `long_edge` | `[frames]` | `1600` | The long edge of the picks, in pixels. A smaller video isn't scaled up. |
-| `seconds_per_pick` | `[frames]` | `2` | Seconds of kept video per pick, when that gives more picks than `base_picks`. |
-| `max_picks` | `[frames]` | `400` | The most picks a job gets. |
-| `min_picks` | `[frames]` | `30` | The fewest picks a job can go on with. With fewer, the step fails before the pick pass, and its readable error says what to film differently. |
+| `seconds_per_pick` | `[frames]` | `0.8` | Seconds of kept video per pick in `"duration"` mode. |
+| `min_picks` | `[frames]` | `20` | The fewest picks a job can go on with. With fewer, the step fails before the pick pass, and its readable error says what to film differently. |
+| `warn_gap_seconds` | `[frames]` | `2.5` | The report warns when two consecutive picks are farther apart than this, in seconds. |
 | `min_vcpus` | `[frames]` | `16` | The fewest vCPUs the job's cloud machine needs for this step. |
 | `min_memory_gb` | `[frames]` | `16` | The least memory the job's cloud machine needs for this step, in GB. |
 | `ffmpeg_timeout_seconds` | `[frames]` | `1800` | The longest time each ffmpeg pass over the video may take, in seconds. |
 | `ffprobe_timeout_seconds` | `[frames]` | `30` | The longest time ffprobe, or ffmpeg listing its filters, may take, in seconds. |
-| `base_picks` | `[frames.fast]`, `[frames.default]` and `[frames.quality]` | `120`, `150` and `200` | The fewest picks the step aims for. |
+| `base_picks` | `[frames.fast]`, `[frames.default]` and `[frames.quality]` | `120`, `150` and `200` | The preset's base budget: every pick in `"site_cap"` mode, and the fewest picks the step aims for in `"duration"` mode. |
+| `max_picks` | `[frames.fast]`, `[frames.default]` and `[frames.quality]` | `220`, `300` and `400` | The most picks `"duration"` mode gives a job. |
 
-- A frame's window holds the frames whose time is at most half the window's length before or after its own, the frame itself included. The still test takes them from every frame of the part of the video to use, and the jolt test from the kept range only.
-- `target_picks` is min(`max_picks`, max(`base_picks`, ceil(kept seconds / `seconds_per_pick`))), where the kept seconds are `kept_end_seconds` minus `kept_start_seconds`. So with the `fast` preset, 240 s of kept video gives a `target_picks` of 120, and 420 s gives 210.
-- The step checks every setting before ffprobe or ffmpeg runs, `tonemap_npl` and `tonemap_desat` included, though only an HDR video uses them. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be. A bool is never a number here. The step also fails when `mask_min_coverage` is greater than `mask_max_coverage`, `min_picks` greater than `base_picks`, or `base_picks` greater than `max_picks`, naming both settings and their values.
+- A frame's window holds the frames whose time is at most half the window's length before or after its own, the frame itself included.
+- The step checks every setting before ffprobe or ffmpeg runs, `tonemap_npl` and `tonemap_desat` included, though only an HDR video uses them. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be. A bool is never a number here. The step also fails when `mask_min_coverage` is greater than `mask_max_coverage`, `min_picks` greater than `base_picks`, `base_picks` greater than `max_picks`, or `mask_min_samples` greater than `mask_samples`, naming both settings and their values.
 - `[frames]` has its own `ffprobe_timeout_seconds`, apart from the one in `[jobs]`, because a step sees only its own section.
+- To give every job exactly its preset's `base_picks`, set `pick_budget = "site_cap"`.
 
 `min_vcpus` and `min_memory_gb` are the step's machine needs: the job's cloud machine needs at least 16 vCPUs and 16 GB of memory for this step. The cloud spec reads them to pick the machine. The step itself never checks the machine, so it runs the same on a laptop. It checks the two settings like the others, but never uses them.
 
 ### Step report fields
 
-- `settings`: the 22 settings in `[frames]` and the preset's `base_picks`.
+- `settings`: the 27 settings in `[frames]` and the preset's `base_picks` and `max_picks`.
 - `timings.probe`: ffprobe, and for an HDR video the check for the `zscale` and `tonemap` filters.
 - `timings.score_pass`: the score pass with its scoring, its second run included when ffmpeg failed with the tone map.
 - `timings.choose`: the still trim, the jolt filter, the picks and the mask.
@@ -557,23 +605,26 @@ Every value is plain JSON. Floats keep full precision, because the camera solve 
 - `counts.decoded_frames`: the score frames in the part of the video to use.
 - `counts.still_start_frames` and `counts.still_end_frames`: the frames the still trim cut at the start and at the end.
 - `counts.kept_frames`: the frames in the kept range.
-- `counts.target_picks`: the number of parts the kept range was split into.
-- `counts.jolt_dropped_frames`: the frames the jolt filter dropped, 0 when the step skipped it.
+- `counts.target_picks`: the number of buckets.
+- `counts.jolt_dropped_frames`: the kept frames the jolt filter dropped, 0 when the step skipped it.
 - `counts.picks`: the picks the step chose.
-- `counts.mask_samples`: the mask samples the step used to find the stuck pixels.
-- `counts.mask_pixels`: the stuck pixels, at the score frames' size.
+- `counts.mask_samples`: the mask samples the step used to find the fixed pixels.
+- `counts.mask_pixels`: the mask's pixels at the score frames' size, after it's grown.
 - `counts.mask_used`: 1 when the step uses the mask, 0 when it doesn't.
+- `counts.max_pick_gap_ms` and `counts.median_pick_gap_ms`: the largest and the median gap between consecutive picks, in milliseconds, with two picks or more.
 - `warnings`, each only when it applies:
   - For an HDR video when ffmpeg has no `zscale` or `tonemap` filter: "The video is HDR (colour transfer <transfer>), but this ffmpeg has no zscale or tonemap filter, so the frames were read without tone mapping and the picks' colours may look flat. An ffmpeg built with zscale fixes the colours."
-  - For an HDR video when ffmpeg failed in the score pass with the tone map, with ffmpeg's last line of error output: "The video is HDR (colour transfer <transfer>), but ffmpeg failed to tone map it (<last line>), so the frames were read without tone mapping and the picks' colours may look flat. An ffmpeg built with a working zscale fixes the colours."
+  - For an HDR video when ffmpeg failed with the tone map, with ffmpeg's last line of error output or what went wrong: "The video is HDR (colour transfer <transfer>), but ffmpeg failed to tone map it (<last line>), so the frames were read without tone mapping and the picks' colours may look flat. An ffmpeg built with a working zscale fixes the colours."
   - When the step skipped the jolt filter: "The jolt filter kept only <k> frames, fewer than the <n> picks this job aims for, so it was skipped and every kept frame could be picked."
+  - When two consecutive picks are more than `warn_gap_seconds` apart: "The largest gap between picks was <seconds> seconds. Long gaps can reduce camera overlap."
 - `error`, when it failed. The step raises `ExpectedFailure` for each failure it foresees, so `expected` is `true` and `readable` is the step's own message, saying what went wrong and what to do. Those failures are a bad setting, a missing ffmpeg or ffprobe, a tool that runs past its time limit, fails or prints output the step can't read, a video with no picture size, no frames in the part of the video to use, fewer picks than `min_picks`, a pick that ffmpeg doesn't give back in the pick pass, and a file that can't be written. Any other error is a bug, with the general message.
 
-The counts are whole numbers, so the seconds the still trim cut and the mask coverage are in `frames.json` instead. A failed report holds the counts and timings the step had worked out before it failed.
+The counts are whole numbers, so the seconds the still trim cut, the gaps in seconds and the mask coverage are in `frames.json` instead. A failed report holds the counts and timings the step had worked out before it failed.
 
 ### Files in out/
 
 The frames step writes no files to `out/` but its report, `out/reports/frames.json`, which the step runner writes, like every step's.
+
 
 ## Step: cameras
 
@@ -588,13 +639,14 @@ It works in this order:
 3. It reads the cap deadline from `SPLATPIPE_CAP_DEADLINE`, when that's set, also before it reads `frames.json` or runs any COLMAP command.
 4. It reads the frames record, `work/frames/frames.json`, and checks that every pick's colour pick and grey copy is there, and the mask when the record says the frames step used one. Then it checks that the program `colmap` is on the PATH. All of this comes before any COLMAP command runs.
 5. Feature extraction: `colmap feature_extractor` finds SIFT features in the grey copies and saves them in a new database, with one camera of `camera_model` for every pick. With the mask, COLMAP drops the features on the mask's black pixels.
-6. Matching: `colmap sequential_matcher` runs twice on the same database. The near match run pairs each pick with the next `near_overlap` picks. Then the far match run pairs each pick i with pick i + 2^k, for k from 0 to `far_overlap` − 1, and COLMAP matches only the pairs the database doesn't hold yet.
-7. Calibration, for `"RADIAL"` only: the step copies the database to the calibration copy, then runs `colmap view_graph_calibrator` on the copy, which works out the focal length f from the matches, because the picks carry no EXIF. The calibration has failed when it exits with an error, rejects its focal length estimate or finds no image pairs to calibrate. `view_graph_calibrator` only fits pinhole cameras, so for `"RADIAL_FISHEYE"` the step skips it, and the camera starts from the fisheye start, worked out from `fisheye_fov_degrees`, instead.
-8. Mapping: unless the calibration failed, `colmap global_mapper` runs, on the calibration copy, or on the database for `"RADIAL_FISHEYE"`. It gives up when it exits with an error, writes no model, or its kept model fails the placed check. After a failed calibration, or when the global mapper gives up, the step runs the fallback once: `colmap mapper`, the incremental mapper, on the database.
+6. Matching: `colmap sequential_matcher` runs once on the database. It pairs each pick with the next `near_overlap` picks and, with quadratic overlap on, with the picks 2^k ahead for k from 0 to `near_overlap` − 1, with loop detection off.
+7. Calibration, for the perspective models, `"OPENCV"` and `"RADIAL"`: the step copies the database to the calibration copy, then runs `colmap view_graph_calibrator` on the copy, which works out the focal lengths from the matches, because the picks carry no EXIF. The calibration has failed when it exits with an error, rejects its focal length estimate and keeps the starting one, returns a focal length that isn't a finite number above 0, or finds no image pairs to calibrate. For `"OPENCV"` the check reads both fx and fy. `view_graph_calibrator` only fits pinhole cameras, so for the fisheye models the step skips it. An `"OPENCV_FISHEYE"` camera starts from fx = fy = `fisheye_focal_width_ratio` × the picks' width, its centre and four zero coefficients, and a `"RADIAL_FISHEYE"` camera from the fisheye start worked out from `fisheye_fov_degrees`.
+8. Mapping: unless the calibration failed, `colmap global_mapper` runs, on the calibration copy, or on the database for the fisheye models. It gives up when it exits with an error, writes no model, or its kept model fails the placed check. After a failed calibration, or when the global mapper gives up, the step runs the fallback once: `colmap mapper`, the incremental mapper, on the database.
 9. The placed check: the final model must place at least `min_placed_frames` picks, and at least `min_placed_share` of them. Otherwise the step fails here, before the undistortion, with a readable error that says how to film the place again.
-10. Undistortion: `colmap image_undistorter` warps the final model's colour picks to one PINHOLE camera with no distortion. With the mask, `colmap image_undistorter_standalone` then warps `mask.png` with the same camera and the same settings, and the step makes the undistorted mask from its output.
-11. Levelling: one rigid move, with scale 1, makes the scene level, turns it so the heading camera looks along +Z, and moves the scene centre to the origin. When it can't, the step keeps COLMAP's frame, adds a warning and goes on.
-12. It writes the training images, the training masks when the frames step used the mask, the levelled model and `solve.json`, then `out/cameras.json`, last of all.
+10. Undistortion: `colmap image_undistorter` warps the final model's colour picks to one PINHOLE camera with no distortion, keeping an `"OPENCV"` camera's own fx and fy. When COLMAP leaves an `"OPENCV"` camera whose distortion all came out within 1e-8 of 0 as it was, the step writes it as the same PINHOLE camera. With the mask, `colmap image_undistorter_standalone` then warps `mask.png` with the same camera and the same settings, and the step makes the undistorted mask from its output.
+11. Levelling: one rigid move, with scale 1, makes the scene level, turns it so the heading camera looks along +Z, and moves the scene centre to the origin, checking the axis point first: it needs at least `axis_point_min_points` points. When it can't, the step keeps COLMAP's frame, adds a warning and goes on.
+12. Diagnostics, for the report only: the share of picks placed, each run of unplaced picks with the capture-time gaps around it, the camera spread, the co-visibility graph's components, the points each pair of consecutive placed picks shares, and the undistorted fx / fy. They change nothing.
+13. It writes the training images, the training masks when the frames step used the mask, the levelled model and `solve.json`, then `out/cameras.json`, last of all.
 
 A mapper can write several models, `0/`, `1/` and so on, when it can't join every pick into one. A placed frame is a pick that a model gives a camera pose. A mapper's kept model is its model with the most placed frames, and the one with the lowest number among those with as many. The final model is the incremental mapper's kept model when the fallback ran, and the global mapper's otherwise.
 
@@ -604,7 +656,7 @@ COLMAP runs as a separate program, never linked or imported. The step runs its c
 
 The step reads the frames step's work folder, `work/frames/`:
 
-- `frames.json`, the frames record. Of its fields, the step uses only `pick_width`, `pick_height`, `mask_used` and `picks`, and of each pick only its `number` and its `file`.
+- `frames.json`, the frames record. Of its fields, the step uses only `pick_width`, `pick_height`, `mask_used` and `picks`, and of each pick its `number`, its `file` and, when the record has it, its `seconds`, for the gaps in the diagnostics.
 - `images/`, the colour picks, and `grey/`, the grey copies: each pick's `images/<file>` and `grey/<file>`.
 - `mask.png`, the mask, when the frames record has `mask_used`.
 
@@ -617,9 +669,9 @@ The step checks the frames record and its files before any COLMAP command runs. 
 | Command | Reads | Writes |
 |---|---|---|
 | `feature_extractor` | The grey copies in `work/frames/grey/`, and with `mask_used`, `work/frames/mask.png` as `--ImageReader.camera_mask_path`. | A new database, `colmap/database.db`. |
-| `sequential_matcher`, for both match runs | The database. | The matches, into the database. |
+| `sequential_matcher` | The database. | The matches, into the database. |
 | `view_graph_calibrator` | The calibration copy, `colmap/database_calibrated.db`, which the step makes from the database first. | The focal length, into the calibration copy. |
-| `global_mapper` | The calibration copy, or the database for `"RADIAL_FISHEYE"`, and the colour picks in `work/frames/images/`, for the points' colours. | Its models, into `colmap/global/`. |
+| `global_mapper` | The calibration copy, or the database for the fisheye models, and the colour picks in `work/frames/images/`, for the points' colours. | Its models, into `colmap/global/`. |
 | `mapper` | The database, and the colour picks in `work/frames/images/`, for the points' colours. | Its models, into `colmap/incremental/`. |
 | `image_undistorter` | The final model, and the colour picks in `work/frames/images/`. | The warped colour picks and the undistorted model, into `colmap/undistorted/`. |
 | `image_undistorter_standalone` | `work/frames/mask.png`, with the final model's camera from `colmap/mask_camera.txt`. | The warped mask, into `colmap/mask_undistorted/`. |
@@ -638,15 +690,14 @@ work/cameras/
     tmp/                               TMPDIR and TMP for every COLMAP command
     logs/                              one log per COLMAP command that ran
       feature_extractor.log
-      sequential_matcher_near.log
-      sequential_matcher_far.log
-      view_graph_calibrator.log        RADIAL only
+      sequential_matcher.log
+      view_graph_calibrator.log        perspective models only
       global_mapper.log                unless the calibration failed
       mapper.log                       only when the fallback ran
       image_undistorter.log
       image_undistorter_standalone.log only with mask_used
     database.db                        the database
-    database_calibrated.db             the calibration copy, RADIAL only
+    database_calibrated.db             the calibration copy, perspective models only
     global/                            the global mapper's models, 0/, 1/, ..., and project.ini
     incremental/                       the incremental mapper's models, only when the fallback ran
     undistorted/                       the undistortion's output
@@ -668,17 +719,17 @@ out/
 
 `work/cameras/` holds nothing else. The step runner empties it before the step runs, so nothing of an earlier run is left in it.
 
-- `colmap/` is the COLMAP folder. It holds COLMAP's own files, for the team: `tmp/`, `logs/`, `database.db`, `database_calibrated.db`, `global/`, `incremental/`, `undistorted/`, `mask_camera.txt` and `mask_undistorted/`. Every COLMAP command runs with `colmap/` as its working folder and with `TMPDIR` and `TMP` set to `tmp/`, so COLMAP writes nothing outside the work folder. `logs/` holds each command's whole output, also when the command failed or ran past its time limit. The calibration changes only `database_calibrated.db`, so `database.db` stays as the match runs left it, for the incremental mapper. `global/` is there only when the global mapper ran, so not after a failed calibration. `mask_camera.txt` holds the final model's camera, as it was before the undistortion, for the mask warp. The undistortion writes its own `images/` and `sparse/` into `undistorted/`, so none of COLMAP's files land in `work/cameras/sparse/`.
+- `colmap/` is the COLMAP folder. It holds COLMAP's own files, for the team: `tmp/`, `logs/`, `database.db`, `database_calibrated.db`, `global/`, `incremental/`, `undistorted/`, `mask_camera.txt` and `mask_undistorted/`. Every COLMAP command runs with `colmap/` as its working folder and with `TMPDIR` and `TMP` set to `tmp/`, so COLMAP writes nothing outside the work folder. `logs/` holds each command's whole output, also when the command failed or ran past its time limit. The calibration changes only `database_calibrated.db`, so `database.db` stays as the match run left it, for the incremental mapper. `global/` is there only when the global mapper ran, so not after a failed calibration. `mask_camera.txt` holds the final model's camera, as it was before the undistortion, for the mask warp. The undistortion writes its own `images/` and `sparse/` into `undistorted/`, so none of COLMAP's files land in `work/cameras/sparse/`.
 - `images/` holds the training images: each placed frame's warped colour pick, copied from `colmap/undistorted/images/` under its name in `sparse/images.bin`, the pick's `file`, like `000000.jpg`. It holds no other file. With `undistortion_blank_pixels` at 0, the undistortion crops each warped pick so that no pixel is blank, so the undistorted camera's size and principal point can differ a little from the picks'.
 - `masks/` holds the training masks, only when the frames record has `mask_used`. There's one per placed frame, named after it without `.jpg`, like `000000.png`, and each is the same undistorted mask: an 8-bit grey PNG at the undistorted camera's size that holds only 0 and 255. Black (0) tells the training loss to ignore a pixel, and white (255) to use it. A pixel is white only where every channel of the mask warp's output is 255, so the grey edges that the warp's bilinear sampling leaves around the black parts come out black. Without `mask_used` there's no `masks/` folder.
-- `sparse/` is the levelled model: exactly `cameras.bin`, `images.bin` and `points3D.bin`, in COLMAP 4.2.1's binary layout, below, with no `rigs.bin`, no `frames.bin` and no other file. COLMAP 4.2.1 reads the folder as it is, because it reads `rigs.bin` and `frames.bin` only when they exist. `cameras.bin` holds exactly one camera, the undistorted camera, of the model PINHOLE, and every image uses it. Its fx and fy are equal: the solved RADIAL or RADIAL_FISHEYE camera has one focal length, f, and the undistortion keeps it as both fx and fy, changing only the size and the principal point. `images.bin` holds one image per placed frame, with the undistorted model's image id, camera id and 2D points, its pose moved by the level move, and its name, the pick's `file`. So the image `000000.jpg` has its training image at `work/cameras/images/000000.jpg`. `points3D.bin` holds every point of the undistorted model, with its id, colour, error and track, and its position moved by the level move.
+- `sparse/` is the levelled model: exactly `cameras.bin`, `images.bin` and `points3D.bin`, in COLMAP 4.2.1's binary layout, below, with no `rigs.bin`, no `frames.bin` and no other file. COLMAP 4.2.1 reads the folder as it is, because it reads `rigs.bin` and `frames.bin` only when they exist. `cameras.bin` holds exactly one camera, the undistorted camera, of the model PINHOLE, and every image uses it. The solved `"OPENCV"` camera has its own fx and fy, and the undistortion keeps both, changing only the size and the principal point, so fx and fy may differ. A phone's square pixels keep them close, and the report warns when fx / fy is farther than `max_focal_aspect_deviation` from 1. From the RADIAL models, which have one focal length f, the camera has fx = fy = f. `images.bin` holds one image per placed frame, with the undistorted model's image id, camera id and 2D points, its pose moved by the level move, and its name, the pick's `file`. So the image `000000.jpg` has its training image at `work/cameras/images/000000.jpg`. `points3D.bin` holds every point of the undistorted model, with its id, colour, error and track, and its position moved by the level move.
 - `solve.json` is the solve record, below. The step writes it after every training image, every training mask and the levelled model. So a run that fails in the step's code leaves no `solve.json`, and the training step can treat a work folder without it as unfinished, whatever else it holds.
 
 The levelling gives the levelled model its frame. The level move is one rigid move, a rotation and then a translation, with scale 1, and the step applies the whole of it to every pose and every point at once:
 
 1. It averages every placed frame's up vector, Rᵀ(0, −1, 0), the direction that's up in the camera's picture. When the mean is at least `up_agreement` long, the cameras agree, and the move rotates the mean onto the world up, (0, −1, 0).
 2. It turns the scene about the world up, so the heading camera's heading points along +Z. A camera's heading is its view direction, Rᵀ(0, 0, 1), after that rotation, with its vertical part taken away. A camera has a heading when it looks at least `heading_min_degrees` away from straight up and from straight down, and the heading camera is the placed frame with the lowest pick number that has one.
-3. It moves the scene centre to the origin. The scene centre is the axis point, the point nearest every placed frame's view line, when that point is well defined: the smallest eigenvalue of Σ(I − d dᵀ), over the placed frames' view directions d, is at least `axis_point_min_eigen_share` of the largest, and the point lies in front of at least `axis_point_min_front_share` of the placed frames. Otherwise the scene centre is the point median: the median of the points' x, of their y and of their z, each taken separately along the levelled axes.
+3. It moves the scene centre to the origin. The scene centre is the axis point, the point nearest every placed frame's view line, when that point is well defined: the smallest eigenvalue of Σ(I − d dᵀ), over the placed frames' view directions d, is at least `axis_point_min_eigen_share` of the largest, the point lies in front of at least `axis_point_min_front_share` of the placed frames, the model has at least `axis_point_min_points` points, and the point lies inside the points' box from the `axis_point_extent_trim_percent` to the 100 − `axis_point_extent_trim_percent` percentile on each levelled axis, grown by `axis_point_extent_margin` of its size on each side. Otherwise the scene centre is the point median: the median of the points' x, of their y and of their z, each taken separately along the levelled axes.
 
 When the cameras' mean up vector is shorter than `up_agreement`, no placed frame has a heading, the axis point isn't well defined and the model has no points, or working out the move fails in any other way, the step keeps COLMAP's frame. Then the level move is the identity, every pose and point stays exactly as the undistorted model holds it, and the report gets a warning. The levelling never fails the step.
 
@@ -690,11 +741,11 @@ The model files are in COLMAP 4.2.1's binary layout, as COLMAP's source at the `
 |---|---|---|
 | `num_cameras` | `uint64` | 1 in the levelled model. |
 | then, per camera: `camera_id` | `uint32` | |
-| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 9 RADIAL_FISHEYE. The levelled model holds PINHOLE only. |
+| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 4 OPENCV, 5 OPENCV_FISHEYE, 9 RADIAL_FISHEYE. The levelled model holds PINHOLE only. |
 | `width`, `height` | `uint64`, `uint64` | In pixels. |
-| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, with fx = fy in the levelled model. RADIAL: f, cx, cy, k1, k2. RADIAL_FISHEYE: f, cx, cy, k1, k2. |
+| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, where fx and fy may differ in the levelled model. OPENCV: fx, fy, cx, cy, k1, k2, p1, p2. OPENCV_FISHEYE: fx, fy, cx, cy, k1, k2, k3, k4. RADIAL and RADIAL_FISHEYE: f, cx, cy, k1, k2. |
 
-Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, and a RADIAL or RADIAL_FISHEYE record 64.
+Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, a RADIAL or RADIAL_FISHEYE record 64, and an OPENCV or OPENCV_FISHEYE record 88.
 
 `images.bin` holds:
 
@@ -733,7 +784,7 @@ The poses follow COLMAP's convention. A world point x is at R x + t in the camer
 
 ```json
 {
-  "camera_model": "RADIAL",
+  "camera_model": "OPENCV",
   "calibration_ran": true,
   "calibration_failure": null,
   "mapper": "global",
@@ -747,14 +798,25 @@ The poses follow COLMAP's convention. A world point x is at R x + t in the camer
   "scene_centre": "axis_point",
   "heading_camera": "000000.jpg",
   "rotation": [[0.99, 0.01, -0.12], [-0.01, 1.0, 0.02], [0.12, -0.02, 0.99]],
-  "translation": [-0.41, 0.12, -2.3]
+  "translation": [-0.41, 0.12, -2.3],
+  "registered_share": 0.97,
+  "unregistered_runs": [{"first": "000041.jpg", "last": "000043.jpg", "count": 3,
+                         "gaps": [{"from": "000040.jpg", "to": "000041.jpg", "seconds": 0.8}]}],
+  "camera_spread": 1.42,
+  "covisibility_components": 2,
+  "largest_covisibility_component": 117,
+  "covisibility_min_shared_points": 30,
+  "consecutive_shared_points": [412, 388, 397],
+  "focal_aspect": 1.004
 }
 ```
 
+The `gaps` list of each run is shortened here: it holds every gap from the placed pick before the run to the placed pick after it.
+
 | Field | What it holds |
 |---|---|
-| `camera_model` | The camera model, `"RADIAL"` or `"RADIAL_FISHEYE"`. |
-| `calibration_ran` | Whether the calibration ran: `false` for `"RADIAL_FISHEYE"`. |
+| `camera_model` | The camera model, `"OPENCV"`, `"OPENCV_FISHEYE"`, `"RADIAL"` or `"RADIAL_FISHEYE"`. |
+| `calibration_ran` | Whether the calibration ran: `false` for `"OPENCV_FISHEYE"` and `"RADIAL_FISHEYE"`. |
 | `calibration_failure` | Why the calibration failed, like `"rejected its focal length estimate and kept the starting one"`, or `null` when it didn't. |
 | `mapper` | Which mapper made the final model: `"global"` or `"incremental"`. |
 | `fallback_reason` | Why the fallback ran: the failed calibration's reason or the global mapper's, as in its warning. `null` when it didn't run. |
@@ -767,27 +829,39 @@ The poses follow COLMAP's convention. A world point x is at R x + t in the camer
 | `scene_centre` | `"axis_point"`, `"point_median"`, or `null` when COLMAP's frame was kept. |
 | `heading_camera` | The heading camera's name, or `null`. |
 | `rotation`, `translation` | The level move, x' = R x + T, as a 3 × 3 list of rows and a list of 3. The identity and zeros when COLMAP's frame was kept. |
+| `registered_share` | The share of the picks the final model placed, from 0 to 1. |
+| `unregistered_runs` | Each run of consecutive picks the final model didn't place, in pick order: its `first` and `last` file, its `count`, and each `gaps` entry's `from` and `to` files and `seconds` between their capture times, from the placed pick before the run to the placed pick after it. `seconds` is `null` when a pick has no `seconds` in `frames.json`. |
+| `camera_spread` | The root mean square distance of the final model's camera centres from their mean, in COLMAP's units, before the level move, or `null` when it isn't finite. |
+| `covisibility_components`, `largest_covisibility_component` | The connected parts of the graph whose nodes are the placed frames, two linked when they see at least `covisibility_min_shared_points` of the same points, and the size of the largest. A frame linked to none is a part of its own. |
+| `covisibility_min_shared_points` | The setting the graph used. |
+| `consecutive_shared_points` | The points each pair of consecutive placed frames, in pick order, both see. |
+| `focal_aspect` | The undistorted camera's fx / fy. |
 
 Every value is plain JSON, and floats keep full precision.
 
 ### Config section
 
-`[cameras]` holds 191 settings, and each preset table holds one more, `near_overlap`. The step's own settings come first:
+`[cameras]` holds 196 settings, and each preset table holds one more, `near_overlap`. The step's own settings come first:
 
 | Key | Table | Value | What it is |
 |---|---|---|---|
-| `camera_model` | `[cameras]` | `"RADIAL"` | COLMAP's `--ImageReader.camera_model`: the camera every pick shares, `"RADIAL"`, with one focal length, for square pixels, or `"RADIAL_FISHEYE"` for very wide lenses. Both have five parameters: f, cx, cy, k1 and k2. A `"RADIAL"` camera's focal length starts at `image_reader_default_focal_length_factor` times the picks' long edge, with no focal prior, and the calibration works it out. |
+| `camera_model` | `[cameras]` | `"OPENCV"` | COLMAP's `--ImageReader.camera_model`: the camera every pick shares. `"OPENCV"`, the default, has its own fx and fy and two radial and two tangential coefficients. `"OPENCV_FISHEYE"` is for very wide lenses. The older `"RADIAL"`, with one focal length, and `"RADIAL_FISHEYE"` still work. A perspective camera's focal lengths start at `image_reader_default_focal_length_factor` times the picks' long edge, with no focal prior, and the calibration works them out. |
+| `fisheye_focal_width_ratio` | `[cameras]` | `0.5` | An `"OPENCV_FISHEYE"` camera's starting fx and fy, as this share of the picks' width, passed with its centre and four zero coefficients as `--ImageReader.camera_params`. 0.5 starts at about a 115° equidistant field of view. |
 | `fisheye_fov_degrees` | `[cameras]` | `120.0` | The field of view across the picks' long edge, in degrees, that a `"RADIAL_FISHEYE"` camera starts from. The fisheye start is its five numbers, passed as `--ImageReader.camera_params` in the order f, cx, cy, k1, k2: f = (L / 2) / (θ / 2), with L the long edge in pixels and θ this angle in radians, cx and cy at the picks' centre, width / 2 and height / 2, and k1 and k2 at 0. That gives the camera the focal prior COLMAP needs to keep fisheye pairs. 120° is a guess until we have real fisheye clips. |
-| `far_overlap` | `[cameras]` | `10` | COLMAP's `--SequentialMatching.overlap` in the far match run: pick i meets pick i + 2^k, for k from 0 to this − 1. Keep it at 9 or more, so that with 400 picks the far match run reaches 256 picks ahead. |
 | `min_placed_frames` | `[cameras]` | `20` | The fewest picks the final model must place. |
 | `min_placed_share` | `[cameras]` | `0.5` | The smallest share of the picks, from 0 to 1, that the final model must place. |
+| `covisibility_min_shared_points` | `[cameras]` | `30` | The points two placed frames must both see to be linked in the diagnostics' co-visibility graph, and below which a consecutive pair counts as weak. Report only. |
+| `max_focal_aspect_deviation` | `[cameras]` | `0.05` | The report warns when the undistorted fx / fy is farther than this from 1. |
 | `up_agreement` | `[cameras]` | `0.5` | The shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up. Below it, the levelling keeps COLMAP's frame. |
-| `axis_point_min_eigen_share` | `[cameras]` | `0.1` | The axis point counts only when the smallest eigenvalue of Σ(I − d dᵀ) is at least this share of the largest. |
-| `axis_point_min_front_share` | `[cameras]` | `0.5` | The axis point counts only when it's in front of at least this share of the placed frames. |
+| `axis_point_min_eigen_share` | `[cameras]` | `0.05` | The axis point counts only when the smallest eigenvalue of Σ(I − d dᵀ) is at least this share of the largest. |
+| `axis_point_min_front_share` | `[cameras]` | `0.8` | The axis point counts only when it's in front of at least this share of the placed frames. |
+| `axis_point_min_points` | `[cameras]` | `10` | The axis point counts only when the model has at least this many points. |
+| `axis_point_extent_trim_percent` | `[cameras]` | `2.0` | The percentile cut from each end of the points' coordinates for the box the axis point must lie in, from 0 to 50. |
+| `axis_point_extent_margin` | `[cameras]` | `0.25` | How much the box grows on each side, as a share of its size. |
 | `heading_min_degrees` | `[cameras]` | `10.0` | A camera that looks within this many degrees of straight up or down has no heading. |
 | `min_highest_ray_degrees` | `[cameras]` | `40.0` | Warn when the highest view ray is below this angle above level, in degrees from 0 to 180. Each camera's top ray is its pitch plus half the undistorted vertical field of view. |
 | `feature_extractor_timeout_seconds` | `[cameras]` | `900` | The longest time `colmap feature_extractor` may run, in seconds. |
-| `sequential_matcher_timeout_seconds` | `[cameras]` | `1800` | The longest time each of the two `colmap sequential_matcher` runs may take, in seconds. |
+| `sequential_matcher_timeout_seconds` | `[cameras]` | `1800` | The longest time `colmap sequential_matcher` may take, in seconds. |
 | `view_graph_calibrator_timeout_seconds` | `[cameras]` | `600` | The longest time `colmap view_graph_calibrator` may run, in seconds. |
 | `global_mapper_timeout_seconds` | `[cameras]` | `1800` | The longest time `colmap global_mapper` may run, in seconds. |
 | `mapper_timeout_seconds` | `[cameras]` | `3600` | The longest time `colmap mapper`, the incremental mapper, may run, in seconds. |
@@ -795,9 +869,9 @@ Every value is plain JSON, and floats keep full precision.
 | `image_undistorter_standalone_timeout_seconds` | `[cameras]` | `120` | The longest time `colmap image_undistorter_standalone`, which warps the mask, may run, in seconds. |
 | `min_vcpus` | `[cameras]` | `16` | The vCPUs the job's cloud machine should have for this step, a soft need. |
 | `min_memory_gb` | `[cameras]` | `16` | The least memory the job's cloud machine needs for this step, in GB, a hard need. |
-| `near_overlap` | `[cameras.fast]`, `[cameras.default]` and `[cameras.quality]` | `15`, `15` and `25` | COLMAP's `--SequentialMatching.overlap` in the near match run: each pick meets the next this many picks. |
+| `near_overlap` | `[cameras.fast]`, `[cameras.default]` and `[cameras.quality]` | `15`, `15` and `25` | COLMAP's `--SequentialMatching.overlap` in the match run: each pick meets the next this many picks, and with quadratic overlap the picks 2^k ahead for k below it. |
 
-Every other key in `[cameras]`, like `camera_model` above, sets one COLMAP option, which its comment in `config.toml` names. These option keys are named after their options. `--Group.name` becomes `<group>_<name>`, with the group in snake case and the whole key in lower case, so `--SiftExtraction.max_num_features` is `sift_extraction_max_num_features`, and `--GlobalMapper.ba_refine_points3D` is `global_mapper_ba_refine_points3d`. An option with no group gets its command's name in front, like `feature_extractor_descriptor_normalization` for `--descriptor_normalization`. The undistortion settings, which both undistorters take, start with `undistortion_`, and `--default_random_seed`, which every command takes, keeps its own name. Each value is the one in the colmap-cli skill's `.kiro/skills/colmap-cli/references/options.md`, which is COLMAP 4.2.1's default unless that file's notes say otherwise, except `camera_model`, which is `"RADIAL"` where that file has COLMAP's default, `SIMPLE_RADIAL`. A decimal option holds a TOML float, like `10.0` where that file writes `10`. The step writes each value on the command line so that COLMAP reads the same value: a bool as `1` or `0`, a whole number in decimal, a decimal with Python's `repr`, the shortest text that reads back as the same double, and a name as it is.
+Every other key in `[cameras]`, like `camera_model` above, sets one COLMAP option, which its comment in `config.toml` names. These option keys are named after their options. `--Group.name` becomes `<group>_<name>`, with the group in snake case and the whole key in lower case, so `--SiftExtraction.max_num_features` is `sift_extraction_max_num_features`, and `--GlobalMapper.ba_refine_points3D` is `global_mapper_ba_refine_points3d`. An option with no group gets its command's name in front, like `feature_extractor_descriptor_normalization` for `--descriptor_normalization`. The undistortion settings, which both undistorters take, start with `undistortion_`, and `--default_random_seed`, which every command takes, keeps its own name. Each value is the one in the colmap-cli skill's `.kiro/skills/colmap-cli/references/options.md`, which is COLMAP 4.2.1's default unless that file's notes say otherwise, except `camera_model`, which is `"OPENCV"` where that file has COLMAP's default, `SIMPLE_RADIAL`. The seeds stay at that file's explicit 0 rather than -1, so a rerun on the same picks gives the same solve. A decimal option holds a TOML float, like `10.0` where that file writes `10`. The step writes each value on the command line so that COLMAP reads the same value: a bool as `1` or `0`, a whole number in decimal, a decimal with Python's `repr`, the shortest text that reads back as the same double, and a name as it is.
 
 Every COLMAP command takes:
 
@@ -828,9 +902,9 @@ Every COLMAP command takes:
 | `sift_extraction_dsp_max_scale` | `--SiftExtraction.dsp_max_scale` | `3.0` | Largest scale DSP-SIFT pools over. |
 | `sift_extraction_dsp_num_scales` | `--SiftExtraction.dsp_num_scales` | `10` | Scales DSP-SIFT pools over. |
 
-It also gets `--ImageReader.camera_mask_path` with `work/frames/mask.png` when the frames record has `mask_used`, and `--ImageReader.camera_params` with the fisheye start's five numbers, joined with commas, when `camera_model` is `"RADIAL_FISHEYE"`. Each is left out otherwise.
+It also gets `--ImageReader.camera_mask_path` with `work/frames/mask.png` when the frames record has `mask_used`, and `--ImageReader.camera_params` with the fisheye start, joined with commas, when `camera_model` is `"OPENCV_FISHEYE"`, eight numbers, or `"RADIAL_FISHEYE"`, five. Each is left out otherwise.
 
-Both `colmap sequential_matcher` runs take these, with the same values:
+`colmap sequential_matcher` takes these:
 
 | Key | COLMAP option | Value | What it does |
 |---|---|---|---|
@@ -861,7 +935,7 @@ Both `colmap sequential_matcher` runs take these, with the same values:
 | `two_view_geometry_random_seed` | `--TwoViewGeometry.random_seed` | `0` | RANSAC's seed, so the pair checks repeat. -1 uses the thread generators. |
 | `sequential_matching_expand_rig_images` | `--SequentialMatching.expand_rig_images` | `true` | Also match each rig frame's other images. Each pick is its own frame. |
 
-`--SequentialMatching.overlap` comes from `near_overlap` in the near match run, and from `far_overlap` in the far match run.
+`--SequentialMatching.overlap` comes from `near_overlap`.
 
 `colmap view_graph_calibrator` takes these:
 
@@ -1024,12 +1098,12 @@ These values stay in code, not in `config.toml`, because the build, our rules or
 | The program | `colmap` | The step runs COLMAP only as this separate program. |
 | The log options, for every command | `--log_target stderr`, `--log_level 0`, `--log_severity 0` and `--log_color 0` | Each command's log keeps every line of its output, with no colour codes. |
 | `feature_extractor` | `--camera_mode 1`, `--FeatureExtraction.type SIFT` and `--FeatureExtraction.use_gpu 0` | One camera for every pick. SIFT needs no model weights, and SiftGPU is non-commercial. |
-| `sequential_matcher` | `--FeatureMatching.type SIFT_BRUTEFORCE`, `--FeatureMatching.use_gpu 0`, `--SequentialMatching.loop_detection 0`, and `--SequentialMatching.quadratic_overlap` at `0` in the near match run and `1` in the far match run | `SIFT_BRUTEFORCE` needs no model weights, and loop detection would need a vocabulary tree that COLMAP downloads, so nothing is downloaded. The pairing is what makes the two match runs. |
+| `sequential_matcher` | `--FeatureMatching.type SIFT_BRUTEFORCE`, `--FeatureMatching.use_gpu 0`, `--SequentialMatching.loop_detection 0`, and `--SequentialMatching.quadratic_overlap 1` | `SIFT_BRUTEFORCE` needs no model weights, and loop detection would need a vocabulary tree that COLMAP downloads, so nothing is downloaded. Quadratic pairing is COLMAP's default. |
 | `global_mapper` | `--GlobalMapper.gp_use_gpu 0`, `--GlobalMapper.ba_ceres_use_gpu 0` and `--GlobalMapper.ba_backend CERES` | The build has no CUDA, and COLMAP 4.2.1's only other bundle adjustment backend, CASPAR, needs it. |
 | `mapper` | `--Mapper.ba_use_gpu 0`, `--Mapper.ba_local_backend CERES` and `--Mapper.ba_global_backend CERES` | The same. |
 | `image_undistorter` | `--output_type COLMAP` | The step reads COLMAP's own layout, `images/` and `sparse/`. |
 | The paths | As under "What it reads" and "What it writes", each absolute. | The step decides where every file goes. |
-| The camera model names | `RADIAL` and `RADIAL_FISHEYE` | The two values `camera_model` can take. |
+| The camera model names | `OPENCV`, `OPENCV_FISHEYE`, `RADIAL` and `RADIAL_FISHEYE` | The values `camera_model` can take. |
 | The levelled model's camera | PINHOLE | The training step's contract: one camera with no distortion. |
 | The world up and the heading | (0, −1, 0) and +Z | The levelled model's frame, which the training step and the viewer rely on. |
 | The mask's values | 0 and 255 | Black means ignore and white means use, for COLMAP and the training loss alike. |
@@ -1039,7 +1113,7 @@ These values stay in code, not in `config.toml`, because the build, our rules or
 
 ### Step report fields
 
-- `settings`: the 191 settings in `[cameras]` and the preset's `near_overlap`.
+- `settings`: the 196 settings in `[cameras]` and the preset's `near_overlap`.
 - `counts.picks`: the picks in the frames record.
 - `counts.placed_frames`: the final model's placed frames, 0 when the incremental mapper wrote no model.
 - `counts.points3d`: the final model's points.
@@ -1047,20 +1121,22 @@ These values stay in code, not in `config.toml`, because the build, our rules or
 - `counts.fallback_ran`: 1 when the fallback ran, 0 when it didn't.
 - `counts.kept_from_global`: 1 when the final model came from the global mapper, 0 when it came from the incremental mapper.
 - `counts.levelled`: 1 when the levelling moved the scene, 0 when it kept COLMAP's frame.
-- `timings.feature_extractor`, `timings.sequential_matcher_near`, `timings.sequential_matcher_far`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.mapper`, `timings.image_undistorter` and `timings.image_undistorter_standalone`: each COLMAP command that ran, in seconds, also when it failed or ran past its time limit. `sequential_matcher_near` is the near match run, and `sequential_matcher_far` the far match run.
-- `timings.matching`: both match runs.
+- The diagnostics, as whole numbers, with their full values in `solve.json`: `counts.registered_share_basis_points`, the share placed in hundredths of a percent, `counts.unregistered_runs`, `counts.max_unregistered_run_picks`, `counts.max_unregistered_pick_gap_ms` and `counts.median_unregistered_pick_gap_ms` when the gaps have times, `counts.mean_reprojection_error_millipixels` when a point has an error, `counts.camera_spread_milliunits`, `counts.covisibility_components`, `counts.largest_covisibility_component`, `counts.min_consecutive_shared_points`, `counts.median_consecutive_shared_points` and `counts.weak_consecutive_pairs`, the consecutive pairs sharing fewer than `covisibility_min_shared_points` points, and `counts.focal_aspect_millis`. When the placed check fails, the report still gets the registration counts of the kept model.
+- `timings.feature_extractor`, `timings.sequential_matcher`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.mapper`, `timings.image_undistorter` and `timings.image_undistorter_standalone`: each COLMAP command that ran, in seconds, also when it failed or ran past its time limit.
+- `timings.matching`: the match run.
 - `timings.mapping`: the calibration copy, the calibration, the mappers, choosing the final model and reading it.
 - `timings.undistortion`: the undistortion, its checks, the mask warp and the undistorted mask.
 - `timings.levelling`: working out the level move, applying it and checking upward coverage.
 - `timings.writing`: the training images, the training masks, the levelled model, `solve.json` and `out/cameras.json`.
 - `warnings`, each only when it applies:
-  - When `camera_model` is `"RADIAL_FISHEYE"`: "The camera model is RADIAL_FISHEYE, so the focal length calibration was skipped, because COLMAP's view_graph_calibrator only fits pinhole cameras. The fisheye camera starts from fisheye_fov_degrees = <degrees> in [cameras]."
-  - When the calibration failed, so the global mapper didn't run: "The focal length calibration <reason>, so the global mapper didn't run and the incremental mapper ran instead." The reason is "stopped with <exit code> (<last line>)", "found no image pairs to calibrate" or "rejected its focal length estimate and kept the starting one".
+  - When `camera_model` is a fisheye model: "The camera model is <model>, so the focal length calibration was skipped, because COLMAP's view_graph_calibrator only fits pinhole cameras. The fisheye camera starts from <setting> = <value> in [cameras].", where the setting is `fisheye_focal_width_ratio` for `"OPENCV_FISHEYE"` and `fisheye_fov_degrees` for `"RADIAL_FISHEYE"`.
+  - When the calibration failed, so the global mapper didn't run: "The focal length calibration <reason>, so the global mapper didn't run and the incremental mapper ran instead." The reason is "stopped with <exit code> (<last line>)", "found no image pairs to calibrate", "returned invalid focal lengths" or "rejected its focal length estimate and kept the starting one".
   - When the global mapper gave up: "The global mapper <reason>, so the incremental mapper ran instead." The reason is "stopped with <exit code> (<last line>)", "wrote no model" or "placed only <k> of the <n> picks in its best model, fewer than the <needed> the step needs". In this warning and the one above, <exit code> reads like `exit code 1`, or `exit code -6 (signal SIGABRT)` when a signal stopped COLMAP. <last line> is the last line that isn't empty in the command's output, before any `*** Check failure stack trace: ***` line, without glog's prefix of level, date, time, thread, file and line.
   - When the cameras' mean up vector is shorter than `up_agreement`: "The cameras don't agree on which way is up: their mean up vector is <length> long, below up_agreement = <value> in [cameras]. So the scene was left in COLMAP's frame, which may be tilted."
   - When no placed frame has a heading: "Every placed camera looks within heading_min_degrees = <degrees>° of straight up or down, so the scene couldn't be turned to face +Z and was left in COLMAP's frame, which may be tilted."
   - When the axis point isn't well defined and the model has no points: "The scene's centre couldn't be found: the cameras' view lines don't meet in a well defined point and the model has no 3D points. So the scene was left in COLMAP's frame, which may be tilted."
   - When working out the level move raises any other error or gives a value that isn't a finite number: "Levelling the scene failed (<type>: <message>), so the scene was left in COLMAP's frame, which may be tilted."
+  - When the undistorted fx / fy is farther than `max_focal_aspect_deviation` from 1: "The solved camera's fx / fy is <aspect>, more than max_focal_aspect_deviation = <value> in [cameras] from the 1 that a phone's square pixels give. ..." It says the video may turn only about the vertical at one height, which leaves fy loosely fixed, and how to film.
   - When every placed camera's top ray is below `min_highest_ray_degrees`, the report warns "The video never looked up, so the ceiling and the top of the walls will be missing. Film a second slow loop with the phone tilted up about 30 degrees." The check uses the viewer's scene up. For unlevelled poses the viewer uses the mean picture up if its length is above 0.2, and the first pick's picture up otherwise. The step still succeeds and the signed-in result page shows the warning.
 - `error`, when it failed. The step raises `ExpectedFailure` for each failure it foresees, so `expected` is `true` and `readable` is the step's own message, saying what went wrong and what to do. Those failures are an earlier `out/cameras.json` that can't be removed, a bad setting, a bad `SPLATPIPE_CAP_DEADLINE`, a missing or broken frames record, a missing colour pick, grey copy or mask, no `colmap` on the PATH, a COLMAP command that runs past a time limit its `*_timeout_seconds` key set, whose message names the command, the limit and the key, a cap deadline that leaves no time when a COLMAP command is about to start, and a COLMAP command that runs past a time limit the cap deadline set. So are a non-zero exit of `feature_extractor`, of a match run or of either undistorter, with the exit code, COLMAP's last line and the command's log, a non-zero exit of the incremental mapper, too few placed frames, a database that can't be read or doesn't hold exactly one camera, a model file that's missing or broken, an undistortion that doesn't give one PINHOLE camera with exactly the placed frames and their images, a warped mask that can't be read, isn't 8-bit or isn't the undistorted camera's size, and a file or folder that can't be written, like on a full disk. A bad `SPLATPIPE_CAP_DEADLINE` is an empty value, one that isn't a date and time, or one with no UTC offset. Its message is the train step's: it gives the value, says it must be a date and time with a UTC offset, like `2026-11-21T14:25:30Z`, and says to unset it on a laptop. When no time is left before the cap deadline, the command doesn't start and gets no timing, and the message names the command and the cap deadline. When a command runs past a time limit the cap deadline set, the message names the command and the cap deadline and gives the seconds that were left. Both of these say to give the job more time with a larger `cap_minutes` for its preset under `[cloud.presets]` in `config.toml`, then run the job again. When the undistorted camera isn't PINHOLE, the message says that COLMAP keeps a camera's own model when the camera's distortion came out as 0, and to run the step again. The incremental mapper's error and the placed check's say to film the place again: move slower, hold the phone steadier, overlap more between views, and film surfaces with more texture. A missing setting fails with the step runner's own readable error, also with `expected` at `true`. Any other error is a bug, with the general message. A failed calibration, a global mapper that gives up and anything in the levelling aren't failures, and only add warnings.
 
@@ -1072,7 +1148,7 @@ The counts are whole numbers, so the mean reprojection error, the level move and
 
 ```json
 {
-  "camera": {"width": 1552, "height": 873, "fx": 1290.2, "fy": 1290.2, "cx": 776.1, "cy": 436.4},
+  "camera": {"width": 1552, "height": 873, "fx": 1290.2, "fy": 1288.5, "cx": 776.1, "cy": 436.4},
   "levelled": true,
   "frames": [
     {"name": "000000.jpg", "quaternion_wxyz": [0.99, 0.01, -0.12, 0.0], "translation": [0.31, -0.02, 1.84]}
@@ -1082,7 +1158,7 @@ The counts are whole numbers, so the mean reprojection error, the level move and
 
 | Field | What it holds |
 |---|---|
-| `camera` | The undistorted camera, the one PINHOLE camera of `sparse/cameras.bin`: `width` and `height` in pixels, and `fx`, `fy`, `cx` and `cy`, with `fx` = `fy`. |
+| `camera` | The undistorted camera, the one PINHOLE camera of `sparse/cameras.bin`: `width` and `height` in pixels, and `fx`, `fy`, `cx` and `cy`, where `fx` and `fy` may differ. |
 | `levelled` | Whether the levelling moved the scene, as in `solve.json`. |
 | `frames` | One object per placed frame, in pick number order. |
 
@@ -1104,7 +1180,7 @@ Its report, `out/reports/cameras.json`, comes from the step runner, like every s
 
 ## Step: depth
 
-The depth step is in `splatpipe/depth/`, built like the fake step. It makes depth priors for the train step on the job machine's GPU. It runs MoGe-2 on each frame of the camera solve output in `work/cameras/`, fits each frame's depth to the camera solve's own points, and writes the frames that fit as prior files in its work folder, `work/depth/`. It's an optional step: when it fails, the job goes on and trains without depth priors.
+The depth step is in `splatpipe/depth/`, built like the fake step. It makes depth priors for the train step on the job machine's GPU. It runs MoGe-2 on each frame of the camera solve output in `work/cameras/`, fits each frame's depth to the camera solve's own points, and writes native fitted priors and the metric site priors in `work/depth/`. The job can continue when this optional step fails.
 
 Its CLI is `uv run python -m splatpipe.depth --job <id> [--preset P]`, and its plain function is `splatpipe.depth.run(job_id, preset=None)`.
 
@@ -1118,8 +1194,8 @@ It works in this order:
 6. It reads the sparse model with the train step's reader, and works out the prior size and the field of view.
 7. For each frame, in `images.bin`'s order, it decodes the frame and scales it down to the prior size, runs MoGe-2 on it, fits it to the camera solve's points and, when it fits, writes its prior file.
 8. It releases MoGe-2 and empties torch's GPU memory cache, so the train step that runs next in the same process gets the GPU's memory. This happens once the load has started, whether the step is done or fails.
-9. When no frame fitted, the step fails here. When some frames were left out, it adds a warning.
-10. Last of all, it writes the prior index, `work/depth/depth.json`.
+9. It publishes the native index if any native fits passed, followed by the metric site priors. The metric site priors keep the raw prediction for every registered frame.
+10. If neither fit produced a usable prior, it reports an optional failure and keeps the raw maps for refinement.
 
 ### What it reads
 
@@ -1130,9 +1206,9 @@ It works in this order:
 
 The step reads the sparse model with the train step's own reader, so it refuses exactly the models the train step refuses, with the same messages. The reader also keeps each point's id from `points3D.bin` and each image's observed points: the distinct point ids among the image's keypoints that are ids of points in `points3D.bin`, in the order of their first keypoint. A keypoint whose point id is −1, or isn't the id of a point, is no observation, and no model is refused for it. The reader still keeps no keypoint's x and y and no point's error or track.
 
-The step goes through every image in `images.bin`, in that file's order, and opens only the files those images name, so it ignores every other file in `images/`. It decodes each frame as the train step decodes a training image: as stored, ignoring any EXIF orientation, as a colour JPEG at the shared camera's size. A frame with no file, one that can't be decoded and one that isn't the shared camera's size fail the step with the train step's messages. The step scales the frame down to the prior size with OpenCV's `INTER_AREA` when it's larger, and turns it from BGR to RGB.
+The step goes through every image in `images.bin`, in that file's order, and opens only the files those images name, so it ignores every other file in `images/`. It decodes each frame as stored with Pillow and resizes RGB with bilinear interpolation. A frame with no file, one that cannot be decoded or one with the wrong size fails the step.
 
-The prior size is the train step's training size rule applied to the shared camera with `long_edge` from `[depth]`: a camera whose longer edge is above 512 pixels gets priors whose longer edge is 512, keeping its shape, and a smaller camera's priors keep its size. So a 1920 × 1080 camera gets 512 × 288 priors.
+The inference size uses `long_edge` from `[depth]`. It rounds the scaled width and height to the nearest pixel and leaves smaller images at their original size. A 1920 × 1080 camera gets 512 × 288 priors.
 
 MoGe-2 loads from the weights file by its path, and the step downloads nothing:
 
@@ -1145,13 +1221,18 @@ MoGe-2 gets each frame as RGB floats from 0 to 1, each 8-bit value divided by 25
 
 ### What it writes
 
-The step writes only into its work folder: `work/depth/<stem>.npz`, `work/depth/depth.json.tmp` while it writes the index, and `work/depth/depth.json`. These files are the prior format, the contract between the depth step and the train step, and anything that makes priors later writes the same. One module, `splatpipe/train/priors.py`, defines it for both steps, with its writer and its reader, and imports no torch. The names are fixed there, not in `config.toml`.
+The step writes two prior formats into its work folder. The native format is defined in `splatpipe/train/priors.py`: `work/depth/<stem>.npz` for each fitted view and its index `work/depth/depth.json`, written last. The second format, the metric site priors, is `work/depth/site_priors/`, its manifest `priors.json` written last.
 
 ```
 work/depth/
-  000000.npz ...   the prior files, one for each fitted frame, named after its image
-  depth.json       the prior index, written last
+  <stem>.npz             native aligned prior for each fitted view
+  depth.json             native v1 index
+  site_priors/
+    <stem>.npz           metric site prior: raw prediction for every registered view
+    priors.json          metric site priors' v1 index
 ```
+
+#### Native v1 priors
 
 A prior file is numpy's uncompressed `.npz`, written with `np.savez` and read with `np.load(path, allow_pickle=False)`, so reading one can run no code. Its name is its image's name in `images.bin` with `.jpg` swapped for `.npz`: the prior of `000012.jpg` is `000012.npz`. It holds exactly three arrays at the prior size, h = `prior_height` rows by w = `prior_width` columns:
 
@@ -1201,7 +1282,7 @@ Each object in `priors` holds:
 
 The index names no path. A reader derives each prior file's path from a name it has checked against `images.bin`, never from a path in the index.
 
-The step writes the prior index after every prior file, to `depth.json.tmp` in the same folder, and one rename on the same file system turns it into `depth.json`, so a reader never finds a half-written index. When that write fails, the step removes the temporary file. So a run that fails, at any point, leaves no `depth.json`, and the format's reader, `read_prior_set` in `splatpipe/train/priors.py`, reads a `work/depth/` with no `depth.json` as no priors, whatever else it holds. A run where no frame fits leaves `work/depth/` empty. The step runner empties `work/depth/` before the step runs, so no file from an earlier run is left.
+The step writes the prior index after every prior file, to `depth.json.tmp` in the same folder, and one rename on the same file system turns it into `depth.json`, so a reader never finds a half-written index. When that write fails, the step removes the temporary file. So a run that fails, at any point, leaves no `depth.json`, and the format's reader, `read_prior_set` in `splatpipe/train/priors.py`, reads a `work/depth/` with no `depth.json` as no priors, whatever else it holds. A run where no native frame fits omits the native index and payloads. The step runner empties `work/depth/` before the step runs, so no file from an earlier run is left.
 
 The train step trains at its own training size, which is usually larger than the prior size, so a prior is scaled up to it per training pixel, with pixel centres aligned. `splatpipe/train/prior_views.py` holds the rule, in `upscale_taps`, `upscale` and `prior_pixel_mask`, with no torch. Along each axis, training pixel X of T sits at the stored coordinate (X + 0.5) × S / T − 0.5 of the S stored pixels, worked out in whole numbers, so the centres line up as COLMAP and MoGe put them.
 
@@ -1225,6 +1306,12 @@ Every frame that passes is a fitted frame, and gets a prior file. At each geomet
 
 A fitted frame's metres per unit is the median, over the second pass's kept points, of target / MoGe value, which is MoGe's depth over the camera solve's z: how many metres one camera solve unit is, as MoGe-2 sees it. The job's is the median of the fitted frames'. Both go in `depth.json` as an estimate only. The step changes no camera, pose or point, and nothing is rescaled, so the scene stays in the camera solve's units.
 
+#### Metric site priors
+
+Each `site_priors/<stem>.npz` contains raw MoGe camera-z in estimated metres as `depth` (float16, 0 for missing depth) and camera-facing `normal` (int8, scaled by 127). Every registered view has a payload. The manifest has `format: 1`, a `summary` with the model, alignment, inference edge, usable view count and aggregate metrics, and an `images` list keyed by each entry's `name`. The step writes the manifest after the payloads and publishes the set together.
+
+The site-prior fit samples the normalised inverse map `q = (1 / raw_z) / inv_norm` at projections of the view's own positive-z SfM points. `inv_norm` is that view's maximum inverse depth. The fit requires 10 valid samples by default. It estimates scale and offset from medians and mean absolute deviations, then refits after excluding residuals above 3× the median residual with a 1e-12 floor on that median. It keeps the first fit if the remaining points cannot support a refit. It rejects non-positive scale, excessive median relative camera-z error, and fits that fail the constant-depth baseline check. Weights are 1 for accepted fits and 0 for rejected fits. Inverse depth in camera-solve units is `scale / (raw_z × inv_norm) + offset`. Per-view metrics include the point count, median error, baseline error, low-texture fraction and estimated metres per camera-solve unit.
+
 ### Config section
 
 | Key | Table | Value | What it is |
@@ -1236,18 +1323,22 @@ A fitted frame's metres per unit is the median, over the second pass's kept poin
 | `fit_min_points` | `[depth]` | `10` | The fewest fit points a frame needs in each of its two passes to get a depth prior. |
 | `fit_miss_ratio` | `[depth]` | `3` | The second pass leaves out the points that miss the first pass's fit by more than this times the median miss. |
 | `fit_max_median_error` | `[depth]` | `0.15` | A frame gets no depth prior when its median relative depth error is above this. |
+| `site_baseline_error` | `[depth]` | `0.05` | A constant-depth guess must miss by at least this median relative error before the baseline check applies. |
+| `site_baseline_ratio` | `[depth]` | `0.5` | When the baseline check applies, the site-prior fit may have at most this much of the constant guess’s error. |
 | `min_gpu_memory_gb` | `[depth]` | `16` | The least GPU memory the job's cloud machine needs for this step, in GB. The step never checks it. |
 
 `[depth.fast]`, `[depth.default]` and `[depth.quality]` are empty, each with a comment above it saying that every `[depth]` setting is shared, so every preset makes the same priors. The real `config.toml` has a comment on the line directly above every key.
 
 - The step checks every setting before it checks the camera solve output. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be, like "The setting resolution_level in [depth] is 10, but it must be a whole number from 0 to 9. Change it to a whole number from 0 to 9." A bool is never a number here. A missing key fails the step with the step runner's message, which names `[depth]`, the preset's table and the key.
-- `long_edge`, `fit_min_points` and `min_gpu_memory_gb` must be whole numbers above 0, `resolution_level` a whole number from 0 to 9, `use_fp16` true or false, `moge_weights` a string of one or more characters, and `fit_miss_ratio` and `fit_max_median_error` numbers above 0.
+- `long_edge`, `fit_min_points` and `min_gpu_memory_gb` must be whole numbers above 0, `resolution_level` a whole number from 0 to 9, `use_fp16` true or false, `moge_weights` a string of one or more characters, `fit_miss_ratio` and `fit_max_median_error` numbers above 0, and the two baseline settings numbers in (0, 1].
 
 `min_gpu_memory_gb` is the step's one machine need: the job's cloud machine needs a GPU with 16 GB for this step. The cloud spec reads it to pick the machine. The step itself checks it like the other settings, but never uses it, so it runs on any GPU that torch can see.
 
 ### Step report fields
 
-- `settings`: the 8 settings in `[depth]`. The preset tables add none.
+`counts.site_fitted_images` counts accepted site-prior fits. `timings.write_site_priors` includes their alignment, encoding and manifest publication.
+
+- `settings`: the 10 settings in `[depth]`. The preset tables add none.
 - `timings.load_model`: building MoGe-2 and loading its weights onto the GPU.
 - `timings.infer`: decoding the frames, scaling them down and running MoGe-2 on them, summed over the frames.
 - `timings.fit`: the fit points and the two passes, summed over the frames.
@@ -1279,6 +1370,168 @@ The counts are whole numbers, so the scales, offsets, errors and metres per unit
 
 The depth step writes no files to `out/` but its report, `out/reports/depth.json`, which the step runner writes, like every step's.
 
+## Step: refine
+
+The optional refine step runs the CPU plain-wall depth method after depth.
+Its CLI is `uv run python -m splatpipe.refine --job <id> [--preset P]` and its
+Python entry point is `splatpipe.refine.run(job_id, preset=None)`. Set
+`[refine].enabled = false` to compare a job with and without plain walls: the
+step is then done, runs nothing, publishes nothing and adds no warning, and
+training uses the depth step's priors.
+
+MoGe's per-view depth of a plain wall is often tilted or bent by a few
+percent, and the depth step's one affine fit per view is anchored by SfM points
+that sit on the clutter around the wall. The method corrects every view's MoGe
+depth with the ray-preserving projective group (in inverse depth,
+`ρ' = a ρ + b x + c y + d`, four numbers per view or per planar facet), scored
+by evidence that exists even on plain walls, and checks itself without ground
+truth. It is our own code (numpy, SciPy, headless OpenCV), written from
+scratch, in these modules of `splatpipe/refine/`:
+
+- `scene.py` checks the inputs and stages them on local scratch: each view's
+  undistorted frame at `analysis_edge` (OpenCV area, lossless PNG), its pose
+  and capture second, the depth step's **raw** MoGe payload (weight-0 views
+  included, an empty map for a view without one) and the sparse points.
+  Views are numbered `0000`, `0001`, … in capture order.
+- `engine.py` is the method's own process (`python -m splatpipe.refine.engine
+  --workers N`), run in its own process group with a pool of worker processes,
+  one OpenMP and one OpenCV thread each. Part A: the scene scale `k` (solve
+  units per MoGe metre) from the sparse points over the raw priors; PLT on every
+  view (`plt.py`) beside the weak RPG solve (`rpg.py`); the anchored RPG solve;
+  the multi-view median fusion (`fusion.py`). Part B, when at least two views
+  are trusted: world planes from the trusted views' facets (`planes.py`,
+  `facets.py`); then per view the fallback of an untrusted view, the cross-view
+  correction and the facet flattening (`fallback.py`, `planes.py`).
+- `plt.py`, prior-locked faint texture: band-passed NCC over 31 px windows
+  against up to 32 wide-baseline source views (at least 1 s apart, at least
+  0.4 px of motion per 1 % of depth), swept along each pixel's own ray around
+  the current depth; a level-0 common scale, a level-1 group element by
+  Nelder–Mead, self-calibrated band weights, and a level-2 group element per
+  planar facet. A view is trusted when its two source halves agree within
+  1.5 % and its tile Z against a wrong-scale null is above 2.5.
+- `rpg.py` solves one group element per view jointly (Gauss–Newton with Huber
+  weights) from cross-view consistency of the scaled priors, the sparse points
+  and, in the anchored solve, the trusted views' PLT depths. Untrusted views
+  whose PLT ran start from their RPG depth.
+- `fallback.py`: an untrusted view takes depth splatted from up to 12 trusted
+  views (`transfer`), or is registered to the world planes (`planes`), unless
+  its fused answer is within 5 % of that evidence (`a5 (within 5% of …)`); with
+  neither it keeps its fused answer (`a5`) or its RPG depth (`rpg`). Every view
+  is then corrected where the trusted transfer disagrees by more than 3 %, and
+  each facet is flattened onto its plane (its orientation snapped to a world
+  plane within 5°) where that moves it by less than 3 %.
+- `gate.py` and `outputs.py`: the per-view gate and the published priors.
+- `priorfiles.py`: the refine step's own reader and writer of the
+  metric site-prior files.
+
+The method's constants (PLT window, thresholds, the gate rule) are fixed in
+those modules, not settings. A failure inside one view's PLT never stops the
+job; that view goes through the fallbacks.
+
+### What it reads
+
+- `work/cameras/images/` and the binary COLMAP model in `work/cameras/sparse/`.
+  The method needs one shared undistorted PINHOLE camera. It uses the solved
+  poses, the 3D points and each view's own observed points (for the gate).
+- `work/frames/frames.json` for actual capture seconds, joined by filename.
+  Every registered view needs one.
+- `work/depth/site_priors/` for raw MoGe camera-z, including predictions
+  with a fit weight of 0, and their manifest. The raw priors keep their own
+  scaled K (`[depth].long_edge`); the analysis images use theirs.
+- `SPLATPIPE_CAP_DEADLINE`, when set. The subprocess gets the smaller of
+  its configured timeout and the time left after the training and prior-writing
+  reserves. The step checks the remaining time before staging each view and
+  before gating each view and publishing. A timeout kills the entire
+  subprocess group.
+
+The `fb10` gate keeps every view that passed its own self-check. It rejects a
+fallback-derived depth that sits more than 10 % off (median log ratio) at the
+view's own SfM points, and an RPG fallback with fewer than 10 SfM points to
+check it; such a view keeps the depth step's prior (or none, when its MoGe fit
+had weight 0). Accepted maps get a 5×5 despeckle pass. Normals are derived from
+the selected depth with a relative depth discontinuity guard, then filled from
+nearest-resized MoGe normals where the local depth gives no normal.
+
+### What it writes
+
+- `work/refine/site_priors/` uses the same metric site-prior v1 format as depth.
+  Accepted maps use camera-solve units, with `scale = inv_norm`, `offset = 0`
+  and `weight = 1`. Frames that fall back to a usable MoGe fit keep the
+  original payload byte-for-byte and the same calibration. Frames with neither
+  accepted depth nor a usable fallback get zero weight. Arrays in the same
+  manifest can have different sizes, typically a 640 px long edge for refined
+  maps and 512 px for MoGe. Read each payload’s dimensions.
+  The manifest is written after the payloads, each row with its payload's
+  `sha256`, inside a staging folder that is renamed into place in one step,
+  only when at least one view accepts new depth.
+- `work/refine/plain_wall_depth.json` records status (`installed`, `failed`,
+  `skipped` or `disabled`), stage timings, worker limits, the deadline and per-view gate
+  decisions. It includes chosen source,
+  fallback type, signed median log placement and SfM misses by candidate,
+  despeckled pixel fraction and comparison with MoGe on plain pixels.
+- `work/refine/method.log` captures the method’s output when invoked (one line
+  per view's PLT, the RPG solves, the world planes), `method_notes.json` keeps
+  its scene notes (`k`, trusted views, world planes, each view's fallback, the
+  transfer coverage, the assigned share and the corrected share) and
+  `plt_notes.json` each view's PLT diagnostics (sources, `Z1`, `spread1`, the
+  group elements, band coherences, level-2 facets) and the RPG solves'.
+
+The trainer falls back to the depth step's MoGe priors when refinement is
+disabled, unavailable, exceeds its time limit or yields zero accepted views,
+because the step publishes no `work/refine/site_priors/` then. The step
+empties `work/refine/` before it runs, so no earlier run's priors are left.
+
+A job the method can't use is skipped: no metric site priors (the depth
+step didn't run or failed), no view with a usable MoGe fit, or fewer than
+`min_frames` views with a raw map. The step is then done with one warning
+saying why, so a short job isn't marked done with warnings for it. A method
+that runs and fails, times out, or gives no view a usable depth, and a time cap
+that leaves it less than `min_method_seconds`, fail the step instead; it's
+optional, so the job goes on and trains.
+
+### Config section
+
+| Key | Table | Default | What it controls |
+|---|---|---|---|
+| `enabled` | `[refine]` | `true` | Run plain-wall refinement. |
+| `analysis_edge` | `[refine]` | `640` | Maximum long edge of the analysis images and refined depth maps in pixels. |
+| `min_frames` | `[refine]` | `10` | Minimum registered views with a prediction and manifest entry. |
+| `max_workers` | `[refine]` | `32` | Maximum subprocess workers, further limited by CPUs and RAM. |
+| `worker_memory_mib` | `[refine]` | `1024` | Estimated peak RSS per worker in MiB. |
+| `memory_reserve_mib` | `[refine]` | `8192` | Memory in MiB reserved for the method’s main process, scene maps and the pipeline. |
+| `method_timeout_seconds` | `[refine]` | `3300` | Maximum time for the method subprocess in seconds: 55 minutes, about twice a measured 190-frame run on 16 vCPUs. |
+| `min_method_seconds` | `[refine]` | `300` | The step skips the method when the job's time cap leaves it less than this. |
+| `finish_reserve_seconds` | `[refine]` | `180` | Time left for gating and publishing after the method. |
+| `train_reserve_minutes` | `[refine.fast]`, `[refine.default]`, `[refine.quality]` | `40`, `60`, `110` | Time before the job cap deadline reserved for training, saving and cleanup. |
+| `min_vcpus` | `[refine]` | `16` | Soft minimum vCPUs for cloud machine selection. |
+| `min_memory_gb` | `[refine]` | `32` | Minimum RAM for cloud machine selection in GB. |
+
+The RSS estimates account for per-worker images, cached priors and source
+depths, PLT sweep volumes (2 halves × up to 97 scales × about 14,400 grid
+points of float32 sums and counts, about 21 MB per pass) and, in the worker that
+runs it, the RPG solve's stacked priors (about 0.4 GiB for 155 views at 512 ×
+288). The main-process reserve allows for the method's main process and the
+pipeline. Linux uses available RAM
+and unified cgroup headroom, plus CPU affinity and cgroup quota. macOS uses
+physical RAM for its memory budget. These are estimates for production scenes.
+
+### Step report fields
+
+`out/reports/refine.json` includes the worker count and the timings
+`check_scene`, `stage`, `method`, `write_priors` and `publish`, plus the
+method's own `method_a5` (part A) and `method_total`. Its counts include `enabled` (1 or 0), the
+registered, raw-prior and MoGe-usable views, accepted frames, MoGe
+fallbacks, frames with no usable depth, placement checks and frames with
+despeckled pixels, and the method's PLT, trusted and fall-back frames by kind. The median absolute log placement and median despeckled
+fraction are reported in parts per million, and so are the median SfM miss of
+the refined and of the MoGe depths and the median change against MoGe on plain
+pixels (`median_sfm_error_refined_ppm`, `median_sfm_error_moge_ppm`,
+`median_plain_change_vs_moge_ppm`). The per-view decision record
+retains signed placement and fractions at full precision.
+
+### Files in out/
+
+The refine step writes no files to `out/` but its report, `out/reports/refine.json`, which the step runner writes, like every step's.
 ## Step: train
 
 The train step is in `splatpipe/train/`, built like the fake step. It trains the job's 3D Gaussian splat on the job machine's GPU, from the frames, cameras and points that the camera solve step writes to `work/cameras/`, and writes the splat to `out/train.ply`, where the clean step reads it. It trains with its own trainer, written on gsplat 1.5.3's `rasterization()` and MCMC strategy.
@@ -1292,9 +1545,9 @@ It works in this order:
 3. It reads the cap deadline from `SPLATPIPE_CAP_DEADLINE`, when that's set, and works out the stop time.
 4. It checks that the camera solve output's `images/` folder and its three model files are there, without reading them. This comes before the GPU checks, so a job without the camera solve output fails with the camera solve's message on any machine, a laptop included.
 5. It imports the GPU module, `splatpipe/train/gpu.py`, and checks the GPU: torch must see a CUDA GPU, gsplat must be 1.5.3, and the GPU must have the memory the preset needs. Nothing is read and nothing goes onto the GPU before this.
-6. The load: it reads the sparse model, the training images and their masks, then the depth priors in `work/depth/` when `work/depth/depth.json` is there, and sets up the scene at the training size. It starts a splat at each point of the sparse model, or at `max_splats` of them chosen at random when there are more, and sizes each splat from its nearest other points, which the GPU finds. With depth priors, it also starts splats from the priors, on plain surfaces where the sparse model has no point, and the sparse model's points get only what those leave of `max_splats`, as "What it reads" says.
-7. The training: the trainer trains the splats on the GPU for the preset's `steps` iterations, unless the stop time comes first. Each iteration renders one training image, turns the render's colours with that image's own exposure fix, works out the loss against the image with its masked pixels left out, and updates the splats and the fix. With depth priors, the loss also holds the five prior loss terms, which pull the rendered depth and the splats' normals toward the priors and keep the splats flat, as "Config section" says. The trainer goes through every image once per pass, in a new order each pass. Every `refine_every` iterations for most of the run, gsplat's MCMC strategy moves nearly transparent splats onto opaque ones and adds new ones, up to `max_splats`.
-8. The write: it bakes the mean of the images' exposure fixes into the splats' colours, leaves out every splat with a NaN or an infinity, and writes the rest to `work/train/train.ply`.
+6. The load: it reads the sparse model, the training images and their masks, then the depth priors from the first of its prior sources that passes its checks and has a usable view, as "What it reads" says, and sets up the scene at the training size. It starts a splat at each point of the sparse model, or at `max_splats` of them chosen at random when there are more, and sizes each splat from its nearest other points, which the GPU finds. With depth priors, it also starts splats from the priors, on plain surfaces where the sparse model has no point, but only where a second view's prior agrees, and the sparse model's points get only what those leave of `max_splats`.
+7. The training: the trainer trains the splats on the GPU for the preset's `steps` iterations, unless the stop time comes first. Each iteration renders one training image, turns the render's colours with that image's own exposure fix, works out the loss against the image with its masked pixels left out, and updates the splats and the fix. With depth priors, the loss also holds the five prior loss terms, which pull the rendered depth and the splats' normals toward the priors and keep the splats flat, as "Config section" says. The trainer goes through every image once per pass, in a new order each pass. Every `refine_every` iterations for most of the run, gsplat's MCMC strategy moves nearly transparent splats onto opaque ones and adds new ones, up to `max_splats`. Its position noise is scaled by the next iteration's position learning rate over the scene extent squared, so a scene in large COLMAP units isn't shaken harder than a small one. Once MCMC has stopped growing, the final prune removes every splat below `final_prune_opacity`, 5%, and the rest train on for the remaining iterations to make up for them.
+8. The write: it bakes the mean of the trained images' exposure fixes into the splats' colours, leaves out every splat with a NaN or an infinity and, after a final prune, every splat that faded below `final_prune_opacity` since, and writes the rest to `work/train/train.ply`.
 9. The PLY check reads the file back and checks its header, its size and that every value is finite.
 10. One move puts the checked file at `out/train.ply`.
 11. Last of all, it writes the train record, `work/train/train.json`.
@@ -1302,7 +1555,7 @@ It works in this order:
 ### What it reads
 
 - The camera solve output in `work/cameras/`, below.
-- The depth priors in `work/depth/`, which the depth step writes, only when `work/depth/depth.json` is there. Below.
+- The depth priors, below, from the first of these that passes its checks and has a usable view: `work/refine/site_priors/`, the refine step's plain-wall depth, then `work/depth/site_priors/`, the depth step's metric site priors from MoGe, then the depth step's native priors in `work/depth/`, when `work/depth/depth.json` is there. With none, it trains on colour alone.
 - `SPLATPIPE_CAP_DEADLINE`, the cap deadline, when the cloud runner sets it.
 - Its settings, from `[train]` and from the job's preset table, like `[train.fast]`.
 - torch, gsplat 1.5.3 and fused-ssim, which only the job's machine image has. Only the GPU module, `splatpipe/train/gpu.py`, imports them, and the step imports that module only when it runs. So `splatpipe.train` imports on a laptop, and there the step fails at its GPU checks with a readable error that says to run the job with `uv run python -m cloud.start`.
@@ -1324,7 +1577,7 @@ work/cameras/
 - `sparse/` holds COLMAP's binary model. `cameras.bin` holds one camera, shared by every image, of COLMAP's PINHOLE model (model id 1), with its width, height, fx, fy, cx and cy in pixels. `images.bin` holds each image's id, its pose as a quaternion (qw, qx, qy, qz) and a translation, its camera id and its name. `points3D.bin` holds each point's id, position and 8-bit RGB colour. The step keeps each point's id and each image's observed points, the distinct point ids among its keypoints that are ids of points in `points3D.bin`, as "Step: depth" says under "What it reads". It still reads past the keypoints' x and y, the points' errors and the tracks, keeping none of them, and ignores every other file in `sparse/`, like the `rigs.bin` and `frames.bin` that COLMAP 3.12 and later write.
 - The model is in the levelled frame, the world frame the camera solve step leaves it in. The step uses the poses, the camera and the points exactly as they are, so the trained splat lies in the same frame as the cameras.
 - The step reads the model with its own reader, written with numpy and Python's `struct` module. It runs no COLMAP program and uses no pycolmap.
-- It trains on every image in `images.bin`, in that file's order, and holds none out for evaluation. It opens only the files those images name, so it ignores any other file in `images/` and `masks/`.
+- It trains on every image in `images.bin`, in that file's order, and holds none out for evaluation unless `holdout_every` is above 1. Then every `holdout_every`-th image by name, starting at the `holdout_every`-th, is held out: it never trains, seeds no dense start point, its exposure fix stays out of the baked mean, and the train record scores it at the end. The camera solve and the depth step still used those frames, so the score isn't strictly train-only, and the record says so. It opens only the files those images name, so it ignores any other file in `images/` and `masks/`.
 
 The step fails with a readable error that names the file and says what to do when:
 
@@ -1337,7 +1590,11 @@ The step fails with a readable error that names the file and says what to do whe
 - An image has no file in `images/`, or its file can't be decoded as a colour JPEG or isn't the shared camera's size. When the sizes differ, the error gives both.
 - A mask can't be decoded as a grey image, isn't its image's size, or masks every pixel once it's scaled to the training size.
 
-The depth priors are the prior format that "Step: depth" lays out under "What it writes", and the step reads them with that format's reader, `read_prior_set` in `splatpipe/train/priors.py`. With no `work/depth/depth.json`, whatever else `work/depth/` holds, the step trains without depth priors, exactly as it would with no depth step, and adds no count or warning about them. When `work/depth/depth.json` is there, the step reads the priors once it has read the sparse model, the training images and their masks, and before it sets up the scene and the starting splats. It checks, in this order:
+The step tries its prior sources in order. A source with no manifest is skipped silently, since the refine step writes its manifest last and only when it succeeds. A source that fails a check adds a warning and the step tries the next. A source whose views all have weight 0, or no pixel with a prior, is skipped with its counts in the train record's `priors`, which lists every source tried.
+
+The two metric site-prior sources, `work/refine/site_priors/` and `work/depth/site_priors/`, have one layout: `priors.json`, an object with `format` 1 and an `images` list, and one `<stem>.npz` per listed image. Each row names a registered image once, and gives `inv_norm`, `scale`, `offset` and `weight`, all finite, with `weight` 0 or more and, for a weight above 0, `inv_norm` and `scale` above 0. A row's optional `sha256` must match its file. Each file holds `depth`, the raw camera-z prediction as float16 with 0 for none, and `normal`, camera-space normals facing the camera as int8 × 127, at the file's own size, 512 or 640 on the long edge. A row of weight 0 is checked and counted but not used. The step decodes a used row's prior as inverse depth 1 / z = `scale` / (`depth` × `inv_norm`) + `offset` in COLMAP units, valid where `depth` and that value are above 0, with unit normals, and the row's weight, at most 1, scales its prior loss terms. A failed check adds "The depth priors in work/<source>/ weren't used, because <file> <what>. Training tried the next prior source."
+
+The native priors are the prior format that "Step: depth" lays out under "What it writes", and the step reads them with that format's reader, `read_prior_set` in `splatpipe/train/priors.py`, only when `work/depth/depth.json` is there. It checks, in this order:
 
 1. that `depth.json` reads as a JSON object with `format` 1 and exactly the prior index's fields, each of its JSON type, so `true` is never 1 and `512.0` is never a whole number;
 2. that its `camera` is the shared camera in `cameras.bin`, with an equal width, height, fx, fy, cx and cy;
@@ -1347,15 +1604,13 @@ The depth priors are the prior format that "Step: depth" lays out under "What it
 6. that each prior's `quaternion` and `translation` equal, value for value, its image's pose in `images.bin`, so priors made for an earlier camera solve aren't used;
 7. that each prior file, at the path that `prior_path` derives from the checked name and never at a path from the index, is there, reads as a `.npz` file with `allow_pickle=False`, and holds exactly `inverse_depth`, `normal` and `mask` at `prior_height` × `prior_width`, as float32, float32 and bool, with every value finite and `inverse_depth` above 0 where `mask` is true and 0 where it's false.
 
-The first check that fails drops every prior, so one bad file means the step trains without depth priors. It then adds one warning that names the file and what failed, "The depth priors in work/depth/ weren't used, because <file> <what>. Training ran without depth priors.", and goes on as it would with no `depth.json`. Priors that fail a check never fail the step.
+The first native check that fails drops every native prior. The step then adds one warning that names the file and what failed, "The depth priors in work/depth/ weren't used, because <file> <what>. Training ran without depth priors.", and trains without depth priors. Priors that fail a check never fail the step. The step adds `counts.prior_images`, and for a metric site-prior source `counts.prior_weight_zero`, `counts.prior_empty` and `counts.priors_refined`, 1 for the refined priors.
 
-When every check passes, each training image that `depth.json` names is a prior view, and the scene keeps two things for it: its prior at the prior size, as read, and its training image's brightness gradient at the training size. That gradient is the length of the central-difference gradient of the image's grey value from 0 to 1, OpenCV's RGB-to-grey value divided by 255, with the border pixels repeated outward, kept as float32. A training image with no prior keeps no prior. The scene also works out, once per run, how to scale a prior up from the prior size to the training size, as "Step: depth" says under "What it writes". The step adds `counts.prior_images`.
+Each training image with a used prior is a prior view and keeps its prior at its own size. With the default prior losses, the trainer scales each prior to the training size nearest-neighbour on every iteration it's used, with its validity scaled the same way, so a training pixel counts as a prior pixel when the prior pixel under it has a prior and the camera mask keeps it. With `legacy_prior_losses`, a native prior is scaled up bilinearly as "Step: depth" says, and the prior views also keep their training image's brightness gradient.
 
-With depth priors, some of the starting splats start from the priors, on plain surfaces where the camera solve found no points. In each prior view, a training pixel is a candidate when it's a prior pixel, as "Step: depth" says under "What it writes", when it's a plain pixel, whose brightness gradient is below `plain_gradient`, and when none of that image's own observed points lands on it. A point lands on a training pixel when it's in front of the camera and its projection (u, v), through the view's camera at the training size and the image's pose, falls in that pixel, (⌊u⌋, ⌊v⌋). So each point rules out only the one pixel it lands on.
+With depth priors, some starting splats start from the priors, on plain surfaces where the camera solve found no points (`splatpipe/train/backproject.py`). Up to `dense_max_views` (96) prior views, evenly spread by name, less any held-out view, each give candidates at the prior's size: every `dense_stride`-th (4th) prior pixel in each direction, starting at the 2nd, that has a prior, that's plain, where the mean over a (2 × `dense_texture_radius` + 1)² box of the luma's central-difference gradient length, over `dense_texture_norm` (0.04), is below `dense_texture_below` (0.5), that lies farther than `dense_sfm_radius` (20) full-size pixels, scaled to the prior and rounded up, from every one of the view's own observed points, as a square, and, with `dense_use_camera_mask`, that the camera mask keeps. Each candidate goes back through the view's camera at its pixel centre and its prior's camera z. It's kept only when it lands inside one of the `dense_neighbours` (2) views whose camera centres are nearest, in front of it, on a pixel whose prior z agrees with its own z within `dense_agreement` (3%) of the prior's. A `dense_min_baseline` above 0 leaves out neighbours nearer than that times the median scene depth, so two frames filmed from the same place can't confirm each other. The confirmed seeds are thinned to the first in each voxel of scene extent / `dense_voxels_per_extent` (1,000), then, when there are more than the budget, min(`backproject_max`, `max_splats` // `dense_budget_divisor`), 333,333 for `fast` and `default` and 500,000 for `quality`, a draw seeded with `seed` keeps that many in their order. Each takes the prior-size image's 8-bit colour, scaled down with `INTER_AREA`. The step adds `counts.dense_views`, `counts.dense_candidates`, `counts.dense_confirmed`, `counts.dense_kept` and `counts.backprojected_splats`, the seeds kept, which the train record's `start` repeats.
 
-The budget for these splats is the smaller of ⌊`backproject_share` × `max_splats`⌋ and `backproject_max`: 333,333 for `fast`, and 500,000 for `default` and `quality`. The candidates are numbered view by view in `images.bin`'s order, and row by row within each view. A random generator seeded with `seed`, used for nothing else, draws as many of them as the budget allows, or every candidate when there are fewer, without replacement and with an equal chance for each. Each drawn pixel's splat starts at the world point of the pixel's centre, at the camera-space depth of 1 / the prior's `inverse_depth` there, scaled up to the training size, through the view's camera at the training size and the image's pose, all worked out in float64. It takes the training pixel's 8-bit colour. A `backproject_max` of 0 starts no splat from the priors.
-
-The sparse model's points fill the rest of `max_splats`: every point when they fit in `max_splats` less the splats drawn from the priors, or otherwise that many of them, chosen at random as with no depth priors. The starting splats hold the sparse model's points first, then the splats from the priors, view by view and pixel by pixel. All of them go through one nearest-point search on the GPU together, so each splat's starting size comes from its `start_scale_neighbours` nearest other starting splats, of either kind, and every splat starts at `start_opacity`, with no rotation and higher spherical harmonics of 0. The step adds `counts.backprojected_splats`. With no depth priors, or with priors that failed a check, the starting splats are the sparse model's points alone, as without a depth step.
+The sparse model's points fill the rest of `max_splats`: every point when they fit in `max_splats` less the seeds, or otherwise that many of them, chosen at random as with no depth priors. The starting splats hold the sparse model's points first, then the seeds. All of them go through one nearest-point search on the GPU together, so each splat's starting size comes from its `start_scale_neighbours` nearest other starting splats, of either kind, and every splat starts at `start_opacity`, with no rotation and higher spherical harmonics of 0. With no depth priors, the starting splats are the sparse model's points alone, as without a depth step.
 
 `SPLATPIPE_CAP_DEADLINE` is the cap deadline the cloud runner sets, as "The cap deadline" says. When it's set, the stop time is the cap deadline minus `clean_reserve_minutes` and `save_margin_minutes`, 15 minutes before it with the real settings, and the trainer starts no iteration at or after the stop time. That leaves `save_margin_minutes` to copy the splats off the GPU and to write and check the file, so `out/train.ply` is in place `clean_reserve_minutes` before the cap deadline, for the clean step. When the variable isn't set, as on a laptop, every planned iteration runs. Its value must be a date and time with a UTC offset, like `2026-11-21T14:25:30Z` or `2026-11-21T14:25:30.123456+00:00`. An empty value, a value that isn't a date and time, and one with no UTC offset each fail the step with a readable error. An empty value doesn't count as unset, because the machine's user data leaves the variable empty only when working out the deadline failed.
 
@@ -1413,7 +1668,7 @@ Then come N records of 236 bytes, one per splat, each holding the 59 fields as l
 
 The header is 1,472 bytes for 1 to 9 splats and one byte longer for each extra digit of N. So a file is 1,471 bytes plus the digits of N plus 236 bytes per splat: 708,001,478 bytes for 3,000,000 splats.
 
-While it trains, each training image has its own exposure fix: a 3 × 4 colour transform [A | b] that turns each rendered colour c into A·c + b, so the phone's changing exposure doesn't end up as blotches in the splat. Before the write, the step bakes the mean fix, the element-wise mean of every image's fix, into every splat's colours, so a viewer that shows the splat with no fix shows the average frame's exposure. Then it leaves out every splat with a NaN or an infinity in any of its 59 values, judging each value as the float32 it would be written as, so a baked colour too big for float32 leaves its splat out too. The splats left are written in the trainer's order.
+While it trains, each training image has its own exposure fix: a 3 × 4 colour transform [A | b] that turns each rendered colour c into A·c + b, so the phone's changing exposure doesn't end up as blotches in the splat. Before the write, the step bakes the mean fix, the element-wise mean of every trained image's fix, into every splat's colours, so a viewer that shows the splat with no fix shows the average frame's exposure. Then it leaves out every splat with a NaN or an infinity in any of its 59 values, judging each value as the float32 it would be written as, so a baked colour too big for float32 leaves its splat out too. After a final prune that ran, with `final_prune_export` on, it also leaves out every splat whose opacity fell below `final_prune_opacity` in the iterations after the prune, unless that's every splat, so `out/train.ply` holds no splat below 5% opacity. The splats left are written in the trainer's order.
 
 `train.json`, the train record, holds the numbers that aren't whole and so can't be report counts. This example is from a run with a cap deadline:
 
@@ -1443,6 +1698,8 @@ While it trains, each training image has its own exposure fix: a 3 × 4 colour t
 | `mean_exposure` | The mean exposure fix as 3 rows of 4 numbers, R's row first. Each row holds that row of the mean A, then the mean b's value for it. |
 | `cap_deadline` | The cap deadline in UTC, in ISO 8601, or `null` when `SPLATPIPE_CAP_DEADLINE` isn't set. |
 | `stop_time` | The stop time in UTC, or `null` with no cap deadline. |
+| `priors` | The prior source used, or `null`, its rows, usable views, weight-0 views and views with no prior pixel, and `attempts`, every source tried with its counts or its error. |
+| `diagnostics` | For the Modal and cloud runs: the seed, planned and run iterations, the scene extent, the refine stop, the final prune's iteration, the held-out views, MCMC's position noise lr at the first and last iteration (`mcmc_noise`), where the starting splats came from (`start`), what the trainer reported (`trainer`) and the opacity counts below 0.5% and 5% and quantiles of the trained and the written splats (`opacity`). `trainer` holds the splat count and each loss term's mean every `diagnostics_every` iterations (`checkpoints`), the seconds spent growing, settling and recovering (`phase_seconds`), the final prune's counts and opacity summaries before and after (`final_prune`), the prune check's PSNR and colour-fit PSNR right before the prune, right after it and at the end (`prune_check`), and with held-out views their scores (`holdout`). |
 
 Every value is plain JSON, and floats keep full precision.
 
@@ -1452,10 +1709,13 @@ Every value is plain JSON, and floats keep full precision.
 |---|---|---|---|
 | `long_edge` | `[train]` | `1600` | The longest edge of the images the step trains at, in pixels. A camera with a longer edge is scaled down to it, keeping its shape. A smaller camera isn't scaled up. |
 | `mask_threshold` | `[train]` | `128` | A training pixel whose mask value, from 0 to 255, is below this is left out of the loss. A whole number from 1 to 255. |
-| `seed` | `[train]` | `42` | The seed for the random subset of points, the draw of the splats that start from the depth priors, the order of the images and torch's random numbers. |
+| `seed` | `[train]` | `0` | The seed for the random subset of points, the draw of the splats that start from the depth priors, the order of the images and torch's random numbers. |
 | `sh_degree_interval` | `[train]` | `1000` | The iterations between each rise of the spherical harmonics degree, which starts at 0 and stops at 3. |
 | `scene_extent_factor` | `[train]` | `1.1` | The scene extent is this times the largest distance from a camera centre to the cameras' mean position. |
+| `scene_extent_outlier_factor` | `[train]` | `5.0` | Cameras farther than this times the median distance from the median camera centre are left out of the scene extent, so a few stray cameras can't blow it up. |
 | `near_plane_factor` | `[train]` | `0.03` | The near plane is this times the median scene depth. The renderer leaves out splats nearer a camera than the near plane. |
+| `near_plane_max_points` | `[train]` | `20000` | The most sparse points, evenly spread, that the median scene depth samples. |
+| `near_plane_max_cameras` | `[train]` | `64` | The most cameras, evenly spread, that the median scene depth samples. |
 | `start_opacity` | `[train]` | `0.5` | The opacity every splat starts at, above 0 and below 1. |
 | `start_scale_factor` | `[train]` | `0.1` | A splat's starting size, the same on all three axes, is this times the root mean square of its distances to its `start_scale_neighbours` nearest other points. |
 | `start_scale_neighbours` | `[train]` | `3` | How many nearest other points set a splat's starting size. |
@@ -1472,7 +1732,8 @@ Every value is plain JSON, and floats keep full precision.
 | `l1_weight` | `[train]` | `0.8` | The weight of the L1 colour loss between the image and its render after the exposure fix, with the masked pixels left out. 0 turns it off. |
 | `ssim_weight` | `[train]` | `0.2` | The weight of the SSIM loss, 1 − SSIM between the image and its render after the exposure fix, with the masked pixels left out. 0 turns it off. |
 | `opacity_reg` | `[train]` | `0.01` | The weight of the splats' mean opacity, which fades splats the images don't need. 0 turns it off. |
-| `scale_reg` | `[train]` | `0.01` | The weight of the splats' mean scale in units of the scene extent, which keeps them small. 0 turns it off. |
+| `scale_reg` | `[train]` | `0.01` | The weight of the splats' mean scale in COLMAP units, as gsplat's MCMC preset has it, which keeps them small. 0 turns it off. |
+| `normalize_scale_reg` | `[train]` | `false` | `true` divides that mean scale by the scene extent, as earlier Voxelis runs did. |
 | `erank_reg` | `[train]` | `0.01` | The weight of the effective-rank term, which keeps splats from turning into needles. 0 turns it off. |
 | `erank_epsilon` | `[train]` | `1e-5` | A small number inside the effective-rank term's log, so the term stays finite. |
 | `erank_start_fraction` | `[train]` | `0.23333333333333334` | The share of the iterations from which the effective-rank term is on, the float nearest 7/30. |
@@ -1483,69 +1744,100 @@ Every value is plain JSON, and floats keep full precision.
 | `clean_reserve_minutes` | `[train]` | `10` | The minutes before the cap deadline by which the splat must be written and checked, left for the clean step. |
 | `save_margin_minutes` | `[train]` | `5` | How many minutes before that time the last iteration may start, leaving time to copy the splats off the GPU and to write and check the file. |
 | `gpu_memory_slack` | `[train]` | `0.9` | The share of the preset's `min_gpu_memory_gb` that the GPU must report, because a "24 GB" card reports a little less. |
-| `plain_gradient` | `[train]` | `0.02` | A training pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is a plain pixel, where the depth loss's weight never drops below `depth_weight_floor`. Splats start from the depth priors only on plain pixels. Above 0. Untested on real footage. |
-| `depth_gradient_falloff` | `[train]` | `10` | The depth loss's weight at a pixel is the iteration's depth weight times exp(−this × the pixel's brightness gradient), so it's lower on textured pixels. 0 or more. |
+| `legacy_prior_losses` | `[train]` | `false` | `true` brings back the earlier Voxelis prior loss formulas and cadence: relative capped depth error, bilinear prior scale-up, unweighted normal means and the consistency term on every prior iteration. `false` uses the formulas below. |
+| `plain_gradient` | `[train]` | `0.02` | With `legacy_prior_losses`, a training pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is a plain pixel, where the depth loss's weight never drops below `depth_weight_floor`. Above 0. |
+| `depth_gradient_falloff` | `[train]` | `10` | The edge weight of a pixel is exp(−this × (|∂x| + |∂y|)) of the training image's luma, central differences halved, 0 on the border: about 1 on plain surfaces and small on edges. The depth, depth-normal and consistency terms weight their pixels by it. 0 or more. |
 | `depth_weight_start` | `[train]` | `1.0` | The depth weight at the first iteration. Above 0. |
 | `depth_weight_end` | `[train]` | `0.01` | The depth weight after the last planned iteration. It falls exponentially from `depth_weight_start` in between, over the planned iterations. Above 0. |
-| `depth_weight_floor` | `[train]` | `0.1` | The lowest depth loss weight on a plain pixel: a plain pixel whose weight would be lower gets this, while a textured pixel's can go lower. 0 or more. |
-| `depth_error_cap` | `[train]` | `1.0` | The largest relative inverse depth error one pixel adds to the depth loss, so a splat right in front of the camera can't take it over. Above 0. |
+| `depth_weight_floor` | `[train]` | `0.1` | Each pixel's depth error is multiplied by max(this × its edge weight, the iteration's depth weight), so plain pixels keep about this much weight after the depth weight has fallen. 0 or more. |
+| `depth_error_cap` | `[train]` | `1.0` | With `legacy_prior_losses`, the largest relative inverse depth error one pixel adds to the depth loss. Above 0. |
 | `normal_weight` | `[train]` | `0.05` | The weight of the normal loss, between the splats' rendered normals and the priors' normals. 0 or more, and 0 turns it off. |
 | `normal_start_step` | `[train]` | `3000` | The iteration at which the normal loss starts. A whole number, 0 or more. |
-| `normal_every` | `[train]` | `4` | From `normal_start_step`, the normal loss runs on every this many iterations. A whole number above 0. |
-| `flatten_reg` | `[train]` | `1.0` | The weight of the splats' mean smallest scale in units of the scene extent, which keeps them flat, with depth priors only. 0 or more, and 0 turns it off. |
+| `normal_every` | `[train]` | `4` | From `normal_start_step`, the normal loss runs on the iterations that are a multiple of this. A whole number above 0. |
+| `normal_min_alpha` | `[train]` | `0.5` | The normal render's pixels count only where the render's alpha is above this. From 0 to 1. |
+| `flatten_reg` | `[train]` | `1.0` | The weight of the splats' mean smallest scale in units of the scene extent, which keeps them flat, on prior views only. 0 or more, and 0 turns it off. |
 | `depth_normal_weight` | `[train]` | `0.05` | The weight of the loss between the rendered depth's normals and the priors' normals. 0 or more, and 0 turns it off. |
 | `normal_consistency_weight` | `[train]` | `0.015` | The weight of the loss between the splats' rendered normals and the rendered depth's normals. 0 or more, and 0 turns it off. |
 | `depth_normal_start_fraction` | `[train]` | `0.23333333333333334` | The share of the iterations from which the two rendered-depth normal losses are on, the float nearest 7/30. From 0 to 1. |
-| `backproject_share` | `[train]` | `0.3333333333333333` | The share of the preset's splat budget, `max_splats`, that may start from the depth priors, the float nearest 1/3. From 0 to 1. |
 | `backproject_max` | `[train]` | `500000` | The most splats that may start from the depth priors. A whole number, 0 or more, and 0 turns that off. |
+| `dense_budget_divisor` | `[train]` | `3` | The seeds also take at most `max_splats` // this, so MCMC keeps room to grow. |
+| `dense_use_camera_mask` | `[train]` | `true` | Leave the camera mask's pixels out of the seed candidates. |
+| `dense_max_views` | `[train]` | `96` | The most prior views, evenly spread, that give seeds. |
+| `dense_stride` | `[train]` | `4` | The seed grid's step in prior pixels, in each direction. |
+| `dense_sfm_radius` | `[train]` | `20.0` | Seeds stay farther than this many full-size pixels, as a square, from the view's own observed points. |
+| `dense_texture_radius` | `[train]` | `3` | The radius of the box the texture measure averages the gradient over, in prior pixels. |
+| `dense_texture_norm` | `[train]` | `0.04` | The texture measure is the box mean gradient over this. |
+| `dense_texture_below` | `[train]` | `0.5` | A seed's pixel must have a texture measure below this. |
+| `dense_agreement` | `[train]` | `0.03` | A neighbour's prior z must agree with the seed's z within this share of the prior's. |
+| `dense_neighbours` | `[train]` | `2` | How many nearest other prior views may confirm a seed. |
+| `dense_voxels_per_extent` | `[train]` | `1000` | Seeds are thinned to one per voxel of scene extent / this. |
+| `dense_min_baseline` | `[train]` | `0.0` | A confirming view must sit at least this times the median scene depth from the seed's view. 0 turns this check off. |
+| `final_prune` | `[train]` | `true` | Once MCMC stops growing, remove every splat below `final_prune_opacity` once and train the rest on. |
+| `final_prune_fraction` | `[train]` | `0.92` | The prune runs at ⌊this × `steps`⌋, but never before MCMC's refine stop: iteration 6,440 of 7,000 with `fast`, 13,800 of 15,000 with `default` and 27,600 of 30,000 with `quality`. |
+| `final_prune_opacity` | `[train]` | `0.05` | The opacity, above 0 and below 1, below which the prune removes a splat: the viewer copy's 5% cutoff. |
+| `final_prune_export` | `[train]` | `true` | After a prune that ran, also leave splats that faded below `final_prune_opacity` since out of `out/train.ply`. |
+| `diagnostics_every` | `[train]` | `1000` | The iterations between the train record's splat counts and loss means. |
+| `holdout_every` | `[train]` | `0` | Hold every this-many-th image by name out of training and score it at the end. 0 or 1 holds none out. |
+| `prune_check_views` | `[train]` | `8` | The views the prune check scores, the held-out ones when there are any, else this many training views evenly spread. 0 turns it off. |
 | `min_vcpus` | `[train]` | `4` | The fewest vCPUs the job's cloud machine needs for this step. |
 | `min_memory_gb` | `[train]` | `32` | The least memory the job's cloud machine needs for this step, in GB. |
 | `steps` | `[train.fast]`, `[train.default]` and `[train.quality]` | `7000`, `15000` and `30000` | The iterations the step trains for, the planned iterations. |
-| `max_splats` | `[train.fast]`, `[train.default]` and `[train.quality]` | `1000000`, `2000000` and `3000000` | The splat budget: the most splats the step trains, MCMC's `cap_max`. |
+| `max_splats` | `[train.fast]`, `[train.default]` and `[train.quality]` | `1000000`, `1000000` and `2000000` | The splat budget: the most splats the step trains, MCMC's `cap_max`. |
 | `min_gpu_memory_gb` | `[train.fast]`, `[train.default]` and `[train.quality]` | `24`, `24` and `48` | The least GPU memory the job's machine needs for this step, in GB. The step checks it. |
 
-- An iteration worked out from a share of `steps` is rounded to the nearest whole iteration. So the effective-rank term is on from iteration 1,633 with `fast`, 3,500 with `default` and 7,000 with `quality`. MCMC refines every 100 iterations after iteration 500 and before iteration 6,300, 13,500 and 25,000. The spherical harmonics degree goes up by one every 1,000 iterations and reaches 3 at iteration 3,000.
+- An iteration worked out from a share of `steps` is rounded down. So the effective-rank term and the two depth-normal terms are on from iteration 1,633 with `fast`, 3,500 with `default` and 7,000 with `quality`. MCMC refines every 100 iterations after iteration 500 and before iteration 6,300, 13,500 and 25,000, and the final prune follows at 6,440, 13,800 and 27,600, leaving 560, 1,200 and 2,400 iterations to recover. The budgets are 1,000,000 for `fast` and `default`, and 2,000,000 for `quality`, the research's browser budget. The spherical harmonics degree goes up by one every 1,000 iterations and reaches 3 at iteration 3,000.
 - The step checks every setting before it reads the cap deadline or any file. A value of the wrong kind fails the step with a readable error that names the key, its table and what it must be, like "The setting mask_threshold in [train] is 0, but it must be a whole number from 1 to 255. Change it to a whole number from 1 to 255." A bool is never a number here. A missing key fails the step with the step runner's message, which names `[train]`, the preset's table and the key. The step also fails when `max_splats` is below `start_scale_neighbours` + 1, naming both settings, their tables and their values.
 
-The 15 settings from `plain_gradient` to `backproject_max` are the depth prior settings. They set the prior loss terms, with their weights, the depth loss's weight per pixel and when each term is on, and how many splats may start from the depth priors. The step checks them and reports them in `settings` with or without depth priors. `plain_gradient`, `backproject_share` and `backproject_max` set the splats that start from the depth priors, as "What it reads" says, and `plain_gradient` and the other twelve set the prior loss terms below. Without depth priors, none of the 15 changes the run.
+The settings from `legacy_prior_losses` to `dense_min_baseline` are the depth prior settings. They set the prior loss terms, their weights and when each is on, and how many splats may start from the depth priors and where. The step checks them and reports them in `settings` with or without depth priors. Without depth priors, none of them changes the run.
 
 Without depth priors, that is with no `work/depth/depth.json` or with priors that failed a check, the loss holds only the five splat-training terms, `l1`, `ssim`, `opacity_reg`, `scale_reg` and `erank`, each on by its own rule: the first four whenever their weight isn't 0, and `erank` when its weight isn't 0, from the iteration the effective-rank term starts at. The trainer renders every training image in colour only, in gsplat's `"RGB"` mode, and renders no depth and no normals.
 
 With depth priors, the trainer adds the five prior loss terms after those five, in this order: `depth`, `normal`, `flatten`, `depth_normal` and `normal_consistency`. On a prior view it renders the colours and the depth together, in gsplat's `"RGB+ED"` mode. The rendered depth z is gsplat's expected depth, a camera-space z, and it's 0 where no splat covers the pixel. Each term goes into the loss times its weight, and a mean over no pixels counts as 0. Every normal below is in the view's camera frame, faces the camera and has unit length. The prior pixels are the ones "Step: depth" lays out under "What it writes".
 
-- `depth`, with no weight setting, so a weight of 1, on every iteration of a prior view. It's the relative inverse-depth L1: the mean, over the view's prior pixels, of the pixel's depth weight × min(|1/z − 1/z_prior| / (1/z_prior), `depth_error_cap`), where 1/z_prior is the prior's `inverse_depth` scaled up to the training size. So each pixel adds at most `depth_error_cap`, 1, times its weight, and a pixel where z isn't above 0 counts at the cap, so a splat right in front of the camera can't take the loss over. The depth weight is inside the term: the iteration's depth weight, which falls exponentially from `depth_weight_start` (1.0) at iteration 0 to `depth_weight_end` (0.01) after the last planned iteration, times exp(−`depth_gradient_falloff` × the pixel's brightness gradient). On a plain pixel it never goes below `depth_weight_floor` (0.1). A textured pixel's can go lower.
-- `normal`, weight `normal_weight` (0.05), on iteration i of a prior view when i is at or after `normal_start_step` (3,000) and i − `normal_start_step` is a multiple of `normal_every` (4): iterations 3,000, 3,004, 3,008 and so on. It's the mean, over the prior pixels where the normal render's length is above 0, of 1 − the dot product of the normal render and the prior's normal, scaled up to the training size. The normal render is a second render of the same splats, with the same camera and near plane and no spherical harmonics, whose colour is each splat's normal: the axis of its smallest scale, turned into the camera frame and to face the camera. Each of its pixels whose length is above 0 is then set to unit length.
-- `flatten`, weight `flatten_reg` (1.0), on every iteration, of a prior view or not, but only with depth priors. It's the mean over every splat of its smallest scale divided by the scene extent, so it's in units of the scene extent like `scale_reg`, and it keeps the splats flat.
-- `depth_normal`, weight `depth_normal_weight` (0.05), on every iteration of a prior view from the depth-normal start. It's the mean, over the prior pixels that have a depth normal, of 1 − the dot product of the depth normal and the prior's normal. A pixel's depth normal comes from the rendered depth: each pixel's centre goes back through the view's camera at the training size to its z, and the depth normal is the unit cross product of those points' central differences across and down, turned to face the camera. A pixel on the image's border, one whose four neighbours don't all have a rendered depth above 0, and one whose cross product has length 0 have none.
-- `normal_consistency`, weight `normal_consistency_weight` (0.015), on every iteration of a prior view from the depth-normal start. It's the mean, over the prior pixels that have a depth normal and where the normal render's length is above 0, of 1 − the dot product of the normal render and the depth normal, so the splats' normals agree with the surface their depth draws.
+- `depth`, with no weight setting, so a weight of 1, on every iteration of a prior view. With e the edge weight, the depth weight d of the iteration, which falls exponentially from `depth_weight_start` (1.0) at iteration 0 to `depth_weight_end` (0.01) at the last planned iteration, and 1/z_prior the scaled prior's inverse depth, it's the view's weight × Σ max(`depth_weight_floor` × e, d) × e × |1/z − 1/z_prior| / Σ e, over the prior pixels, where 1/z is 0 where the rendered z isn't above 0 and the denominator is at least 1. This is the absolute inverse-depth error in COLMAP units.
+- `normal`, weight `normal_weight` (0.05), on iteration i of a prior view when i is at or after `normal_start_step` (3,000) and a multiple of `normal_every` (4). It's the view's weight × the mean, over the prior pixels where the normal render's alpha is above `normal_min_alpha`, of 1 − the dot product of the unit normal render and the prior's normal. The normal render is a second render of the same splats, with the same camera and near plane and no spherical harmonics, whose colour is each splat's normal: the axis of its smallest scale, turned into the camera frame and to face the camera.
+- `flatten`, weight `flatten_reg` (1.0), on every iteration of a prior view. It's the mean over every splat of its smallest scale divided by the scene extent, and it keeps the splats flat.
+- `depth_normal`, weight `depth_normal_weight` (0.05), on every iteration of a prior view from the depth-normal start. It's the view's weight × the edge-weighted mean, over the prior pixels that have a depth normal, of 1 − the dot product of the depth normal and the prior's normal. A pixel's depth normal comes from the rendered depth: each pixel's centre goes back through the view's camera at the training size to its z, and the depth normal is the unit cross product of those points' central differences across and down, turned to face the camera. A pixel on the image's border, or one where it or one of its four neighbours has no rendered depth above 0, has none.
+- `normal_consistency`, weight `normal_consistency_weight` (0.015), on the iterations of a prior view from the depth-normal start where `normal` is on too, the normal render's cadence. It's the edge-weighted mean, over the pixels that have a depth normal and where the normal render's alpha is above `normal_min_alpha`, of 1 − the dot product of the normal render and the depth normal, so the splats' normals agree with the surface their depth draws. It takes no prior mask and no view weight.
 
-The depth-normal start is round(`depth_normal_start_fraction` × `steps`), rounded like the effective-rank term's start: iteration 1,633 with `fast`, 3,500 with `default` and 7,000 with `quality`. A term whose weight is 0, or whose iteration rule is off, counts as 0 and isn't worked out. The trainer makes the normal render only on the iterations where `normal` or `normal_consistency` is on, and the depth normals only where `depth_normal` or `normal_consistency` is on. A training image with no prior, in a run with depth priors, is rendered in the `"RGB"` mode with no depth, and its iterations work out the five splat-training terms and `flatten`, with `depth`, `normal`, `depth_normal` and `normal_consistency` counted as 0. From the depth-normal start on, each iteration of a prior view renders twice, once for the colours and the depth and once for the normals, so those iterations take longer.
+`legacy_prior_losses` brings back the earlier Voxelis forms of these terms instead: the relative inverse-depth L1 capped at `depth_error_cap` with the plain-pixel floor of `plain_gradient`, bilinear prior scale-up, unweighted means, `flatten` on every view of a run with priors, and `normal_consistency` on every prior iteration from the depth-normal start.
+
+The depth-normal start is ⌊`depth_normal_start_fraction` × `steps`⌋, like the effective-rank term's start: iteration 1,633 with `fast`, 3,500 with `default` and 7,000 with `quality`. A term whose weight is 0, or whose iteration rule is off, counts as 0 and isn't worked out. The trainer makes the normal render only on the iterations where `normal` or `normal_consistency` is on, and the depth normals only where `depth_normal` or `normal_consistency` is on. A training image with no prior, in a run with depth priors, is rendered in the `"RGB"` mode with no depth, and its iterations work out the five splat-training terms, with the five prior terms counted as 0. From the depth-normal start on, each iteration of a prior view renders twice, once for the colours and the depth and once for the normals, so those iterations take longer.
 
 `min_vcpus`, `min_memory_gb` and `min_gpu_memory_gb` are the step's machine needs: the job's cloud machine needs at least 4 vCPUs, 32 GB of memory and a 24 GB GPU for `fast` and `default`, or a 48 GB GPU for `quality`. The cloud spec reads them to pick the machine. Of the three, the step itself checks only the GPU's memory, against the GPU need: `gpu_memory_slack` × `min_gpu_memory_gb` × 10⁹ bytes, since a GB is 10⁹ bytes here, as in `[cloud.types]`. So `fast` and `default` take a GPU whose total memory, as torch reports it, is at least 21.6 GB, and `quality` one with at least 43.2 GB, which no 24 GB card has. The step checks `min_vcpus` and `min_memory_gb` like the other settings, but never uses them.
 
 ### Step report fields
 
-- `settings`: the 50 settings in `[train]` and the preset's `steps`, `max_splats` and `min_gpu_memory_gb`, with or without depth priors.
+- `settings`: every setting in `[train]` and the preset's `steps`, `max_splats` and `min_gpu_memory_gb`, with or without depth priors.
 - `timings.load`: reading the camera solve output, reading and checking the depth priors, and setting up the scene and the starting splats, the splats from the depth priors and the nearest-point search on the GPU included.
 - `timings.train`: the trainer, the upload of the images to the GPU and the copy of the splats back included.
 - `timings.write_ply`: the exposure bake, leaving out the splats with a NaN or an infinity, and writing `work/train/train.ply`.
 - `timings.check_ply`: the PLY check.
 - `counts.steps_planned`: the planned iterations, the preset's `steps`.
+- `counts.seed`: the `seed` the run used.
+- `counts.final_prune_step`: the iteration the final prune is planned for, when it runs at all.
 - `counts.gpu_memory_bytes`: the GPU's total memory in bytes, as torch reports it. The step adds it only when torch sees a CUDA GPU.
 - `counts.images`: the images in `images.bin`, which are the training images.
 - `counts.sparse_points`: the points in `points3D.bin`.
 - `counts.image_width` and `counts.image_height`: the training size, in pixels.
 - `counts.masked_images`: the training images with a mask.
-- `counts.prior_images`: the prior views, the training images with a depth prior. The step adds it only when it has read and checked the depth priors, so a run with no `work/depth/depth.json`, or with priors that failed a check, has no `prior_images`.
-- `counts.backprojected_splats`: the splats that started from the depth priors, the smaller of their budget and the number of candidate pixels, as "What it reads" says. The step adds it whenever it has read and checked the depth priors, even when it's 0, and only then, so a run without them has no `backprojected_splats`.
+- `counts.prior_images`: the prior views, the training images with a used depth prior. The step adds it only when a prior source passed its checks with a usable view, so a run with none has no `prior_images`.
+- `counts.prior_weight_zero`, `counts.prior_empty` and `counts.priors_refined`: with a metric site-prior source, its weight-0 rows, its rows with no prior pixel, and 1 for the refined priors or 0 for the depth step's.
+- `counts.holdout_views`: the held-out images, only when `holdout_every` holds some out.
+- `counts.dense_views`, `counts.dense_candidates`, `counts.dense_confirmed` and `counts.dense_kept`: with depth priors, the views that gave seeds, the candidate pixels, the seeds a neighbour confirmed and the seeds kept after thinning and the budget.
+- `counts.backprojected_splats`: the splats that started from the depth priors, `counts.dense_kept`, as "What it reads" says. The step adds it whenever it has read and checked the depth priors, even when it's 0, and only then, so a run without them has no `backprojected_splats`.
 - `counts.start_splats`: the splats the training started from. With depth priors, it counts the sparse model's points used and the splats from the depth priors together.
 - `counts.steps_run`: the iterations run.
 - `counts.sh_degree`: the spherical harmonics degree of the last iteration, 0 when none ran.
 - `counts.peak_gpu_memory_bytes`: the most GPU memory torch's allocator held at once from the GPU check on, from `torch.cuda.max_memory_allocated()`.
-- `counts.splats`: the splats the step wrote: those the trainer gave back, less those left out for a NaN or an infinity.
+- `counts.final_prune_removed`: the splats the final prune removed, when it ran.
+- `counts.faint_splats_dropped`: after a final prune with `final_prune_export`, the splats left out of `out/train.ply` because they faded below `final_prune_opacity` since.
+- `counts.splats`: the splats the step wrote: those the trainer gave back, less those left out for a NaN or an infinity and those the export cut left out.
+- `counts.splats_below_5pct` and `counts.splats_below_half_pct`: the written splats below 5% and 0.5% opacity.
 - `counts.ply_bytes`: the trained splat's size in bytes.
 - `warnings`, each only when it applies:
-  - When the depth priors fail a check of "What it reads": "The depth priors in work/depth/ weren't used, because <file> <what>. Training ran without depth priors.", where <file> is the path of the file that failed and <what> says what failed, like "has the camera fx 1450.0, but cameras.bin's is 1452.5". The step then trains without depth priors. With no `work/depth/depth.json` there's no warning.
+  - When a metric site-prior source fails a check: "The depth priors in work/<source>/ weren't used, because <file> <what>. Training tried the next prior source."
+  - When the native depth priors fail a check of "What it reads": "The depth priors in work/depth/ weren't used, because <file> <what>. Training ran without depth priors.", where <file> is the path of the file that failed and <what> says what failed, like "has the camera fx 1450.0, but cameras.bin's is 1452.5". The step then trains without depth priors. With no `work/depth/depth.json` there's no warning.
   - Without depth priors, when the camera solve gave more points than the splat budget: "The camera solve gave <points> points, more than this preset's splat budget of <max_splats>, so training started from <max_splats> of them, chosen at random."
   - With depth priors, in place of the one above, when the camera solve gave more points than the splat budget leaves after the splats from the depth priors: "The camera solve gave <points> points, more than the <left> places this preset's splat budget of <max_splats> leaves after <backprojected_splats> splats started from the depth priors, so training started from <left> of the points, chosen at random.", where <left> is `max_splats` less `counts.backprojected_splats`.
   - When the trainer stopped at the stop time, before the last planned iteration: "Training stopped early, after <steps_run> of <steps> iterations, to leave time for the clean step before the job's time cap."
@@ -1567,104 +1859,74 @@ The counts are whole numbers, so the scene's distances, the starting learning ra
 
 ### Files in out/
 
-- `out/train.ply`: the trained splat, in the layout under "What it writes". The step removes it when it starts, so a run that fails leaves none, not even an earlier run's. It writes it whole once the PLY check passes: one move takes the checked file from `work/train/`, so `out/` never holds a half-written splat. The clean step reads it from there, and it's the job's result when the clean step fails or doesn't run. The largest splat budget, `quality`'s 3,000,000 splats, is within the 8,000,000 splats the clean step takes, its `max_source_splats`.
+- `out/train.ply`: the trained splat, in the layout under "What it writes". The step removes it when it starts, so a run that fails leaves none, not even an earlier run's. It writes it whole once the PLY check passes: one move takes the checked file from `work/train/`, so `out/` never holds a half-written splat. The clean step reads it from there, and it's the job's result when the clean step fails or doesn't run. The largest splat budget, `quality`'s 2,000,000 splats, or 3,000,000 splats for a custom larger run, is within the 8,000,000 splats the clean step takes, its `max_source_splats`. After a final prune with `final_prune_export`, it holds no splat below 5% opacity.
 
 Its report, `out/reports/train.json`, comes from the step runner, like every step's.
 
 ## Step: clean
 
-The clean step is in `splatpipe/clean/`. It reads the splat the training step wrote, drops the Gaussians a viewer shouldn't see and writes the rest as the clean splat, a binary PLY. Then it makes the viewer copy, a small `.sog` for the web viewer, from the clean splat with PlayCanvas splat-transform. These two files are what the person who filmed the place gets back. The step is built like the fake step. It's the step list's last entry, an optional one, and it also runs on its own.
-
-Its CLI is `uv run python -m splatpipe.clean --job <id> [--preset P]`, and its plain function is `splatpipe.clean.run(job_id, preset=None)`.
+The optional clean step writes a downloadable 3DGS PLY and a separate PlayCanvas SOG. Run it with `uv run python -m splatpipe.clean --job <id> [--preset P]` or `splatpipe.clean.run(job_id, preset=None)`.
 
 ### What it reads
 
-- `out/<train_ply>`, which is `out/train.ply` with the real config: the splat the training step writes. This is the contract between the two steps: the training step writes it as a standard 3DGS binary PLY, `binary_little_endian` with float32 values, whose `vertex` element has one row per Gaussian and these properties:
-  - `x`, `y` and `z`, the centre.
-  - `f_dc_0` to `f_dc_2`, the base colour.
-  - `f_rest_*`, the higher spherical harmonics: 45 of them at SH degree 3, or 0, 9 or 24 at a lower degree.
-  - `opacity`, stored before the sigmoid.
-  - `scale_0` to `scale_2`, stored as logarithms.
-  - `rot_0` to `rot_3`, the rotation quaternion.
-  - Sometimes `nx`, `ny` and `nz`, which nothing uses.
-- `work/cameras/sparse/`, the camera solve's model: `cameras.bin`, `images.bin` and `points3D.bin`, read with the training step's model reader. The step uses each image's pose and the shared PINHOLE camera, which are the training frames the training step trained with, in the same frame and units as the trained splat. A missing file fails the step with a message that names it and says to run the camera solve step, and a model the reader refuses fails with the reader's own message.
-- Its settings, from `[clean]` and from the job's preset table, like `[clean.fast]`.
-
-The step reads meaning only into `x`, `y`, `z`, `opacity`, `scale_0` to `scale_2` and `rot_0` to `rot_3`. It carries every other property through to the clean splat unchanged, a NaN or an infinity in a colour included. It never writes `out/<train_ply>`, so the trained splat survives a failed clean.
+- `out/train.ply`, a standard binary 3DGS PLY. Training writes `binary_little_endian` float32 vertices with centres, opacity logits, log axes, wxyz rotations, colour and spherical harmonics.
+- `work/cameras/sparse/`, the solved shared PINHOLE camera and registered world-to-camera poses. Optional `work/cameras/masks/<stem>.png` files give usable pixels at the undistorted image size.
+- `[clean]` and the selected `[clean.<preset>]` table.
 
 ### What it writes
 
-The step works in this order, and each filter gets what the one before it kept:
+1. Reject rows with a nonfinite value in any vertex property, including colour and SH, or an all-zero quaternion.
+2. Drop opacity below 0.005 unless a cell holds at least eight faint splats and those splats provide more than 10% of its paint. The cells use the longest p1–p99 extent divided by 128 and a world-origin grid. Paint is real opacity × π × the product of the two largest real axes.
+3. Identify isolated splats whose mean distance to their eight nearest neighbours exceeds eight times the median of those neighbours' own mean distances. Every drawable splat, including those counted as faint removals, supports the neighbour search. Each removed row is attributed to its first filter.
+4. Optionally crop around an orbit's common focus. The crop excludes stray cameras, checks the axis fit, and skips cropping if more than 40% of usable splats would lie outside the sphere. It is off by default.
+5. With the frustum filter enabled, require the centre to project in front of and into at least two registered images. A masked pixel supplies no support. A missing mask makes the whole image usable. This test measures projected-centre coverage, so occlusion and clustered floaters still require evaluation on real scenes.
+6. Apply the hard PLY floor, `ply_min_opacity` (0.05): drop every remaining row whose real opacity is below 5%, with no faint-stack guard. The test is splat-transform 3.8.0's own `opacity,gte` test, the float32 logit read as a double against `log(0.05 / 0.95)`, so the PLY and the viewer copy agree to the last bit at the boundary. The guarded 0.5% pass in step 2 keeps faint stacks; this floor goes on top of it, because the owner wants (almost) no Gaussians under 5% in the delivered result. It can thin faint stacks that together paint a plain wall, which the step 2 guard exists to keep, so the trainer's own final 5% prune with recovery steps is what should leave few such splats for this floor to remove. `ply_min_opacity = 0` turns the floor off.
+7. Check the limits. Refuse cleanup if steps 1–4, the cleanup filters (broken, faint, isolated, crop), remove more than `max_removed_fraction` (70%) of the source. The frustum filter and the 5% PLY floor don't count toward that cap: the floor alone can take about half of an MCMC splat by design, and a refused cleanup would leave the website showing the raw `train.ply`. Refuse if fewer than `min_kept_splats` (10,000) rows remain after every PLY filter, and warn if fewer than half remain. The PLY carries every other property through in its original representation and keeps all SH bands. After writing the staged `clean.ply`, the step reads its opacity column back from the file, counts the `ply_opacity_*` histogram and `ply_opacity_below_floor` from it, and fails if the file holds a different count or any row below `ply_min_opacity`.
+8. Export SOG v2 on the CPU with the pinned splat-transform 3.8.0. The command applies `--filter-value opacity,gte,0.05`. Over-budget inputs are ranked by opacity × a projected footprint proxy × usable camera count. The footprint uses the two largest axes and inverse squared depth, averaged across the usable cameras. The selector reserves a representative per occupied spatial cell when possible, allocates additional slots by cell population, and keeps the highest contributors within each quota.
+9. Verify the SOG archive and `meta.json` count against the selected input count. Decode opacity from the SH0 WebP: the 3.8.0 encoder truncates opacity × 255. A 5% floor therefore allows byte 12. The real CLI kept 0.050 and 0.051 and rejected 0.049 on a three-row boundary fixture. Any opacity below the allowed byte fails validation.
 
-1. It fails when the trained splat holds more than `max_source_splats` (8,000,000) Gaussians, before it reads their rows.
-2. The broken filter drops every Gaussian with a NaN or an infinity in `x`, `y`, `z`, `opacity`, `scale_0` to `scale_2` or `rot_0` to `rot_3`, or with a rotation of zero length, because nothing can draw one. It looks at no other property.
-3. The unseen filter drops every Gaussian whose centre fewer than `min_seen_frames` (2) training frames see. A frame sees a centre when the centre is in front of the frame's camera and lands inside the frame, on [0, W) × [0, H) with the shared camera at its full size W × H. The training masks aren't used. The training step only trains a Gaussian through the frames that see it, so this drops what no frame, or only one, ever checked against a picture, like fog above a room. It runs before the faint filter, so that fog doesn't stretch the faint filter's trimmed extent.
-4. The faint filter judges every faint Gaussian together with the rest of its cube. A Gaussian is faint when its real opacity, the sigmoid of its `opacity`, is below `min_opacity`. The real config sets `min_opacity` to 0, so no Gaussian is faint and the filter keeps every one: at 0.005 it removed a faint white wall above a window in the job `20261125-182019-fb2b4a`, because the wall's faint Gaussians were too few in each 3 cm cube and painted too little beside the opaque Gaussians around them. The rest of this item says how the filter works when `min_opacity` is above 0. Every Gaussian that isn't faint is kept, and no Gaussian is dropped for its opacity alone. Space is cut into cubes whose side is the trimmed extent divided by `faint_cube_divisions` (128). The trimmed extent is the longest side of the box that leaves out `extent_trim_percent` (1%) of the centres at each end of each axis, so a few far-off Gaussians can't make the cubes huge. A cube keeps all its faint Gaussians when it holds at least `faint_min_per_cube` (8) of them and they paint more than `faint_min_paint_share` (10%) of what the whole cube paints, and drops them all otherwise. A Gaussian's paint is its real opacity × π × its two largest real scales, the exponentials of its `scale_*`. So a sheet of faint Gaussians that together paint a visible surface stays, and scattered faint specks go.
-5. The isolated filter drops every Gaussian whose mean distance to its `neighbours` (8) nearest other Gaussians is more than `isolation_ratio` (8) times the median of that number over those neighbours. The test is a local ratio, so the sky and the far background, sparse but even, survive.
-6. The limits, all checked before either output is written, in this order:
-   - The removal cap. The faint and isolated filters together may remove at most `max_removed_fraction` (70%) of the trained splat's Gaussians. Broken Gaussians are always removed and don't count toward the cap, and neither do unseen ones. Past the cap, the step fails and writes neither output, rather than trim the removals back to the cap.
-   - Fewer than `min_kept_splats` (10,000) Gaussians left fails the step the same way.
-   - Keeping less than `warn_kept_fraction` (50%) of the trained splat's Gaussians adds a warning, and the step goes on.
-7. `work/clean/<clean_ply>`, the clean splat: the kept Gaussians as a `binary_little_endian` PLY, with every property of the trained splat in the same order and with the same type, and the trained splat's `comment` lines.
-8. `work/clean/<clean_sog>`, the viewer copy: splat-transform 3.8.0 makes it from the clean splat, as one bundled `.sog` file that keeps at most `sog_sh_bands` bands of spherical harmonics. The step writes splat-transform's whole output to `work/clean/splat-transform.log`.
-9. Then it moves both into `out/`, as "Files in out/" says.
+The preset ceilings are 600,000, 900,000 and 1,500,000 viewer splats, the research's proposed viewer budgets for SH0 copies trained at 1M/1M/3M (an earlier M1 test drew 376,502–970,683 filtered splats at 45–27 fps). A job under its ceiling is not thinned beyond the 5% floor. The SH settings keep the existing SH0 default in every preset (`sog_sh_bands`). SH0 keeps only each splat's base colour, so the viewer copy loses view-dependent colour such as shine and glare on glossy surfaces; `out/clean.ply` keeps every band, and the report records `source_sh_bands` next to `clean_sog_sh_bands`. Higher bands are a key change away but use splat-transform's k-means SH compression, which on the CPU ran past an hour on a 912K-splat job and would need a longer `splat_transform_timeout_seconds` than its 300 s default. On a synthetic 1,024-splat PLY at ten iterations, SH0 used 23,778 bytes and took 1.82 seconds, SH1 used 39,608 bytes and took 3.37 seconds, and SH3 used 76,464 bytes and took 4.35 seconds. The measurements include process startup and SOG validation. Real capture size, speed and PlayCanvas performance still need testing. If a custom preset keeps higher bands and its result exceeds the compressed byte target, the step attempts SH0 within the export deadline and keeps the smaller verified copy. A remaining byte overage is reported as a warning.
 
-When the step fails, the trained splat is still in `out/`, as it was. The clean step is an optional step in the step list, so a failed clean ends the job done with warnings.
-
-Every part of the step is CPU work. The Python side uses numpy and scipy, and splat-transform runs with `-g cpu`, which puts its GPU work on the CPU. The step is sized for the 8 vCPUs and 8 GB a step gets on the job machine: `max_workers` is at most 8, and `max_source_splats` keeps the trained splat's data, at 62 float32 properties a Gaussian, under a quarter of the 8 GB.
-
-The viewer copy is SOG meta version 2, because splat-transform is pinned at 3.8.0, so the web viewer has to be checked against the version 2 spec.
-
-The step needs Node 22 or newer, and `npm ci` at the repo root, which installs splat-transform 3.8.0 into `node_modules/`.
+The step uses NumPy, SciPy and headless OpenCV for CPU processing and requires Node 22 or later with `npm ci` at the repo root. It logs splat-transform output to `work/clean/splat-transform.log`.
 
 ### Config section
 
-| Key | Table | Value | What it is |
-|---|---|---|---|
-| `train_ply` | `[clean]` | `"train.ply"` | The trained splat's file in `out/`, which the training step writes and this step reads. |
-| `clean_ply` | `[clean]` | `"clean.ply"` | The clean splat's file in `out/`. It must end in `.ply`. |
-| `clean_sog` | `[clean]` | `"clean.sog"` | The viewer copy's file in `out/`. It must end in `.sog`. |
-| `min_seen_frames` | `[clean]` | `2` | The fewest training frames that must see a Gaussian's centre, in front of the camera and inside the frame, for the unseen filter to keep it. A whole number above 0. |
-| `min_opacity` | `[clean]` | `0` | The real opacity below which a Gaussian is faint. 0 turns the faint filter off, because no real opacity is below 0. |
-| `faint_cube_divisions` | `[clean]` | `128` | The side of the faint filter's cubes is the trimmed extent divided by this. |
-| `faint_min_per_cube` | `[clean]` | `8` | The fewest faint Gaussians a cube must hold to keep them. |
-| `faint_min_paint_share` | `[clean]` | `0.10` | A cube keeps its faint Gaussians only when they paint more than this share of what the cube paints. |
-| `extent_trim_percent` | `[clean]` | `1` | The percent of the centres left out at each end of each axis for the trimmed extent. |
-| `neighbours` | `[clean]` | `8` | How many nearest other Gaussians the isolated filter looks at. |
-| `isolation_ratio` | `[clean]` | `8.0` | The isolated filter drops a Gaussian whose mean distance to its nearest neighbours is more than this many times the median of that number over those neighbours. |
-| `max_removed_fraction` | `[clean]` | `0.70` | The removal cap: the largest share of the trained splat's Gaussians that the faint and isolated filters may remove together. |
-| `min_kept_splats` | `[clean]` | `10000` | The fewest Gaussians the clean splat may hold. Fewer fails the step. |
-| `warn_kept_fraction` | `[clean]` | `0.5` | The step warns when it keeps less than this share of the trained splat's Gaussians. |
-| `max_source_splats` | `[clean]` | `8000000` | The most Gaussians the step takes in. More fails the step before it reads their rows. |
-| `max_workers` | `[clean]` | `4` | The worker threads for the isolated filter's neighbour search and for splat-transform, at most 8. At 0, splat-transform encodes inline and the search uses 1. |
-| `splat_transform_timeout_seconds` | `[clean]` | `3600` | The longest time splat-transform may take to make the viewer copy, in seconds. Past it, the step stops splat-transform and fails. |
-| `sog_sh_bands` | `[clean.fast]`, `[clean.default]` and `[clean.quality]` | `0`, `0` and `0` | The bands of higher spherical harmonics the viewer copy keeps, from 0 to 3. Every preset keeps none, because splat-transform's spherical harmonic compression runs on the CPU and took over an hour on the first real job's 912,131 Gaussians, while with 0 bands it takes seconds. |
-| `sh_iterations` | `[clean.fast]`, `[clean.default]` and `[clean.quality]` | `10`, `10` and `20` | The iterations of splat-transform's spherical harmonic compression. |
+| Keys in `[clean]` | Default behavior |
+|---|---|
+| `train_ply`, `clean_ply`, `clean_sog` | `train.ply`, `clean.ply` and `clean.sog` in `out/`. |
+| `frustum_filter`, `min_seen_frames`, `mask_threshold` | Enabled, two views, and keep mask pixels at 128 or higher. |
+| `min_opacity`, `ply_min_opacity`, `sog_min_opacity` | 0.005 for the guarded faint-splat cleanup, a hard 0.05 floor for `clean.ply`, and 0.05 for the viewer copy, passed to splat-transform as `--filter-value opacity,gte,0.05`. Zero disables the corresponding opacity pass. |
+| `faint_cube_divisions`, `faint_min_per_cube`, `faint_min_paint_share`, `extent_trim_percent` | 128 divisions, eight faint splats, over 10% paint, and 1% trim on each tail. |
+| `neighbours`, `isolation_ratio` | Eight neighbours and an 8× isolation ratio. |
+| `crop_enabled`, `crop_min_cameras`, `crop_stray_camera_factor` | Crop off, eight usable cameras, and stray cutoff at 5× the median spread. |
+| `crop_min_ahead_share`, `crop_max_axis_condition`, `crop_max_axis_miss` | At least 90% of camera axes point toward focus, condition number at most 10⁸, and median miss at most 35% of median subject distance. |
+| `crop_radius_factor`, `crop_camera_margin`, `crop_max_removed_fraction` | Radius at least 3× median camera distance and 1.2× farthest camera distance, with a 40% cutoff for applying the crop. |
+| `max_removed_fraction`, `min_kept_splats`, `warn_kept_fraction` | 70% removal limit, 10,000 kept minimum, and warning below 50% kept. |
+| `max_source_splats`, `max_workers`, `splat_transform_timeout_seconds` | Up to 8 million input rows, four worker threads, and 300 seconds for SOG export. The input array alone fits within 2 GB of an 8 GB machine at 62 float32 properties per row. |
+| `sog_budget_cube_divisions`, `sog_projection_batch_splats` | 32 coverage divisions and projection batches of up to 131,072 centres. |
 
-All three presets clean the splat the same way and keep no higher bands in the viewer copy. `sh_iterations` only changes a viewer copy that keeps some bands, so with `sog_sh_bands` at 0 the three viewer copies are made the same way. The clean splat, `out/clean.ply`, keeps every band in every preset. The real `config.toml` has a comment on the line directly above every key.
+| Key in `[clean.<preset>]` | Fast | Default | Quality |
+|---|---:|---:|---:|
+| `sog_max_splats` | 600,000 | 900,000 | 1,500,000 |
+| `sog_max_bytes` | 12 MiB | 20 MiB | 35 MiB |
+| `sog_sh_bands` | 0 | 0 | 0 |
+| `sh_iterations` | 10 | 10 | 20 |
+
+Set `frustum_filter = false` and `ply_min_opacity = 0` to compare the cleanup filters alone, without the frustum filter and the floor, on the same input. Set `sog_max_splats = 0` for an uncapped viewer comparison. Set `sog_max_bytes = 0` to disable the compressed size target.
 
 ### Step report fields
 
-- `counts.source_splats`: the Gaussians in the trained splat.
-- `counts.dropped_broken`, `counts.dropped_unseen`, `counts.dropped_faint` and `counts.dropped_isolated`: the Gaussians each filter dropped, in the order the filters run.
-- `counts.kept_splats`: the Gaussians left after the four filters.
-- `counts.clean_ply_bytes` and `counts.clean_sog_bytes`: the sizes of the clean splat and the viewer copy, in bytes.
-- `timings.read_cameras`, `timings.read_ply`, `timings.clean`, `timings.write_ply` and `timings.export_sog`: the seconds it took to read the camera solve's model, read the trained splat, run the four filters, write the clean splat and run splat-transform.
-- `warnings`, which gets a warning in each of these cases:
-  - When the step keeps less than `warn_kept_fraction` of the trained splat's Gaussians. The warning gives both counts and the share the faint and isolated filters removed.
-  - When the preset's `sog_sh_bands` is more than the bands the trained splat has. The warning names both numbers, and the viewer copy keeps the trained splat's bands.
-
-There's no `removed_percent` count, because `step.add_count` takes only whole numbers. The share the faint and isolated filters removed is in the first warning and in the readable error of a run that stops at the removal cap.
+- `counts.source_splats` and `counts.kept_splats` record the input and cleaned PLY counts.
+- `counts.dropped_broken`, `dropped_faint`, `dropped_isolated`, `dropped_crop`, `dropped_unseen` and `dropped_ply_opacity` account for PLY removals, each row counted once, by the first that took it. `dropped_sog_opacity` and `dropped_sog_budget` account for the additional viewer reductions.
+- `counts.clean_ply_splats`, `clean_sog_splats`, `clean_ply_bytes`, `clean_sog_bytes`, `source_sh_bands` and `clean_sog_sh_bands` give the final artifact statistics. A `clean_sog_sh_bands` below `source_sh_bands` means the viewer copy has no view-dependent colour beyond those bands.
+- `counts.source_opacity_*`, `ply_opacity_*` and `sog_opacity_*` are the opacity histograms: the trained splat as read, `clean.ply` as read back from the written file, and `clean.sog` as decoded from its SH0 texture. Bin edges are 0, 0.005, 0.05, 0.1, 0.5 and 1. Bins include their lower edge, and the last bin includes 1. Each histogram also records nonfinite opacities.
+- `counts.ply_opacity_below_floor` counts rows of the written `clean.ply` below `ply_min_opacity`, and is zero on a done run. `counts.sog_opacity_below_floor` counts decoded viewer opacities below `sog_min_opacity`: only rows from 5.0% up to 13/255 (5.1%) land there, because the byte truncates. `counts.sog_opacity_below_floor_after_tolerance` is zero on a validated export.
+- `timings` gives per-phase seconds and `warnings` records low retention, skipped crops, SH reductions and compressed size overages.
 
 ### Files in out/
 
-- `out/<clean_ply>`, which is `out/clean.ply` with the real config: the clean splat.
-- `out/<clean_sog>`, which is `out/clean.sog` with the real config: the viewer copy, made from that clean splat.
+- `out/clean.ply` is the cleaned downloadable splat.
+- `out/clean.sog` is the verified viewer copy.
+- `out/reports/clean.json` describes the outcome.
 
-A done run replaces both. Once its settings pass their checks, the step removes both from `out/`, the viewer copy first, before it writes either. It makes the new ones in `work/clean/` and moves them into `out/` only once both are whole, the clean splat first and the viewer copy straight after. Each move is a rename, so `out/` never holds a half-written file. So:
-
-- A failure after that removal leaves neither file in `out/`, an earlier run's pair included. That holds for an expected failure, a bug and Ctrl+C alike. When a failure falls between the two moves, the step removes the clean splat it had already moved.
-- A hard stop the step can't see, like a killed process or a power cut, can leave a whole clean splat alone in `out/`: this run's, between the two moves into `out/`, or the earlier one, between the two removals. No done report goes with it, and the next run of the step removes it first.
-- A viewer copy never sits in `out/` without the clean splat it was made from, because the viewer copy is removed first and moved last.
-
-Trust the pair only when the step's report, `out/reports/clean.json`, says done. That report comes from the step runner, like every step's.
+The step removes the previous pair before it writes either result, stages both outputs and publishes the PLY followed by the verified SOG through atomic renames. A failure after that removal leaves neither result. A hard stop between moves can leave a whole clean splat alone. The viewer copy never sits in `out/` without its corresponding PLY. Trust the pair only when `out/reports/clean.json` records a done outcome. The app serves `clean.sog` when present and falls back to `train.ply`.

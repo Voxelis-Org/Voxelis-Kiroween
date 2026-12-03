@@ -39,6 +39,22 @@ min_used_seconds = 3
 # Longest time ffprobe may take to read a video, in seconds.
 ffprobe_timeout_seconds = 30
 
+# Development-only Modal job resources. Production jobs use [cloud].
+[modal]
+# Private Volume v2 name in the active Modal environment.
+volume = "voxelis-jobs"
+# GPU used when --gpu is omitted: "A10G" (as on the g5 machines), "L4" or "L40S". The image's CUDA
+# extensions are built for these three only.
+gpu = "A10G"
+# Requested physical CPU cores per job (2 vCPUs each), so 16 matches the g5.8xlarge's 32 vCPUs.
+cpu = 16
+# Requested RAM per job, in MiB.
+memory_mib = 65536
+# Hard timeout for the GPU function, in seconds.
+timeout_seconds = 14400
+# Largest JSON file downloaded from work/ without --with-work, in bytes.
+work_metadata_max_bytes = 10485760
+
 [fake]
 # The test step. Only tests change this: "none", "expected" or "unexpected".
 fail = "none"
@@ -177,21 +193,21 @@ price_date = "2026-11-21"
 # Ordered fallback. Primary g5.8xlarge is pinned; the rest are tunable.
 fallback = ["g5.8xlarge", "g5.4xlarge", "g6.4xlarge", "g5.2xlarge", "g6.2xlarge"]
 # Expected run time in minutes, for the money quote.
-expected_minutes = 30
+expected_minutes = 60
 # The Time_Cap in minutes, the hard backstop when something hangs.
 cap_minutes = 120
 [cloud.presets.default]
 # Ordered fallback. Primary g5.8xlarge is pinned; the rest are tunable.
 fallback = ["g5.8xlarge", "g5.4xlarge", "g6.4xlarge"]
 # Expected run time in minutes, for the money quote.
-expected_minutes = 60
+expected_minutes = 90
 # The Time_Cap in minutes, the hard backstop when something hangs.
 cap_minutes = 180
 [cloud.presets.quality]
 # Primary g6e.4xlarge and fallback g6e.2xlarge are pinned (assumption D), the 48 GB L40S class.
 fallback = ["g6e.4xlarge", "g6e.2xlarge"]
 # Expected run time in minutes, for the money quote.
-expected_minutes = 120
+expected_minutes = 150
 # The Time_Cap in minutes, the hard backstop when something hangs.
 cap_minutes = 360
 
@@ -247,7 +263,11 @@ expected_minutes = 75
 # The Time_Cap in minutes.
 cap_minutes = 120
 [frames]
-# Width of the small grey frames the step scores, in pixels.
+# Motion-bucket frame selection ("site_clean"), on the video's own timestamps.
+selection = "site_clean"
+# "site_cap": the preset's base_picks, whatever the video's length. "duration": one pick per seconds_per_pick of kept video, never below base_picks and never above max_picks, so long walk-throughs get closer picks.
+pick_budget = "duration"
+# Width of the small grey frames the step scores, in pixels. A narrower video keeps its width.
 score_width = 320
 # Nominal peak brightness, in nits, that zscale maps an HDR video from. Only HDR videos use it.
 tonemap_npl = 100
@@ -257,32 +277,38 @@ tonemap_desat = 0.0
 still_motion = 1.0
 # Length of the window for the still test, in seconds.
 motion_window_seconds = 1
-# Shortest still start or still end that gets cut off, in seconds.
-min_still_seconds = 2
-# Moving parts shorter than this count as still, in seconds.
-blip_seconds = 0.5
+# Shortest sustained run of moving frames that can mark either end of the clip, in seconds.
+min_moving_seconds = 2
 # A frame is jolted when its sharpness is below this share of the window's median.
 jolt_ratio = 0.6
 # Length of the window for the jolt test, in seconds.
 jolt_window_seconds = 1
 # Most frames used to find the pixels stuck to the camera.
 mask_samples = 240
-# A pixel is stuck when its change is below this share of the median change.
+# Fewest samples required to estimate the camera-fixed mask.
+mask_min_samples = 20
+# Minimum median per-pixel temporal standard deviation, in grey levels, to build a mask.
+mask_min_std = 3.0
+# Pixels below this share of the median temporal standard deviation are candidates for masking.
 mask_ratio = 0.2
 # Smallest share of the frame the stuck pixels must cover for the mask to be used.
 mask_min_coverage = 0.002
 # Largest share of the frame the stuck pixels may cover for the mask to be used.
 mask_max_coverage = 0.25
+# Radius in scoring pixels of the opening that removes isolated specks.
+mask_open_radius = 1
+# Radius in scoring pixels by which the accepted mask is grown.
+mask_dilate_px = 2
 # JPEG quality of the picks and their grey copies, from 1 to 100.
 jpeg_quality = 95
 # Longest edge of the picks, in pixels. A smaller video isn't scaled up.
 long_edge = 1600
-# Seconds of kept video per pick, when that gives more than the preset's base_picks.
-seconds_per_pick = 2
-# Most picks a job gets.
-max_picks = 400
+# Seconds of kept video per pick in "duration" mode, before base_picks and max_picks apply.
+seconds_per_pick = 0.8
 # Fewest picks a job can go on with.
-min_picks = 30
+min_picks = 20
+# Warn when consecutive picks are farther apart than this many seconds.
+warn_gap_seconds = 2.5
 # Fewest vCPUs the job's cloud machine needs for this step. The step never checks it.
 min_vcpus = 16
 # Least memory the job's cloud machine needs for this step, in GB. The step never checks it.
@@ -293,42 +319,58 @@ ffmpeg_timeout_seconds = 1800
 ffprobe_timeout_seconds = 30
 
 [frames.fast]
-# Fewest picks the step aims for.
+# The preset's base pick budget: all of it in "site_cap" mode, the floor in "duration" mode.
 base_picks = 120
+# Most picks "duration" mode gives a job.
+max_picks = 220
 
 [frames.default]
-# Fewest picks the step aims for.
+# The preset's base pick budget: all of it in "site_cap" mode, the floor in "duration" mode.
 base_picks = 150
+# Most picks "duration" mode gives a job.
+max_picks = 300
 
 [frames.quality]
-# Fewest picks the step aims for.
+# The preset's base pick budget: all of it in "site_cap" mode, the floor in "duration" mode.
 base_picks = 200
+# Most picks "duration" mode gives a job.
+max_picks = 400
 
 [cameras]
 # The step's own settings.
-# --ImageReader.camera_model: the camera every pick shares, "RADIAL" (one focal length, for square pixels), or "RADIAL_FISHEYE" for very wide lenses.
-camera_model = "RADIAL"
+# --ImageReader.camera_model: one camera shared by all picks. Use "OPENCV_FISHEYE" for a fisheye lens.
+camera_model = "OPENCV"
+# Initial fx and fy for OPENCV_FISHEYE, as a share of the image width.
+fisheye_focal_width_ratio = 0.5
 # Field of view across the long edge, in degrees, that a RADIAL_FISHEYE camera starts from.
 fisheye_fov_degrees = 120.0
-# --SequentialMatching.overlap of the far match run: pick i meets pick i + 2^k for k from 0 to this - 1.
-far_overlap = 10
 # Fewest picks the solved cameras must place.
 min_placed_frames = 20
 # Smallest share of the picks the solved cameras must place, from 0 to 1.
 min_placed_share = 0.5
+# Points two placed picks must both see to count as linked in the report's co-visibility graph, and below which a pair of consecutive picks counts as weak. Report only, it drops nothing.
+covisibility_min_shared_points = 30
+# Warn when the solved fx / fy is farther than this from 1. Phone pixels are square, so a larger gap means fy was loosely fixed.
+max_focal_aspect_deviation = 0.05
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.
-axis_point_min_eigen_share = 0.1
+axis_point_min_eigen_share = 0.05
 # The point nearest the view lines counts when it's in front of at least this share of the cameras.
-axis_point_min_front_share = 0.5
+axis_point_min_front_share = 0.8
+# Minimum sparse point count for choosing the optical-axis intersection as the scene centre.
+axis_point_min_points = 10
+# Percentile trimmed from each side of the sparse point bounds.
+axis_point_extent_trim_percent = 2.0
+# How much to pad each side of the robust bounds, as a fraction of the box size.
+axis_point_extent_margin = 0.25
 # A camera looking within this many degrees of straight up or down has no heading.
 heading_min_degrees = 10.0
 # Warn about missing ceiling coverage when every placed camera's top ray is below this angle.
 min_highest_ray_degrees = 40.0
 # Longest time colmap feature_extractor may run, in seconds.
 feature_extractor_timeout_seconds = 900
-# Longest time each of the two colmap sequential_matcher runs may take, in seconds.
+# Longest time colmap sequential_matcher may take, in seconds.
 sequential_matcher_timeout_seconds = 1800
 # Longest time colmap view_graph_calibrator may run, in seconds.
 view_graph_calibrator_timeout_seconds = 600
@@ -704,15 +746,15 @@ undistortion_jpeg_quality = 100
 undistortion_num_threads = -1
 
 [cameras.fast]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
+# --SequentialMatching.overlap for the single pass, with quadratic pairing enabled.
 near_overlap = 15
 
 [cameras.default]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
+# --SequentialMatching.overlap for the single pass, with quadratic pairing enabled.
 near_overlap = 15
 
 [cameras.quality]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
+# --SequentialMatching.overlap for the single pass, with quadratic pairing enabled.
 near_overlap = 25
 
 [depth]
@@ -730,6 +772,10 @@ fit_min_points = 10
 fit_miss_ratio = 3
 # A frame gets no depth prior when its median relative depth error is above this.
 fit_max_median_error = 0.15
+# Site fits must beat a constant-depth guess if its median relative error reaches this.
+site_baseline_error = 0.05
+# Largest error relative to that constant-depth guess when the baseline check applies.
+site_baseline_ratio = 0.5
 # Least GPU memory the job's machine needs for this step, in GB. The step never checks it.
 min_gpu_memory_gb = 16
 
@@ -742,19 +788,63 @@ min_gpu_memory_gb = 16
 # Every [depth] setting is shared, so this preset table is empty.
 [depth.quality]
 
+[refine]
+# Run the CPU plain-wall method on the depth step's raw MoGe priors. false skips it, and
+# training uses the depth step's priors, so a job can be compared with and without plain walls.
+enabled = true
+# Long edge of the images the plain-wall method works on, in pixels. Smaller frames keep their size.
+analysis_edge = 640
+# Fewest registered views with raw MoGe maps and index entries. Weight 0 maps count.
+min_frames = 10
+# Most method worker processes, also limited by the available CPUs and memory.
+max_workers = 32
+# Estimated peak resident memory per worker, in MiB.
+worker_memory_mib = 1024
+# Memory left for the method's main process, retained scene maps and the pipeline, in MiB.
+memory_reserve_mib = 8192
+# Maximum subprocess time, in seconds, before the job deadline is applied. 3300 (55 minutes)
+# is about twice a measured 190-frame run on 16 vCPUs (1,739 seconds).
+method_timeout_seconds = 3300
+# Skip the method when the job's time cap leaves it fewer seconds than this. A cut-off run gives nothing.
+min_method_seconds = 300
+# Time left after the method for the gate and publishing the priors.
+finish_reserve_seconds = 180
+# CPU-heavy refinement runs best on at least this many vCPUs. A soft cloud machine need.
+min_vcpus = 16
+# RAM needed on the cloud machine, in GB.
+min_memory_gb = 32
+
+[refine.fast]
+# Minutes before the cap deadline reserved for training, saving and cleanup.
+train_reserve_minutes = 40
+
+[refine.default]
+# Minutes before the cap deadline reserved for training, saving and cleanup.
+train_reserve_minutes = 60
+
+[refine.quality]
+# Minutes before the cap deadline reserved for training, saving and cleanup.
+train_reserve_minutes = 110
+
 [train]
 # Longest edge of the images the step trains at, in pixels. A smaller camera isn't scaled up.
 long_edge = 1600
 # A training pixel whose mask value, from 0 to 255, is below this is left out of the loss.
 mask_threshold = 128
 # Seed for the random subset of points, the image order and torch's random numbers.
-seed = 42
+seed = 0
 # Iterations between each rise of the spherical harmonics degree, which stops at 3.
 sh_degree_interval = 1000
 # The scene's size is this times the cameras' largest distance from their mean position.
 scene_extent_factor = 1.1
+# Ignore cameras farther than this times the median distance from the median camera centre.
+scene_extent_outlier_factor = 5.0
 # The renderer leaves out splats nearer a camera than this times the points' median depth.
 near_plane_factor = 0.03
+# Most sparse points sampled for the near-plane depth statistic.
+near_plane_max_points = 20000
+# Most cameras sampled for the near-plane depth statistic.
+near_plane_max_cameras = 64
 # Opacity every splat starts at, above 0 and below 1.
 start_opacity = 0.5
 # A splat's starting size is this times the RMS distance to its nearest other points.
@@ -787,8 +877,10 @@ l1_weight = 0.8
 ssim_weight = 0.2
 # Weight of the splats' mean opacity, which fades splats the images don't need. 0 turns it off.
 opacity_reg = 0.01
-# Weight of the splats' mean scale in units of the scene extent, which keeps them small. 0 turns it off.
+# Weight of the splats' mean scale in COLMAP units. 0 turns it off.
 scale_reg = 0.01
+# Use scene-extent units for the scale penalty as in earlier Voxelis runs.
+normalize_scale_reg = false
 # Weight of the effective-rank term against needle-shaped splats. 0 turns it off.
 erank_reg = 0.01
 # Small number inside the effective-rank term's log, so the term stays finite.
@@ -809,24 +901,28 @@ clean_reserve_minutes = 10
 save_margin_minutes = 5
 # Share of the preset's GPU memory the GPU must report, since a "24 GB" card reports a little less.
 gpu_memory_slack = 0.9
-# A pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is plain. Untested on real footage.
+# Restore the prior loss formulas and cadence used by earlier Voxelis trainers.
+legacy_prior_losses = false
+# A pixel whose brightness gradient is below this is plain for the legacy depth loss.
 plain_gradient = 0.02
 # On textured pixels the depth loss's weight is times exp(-this x the gradient).
 depth_gradient_falloff = 10
 # Weight of the depth loss at the first iteration.
 depth_weight_start = 1.0
-# Weight of the depth loss after the last planned iteration. It falls exponentially in between.
+# Weight of the depth loss at the last planned iteration. It falls exponentially in between.
 depth_weight_end = 0.01
-# Lowest weight of the depth loss on a plain pixel.
+# Minimum depth-loss multiplier on a plain pixel. Scaled by the site-prior losses' edge weight.
 depth_weight_floor = 0.1
-# Largest relative inverse depth error one pixel adds to the depth loss.
+# Largest relative inverse-depth error in the legacy prior loss.
 depth_error_cap = 1.0
 # Weight of the loss between the splats' rendered normals and the priors' normals. 0 turns it off.
 normal_weight = 0.05
 # Iteration at which that normal loss starts.
 normal_start_step = 3000
-# From normal_start_step, that normal loss runs on every this many iterations.
+# The normal loss runs when the iteration is a multiple of this value and has reached normal_start_step.
 normal_every = 4
+# The normal raster's alpha must be above this value for normal supervision.
+normal_min_alpha = 0.5
 # Weight of the splats' mean smallest scale in units of the scene extent, with depth priors only. 0 turns it off.
 flatten_reg = 1.0
 # Weight of the loss between the rendered depth's normals and the priors' normals. 0 turns it off.
@@ -835,10 +931,46 @@ depth_normal_weight = 0.05
 normal_consistency_weight = 0.015
 # Share of the iterations after which the two rendered-depth normal losses are on: the float nearest 7/30.
 depth_normal_start_fraction = 0.23333333333333334
-# Share of the preset's splat budget that may start from the depth priors: the float nearest 1/3.
-backproject_share = 0.3333333333333333
 # Most splats that may start from the depth priors. 0 turns that off.
 backproject_max = 500000
+# Cap dense seeds at the splat budget divided by this integer, rounded down.
+dense_budget_divisor = 3
+# Reject seed pixels outside each source camera's keep mask.
+dense_use_camera_mask = true
+# Most usable prior views sampled for dense seeds.
+dense_max_views = 96
+# Sample every fourth prior pixel along both axes.
+dense_stride = 4
+# Full-resolution pixel radius of square exclusion regions around observed SfM features.
+dense_sfm_radius = 20.0
+# Radius of the local mean texture window in prior pixels.
+dense_texture_radius = 3
+# Divide mean brightness gradient by this value to measure texture.
+dense_texture_norm = 0.04
+# Select seed pixels where the normalized local texture is lower than this.
+dense_texture_below = 0.5
+# Largest relative camera-z difference accepted by cross-view seed confirmation.
+dense_agreement = 0.03
+# Nearest other prior views to check for confirming depth.
+dense_neighbours = 2
+# Seed voxels per unit of scene extent.
+dense_voxels_per_extent = 1000
+# A view only confirms seeds of views whose cameras sit at least this times the median scene depth away. 0 turns this check off.
+dense_min_baseline = 0.0
+# Once MCMC stops growing, remove every splat fainter than final_prune_opacity and train the rest on.
+final_prune = true
+# Share of the iterations at which that prune runs, never before MCMC's last refine.
+final_prune_fraction = 0.92
+# Opacity, from 0 to 1, below which the final prune removes a splat.
+final_prune_opacity = 0.05
+# After a final prune, also leave splats that faded below final_prune_opacity out of out/train.ply.
+final_prune_export = true
+# Iterations between the train record's splat counts and loss means.
+diagnostics_every = 1000
+# Hold every this-many-th view by name out of training and score it at the end. 0 or 1 holds none out.
+holdout_every = 0
+# Views the train record scores before and after the final prune and at the end. 0 turns it off.
+prune_check_views = 8
 # Fewest vCPUs the job's cloud machine needs for this step. The step never checks it.
 min_vcpus = 4
 # Least memory the job's cloud machine needs for this step, in GB. The step never checks it.
@@ -856,7 +988,7 @@ min_gpu_memory_gb = 24
 # Iterations the step trains for.
 steps = 15000
 # Most splats the step trains, MCMC's cap.
-max_splats = 2000000
+max_splats = 1000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 24
 
@@ -864,7 +996,7 @@ min_gpu_memory_gb = 24
 # Iterations the step trains for.
 steps = 30000
 # Most splats the step trains, MCMC's cap.
-max_splats = 3000000
+max_splats = 2000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 48
 
@@ -875,10 +1007,16 @@ train_ply = "train.ply"
 clean_ply = "clean.ply"
 # File in out/ that the clean step writes: the small copy for the web viewer. Must end in .sog.
 clean_sog = "clean.sog"
+# Require the centre of a Gaussian to be visible in multiple unmasked views.
+frustum_filter = true
+# A projected pixel is usable when the undistorted mask value is at least this.
+mask_threshold = 128
 # Fewest training frames that must see a Gaussian's centre, in front of the camera and inside the frame, to keep it.
 min_seen_frames = 2
-# Real opacity, 0 to 1, below which a Gaussian is faint and judged with the rest of its cube. 0 turns the faint filter off: at 0.005 it removed a faint white wall in a real job.
-min_opacity = 0.0
+# Real opacity, 0 to 1, below which a Gaussian is faint and judged with the rest of its cube. 0 disables this pass.
+min_opacity = 0.005
+# Hard floor for clean.ply, 0 up to 1: drop every Gaussian whose real opacity is below it, with no faint-stack guard, by the same test as splat-transform's opacity,gte filter. 0 turns the floor off (guarded 0.005 only).
+ply_min_opacity = 0.05
 # Cube side for the faint filter: the trimmed box's longest side divided by this, a whole number above 0.
 faint_cube_divisions = 128
 # Fewest faint Gaussians a cube must hold to keep them.
@@ -891,7 +1029,25 @@ extent_trim_percent = 1
 neighbours = 8
 # Drop a Gaussian whose mean neighbour distance is over this many times its neighbours' median.
 isolation_ratio = 8.0
-# Largest share of the Gaussians the faint and isolated filters may drop before the step stops.
+# Crop distant background when the cameras reliably circle a subject.
+crop_enabled = false
+# Minimum registered camera poses after excluding stray poses.
+crop_min_cameras = 8
+# Camera centre distance from the median, in multiples of the median spread, to count as a stray.
+crop_stray_camera_factor = 5.0
+# Largest median optical axis miss, as a share of median camera distance from the subject.
+crop_max_axis_miss = 0.35
+# Smallest share of non-stray cameras pointing toward the common focus.
+crop_min_ahead_share = 0.9
+# Largest condition number allowed for the least-squares focus solve.
+crop_max_axis_condition = 100000000
+# Crop radius in median camera distances from the focus.
+crop_radius_factor = 3.0
+# The crop radius also reaches this many times the farthest camera distance.
+crop_camera_margin = 1.2
+# Skip the crop entirely if more than this share of usable splats lies outside the sphere.
+crop_max_removed_fraction = 0.4
+# Largest share of the source that the cleanup filters (broken, faint, isolated, crop) may remove before the step stops. The unseen filter and ply_min_opacity don't count.
 max_removed_fraction = 0.70
 # Fewest Gaussians the clean splat may hold. Fewer fails the step.
 min_kept_splats = 10000
@@ -902,22 +1058,40 @@ max_source_splats = 8000000
 # Worker threads for the neighbour search and splat-transform, 0 to 8. 0 runs splat-transform inline.
 max_workers = 4
 # Longest time splat-transform may take to write the viewer copy, in seconds.
-splat_transform_timeout_seconds = 3600
+splat_transform_timeout_seconds = 300
+# Real opacity floor for clean.sog, 0 up to 1, passed to splat-transform as --filter-value opacity,gte. 0 disables the CLI opacity filter.
+sog_min_opacity = 0.05
+# Coverage cells along the longest trimmed axis for the viewer count budget.
+sog_budget_cube_divisions = 32
+# Largest batch of centres projected at once during viewer selection.
+sog_projection_batch_splats = 131072
 
 [clean.fast]
-# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
+# Upper limit on the number of splats in the viewer copy.
+sog_max_splats = 600000
+# Compressed size target in bytes. Retry at SH0 if higher bands exceed it.
+sog_max_bytes = 12582912
+# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 keeps base colour only, so the viewer loses view-dependent colour (clean.ply keeps every band), but skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
 sog_sh_bands = 0
 # Iterations of splat-transform's spherical harmonic compression.
 sh_iterations = 10
 
 [clean.default]
-# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
+# Upper limit on the number of splats in the viewer copy.
+sog_max_splats = 900000
+# Compressed size target in bytes. Retry at SH0 if higher bands exceed it.
+sog_max_bytes = 20971520
+# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 keeps base colour only, so the viewer loses view-dependent colour (clean.ply keeps every band), but skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
 sog_sh_bands = 0
 # Iterations of splat-transform's spherical harmonic compression.
 sh_iterations = 10
 
 [clean.quality]
-# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
+# Upper limit on the number of splats in the viewer copy.
+sog_max_splats = 1500000
+# Compressed size target in bytes. Retry at SH0 if higher bands exceed it.
+sog_max_bytes = 36700160
+# Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 keeps base colour only, so the viewer loses view-dependent colour (clean.ply keeps every band), but skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
 sog_sh_bands = 0
 # Iterations of splat-transform's spherical harmonic compression.
 sh_iterations = 20

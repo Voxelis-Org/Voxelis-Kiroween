@@ -1,4 +1,4 @@
-"""The clean step's settings: the nineteen keys of [clean] and its Preset tables, checked.
+"""The clean step's settings: the keys of [clean] and its preset tables, checked.
 
 `check_settings` turns the StepSettings that the step's `work` gets into a CleanSettings. It
 reads every key first, with settings[key], so a missing key is the Step_Runner's own refusal
@@ -34,12 +34,23 @@ from splatpipe.step import StepSettings
 class CleanSettings:
     """The clean step's checked settings. Each field is named after its key in the config."""
 
-    # The seventeen Shared_Settings of Req 6.2, from [clean]
     train_ply: str  # Plain_File_Name, read from out/
     clean_ply: str  # Plain_File_Name ending in .ply
     clean_sog: str  # Plain_File_Name ending in .sog
+    frustum_filter: bool
+    mask_threshold: int
     min_seen_frames: int  # above 0, for the Unseen_Filter
     min_opacity: float  # 0 to 1
+    ply_min_opacity: float  # 0 up to but not including 1, the hard floor of clean.ply
+    crop_enabled: bool
+    crop_min_cameras: int
+    crop_stray_camera_factor: float
+    crop_max_axis_miss: float
+    crop_min_ahead_share: float
+    crop_max_axis_condition: float
+    crop_radius_factor: float
+    crop_camera_margin: float
+    crop_max_removed_fraction: float
     faint_cube_divisions: int  # above 0
     faint_min_per_cube: int  # above 0
     faint_min_paint_share: float  # 0 up to but not including 1
@@ -52,7 +63,12 @@ class CleanSettings:
     max_source_splats: int  # above 0
     max_workers: int  # 0 to 8, 0 runs splat-transform's encoding inline
     splat_transform_timeout_seconds: float  # above 0
-    # The two Preset_Settings of Req 6.3, from [clean.<preset>]
+    sog_min_opacity: float  # 0 up to but not including 1, the floor of clean.sog
+    sog_budget_cube_divisions: int
+    sog_projection_batch_splats: int
+    # Viewer settings that vary by preset.
+    sog_max_splats: int  # 0 disables the count budget
+    sog_max_bytes: int  # 0 disables the compressed size target
     sog_sh_bands: int  # 0 to 3
     sh_iterations: int  # above 0
 
@@ -82,6 +98,8 @@ def _up_to(low: int, high: int) -> _Range:
 # range depends on another's.
 _WHOLE_NUMBERS = {
     "min_seen_frames": _above(0),
+    "mask_threshold": _from_to(1, 255),
+    "crop_min_cameras": _above(0),
     "min_kept_splats": _above(0),
     "max_source_splats": _above(0),
     "neighbours": _above(0),
@@ -89,10 +107,23 @@ _WHOLE_NUMBERS = {
     "faint_min_per_cube": _above(0),
     "sh_iterations": _above(0),
     "sog_sh_bands": _from_to(0, 3),
+    "sog_max_splats": _from_to(0, 2**31 - 1),
+    "sog_max_bytes": _from_to(0, 2**63 - 1),
+    "sog_budget_cube_divisions": _above(0),
+    "sog_projection_batch_splats": _above(0),
     "max_workers": _from_to(0, 8),  # 0 runs splat-transform's encoding inline
 }
 _NUMBERS = {
     "min_opacity": _from_to(0, 1),
+    "ply_min_opacity": _up_to(0, 1),
+    "sog_min_opacity": _up_to(0, 1),
+    "crop_stray_camera_factor": _above(0),
+    "crop_max_axis_miss": _from_to(0, 1),
+    "crop_min_ahead_share": _from_to(0, 1),
+    "crop_max_axis_condition": _above(0),
+    "crop_radius_factor": _above(0),
+    "crop_camera_margin": _above(0),
+    "crop_max_removed_fraction": _from_to(0, 1),
     "warn_kept_fraction": _from_to(0, 1),
     "max_removed_fraction": _from_to(0, 1),
     "faint_min_paint_share": _up_to(0, 1),
@@ -109,7 +140,7 @@ _CLASHES = (("train_ply", "clean_ply", "the trained splat"),
             ("train_ply", "clean_sog", "the trained splat"),
             ("clean_ply", "clean_sog", "its own clean splat"))
 # The Preset_Settings of Req 6.3, which are in [clean.<preset>]. The rest are in [clean].
-_PRESET_SETTINGS = frozenset({"sog_sh_bands", "sh_iterations"})
+_PRESET_SETTINGS = frozenset({"sog_sh_bands", "sh_iterations", "sog_max_splats", "sog_max_bytes"})
 # The path separators a Plain_File_Name can't hold: / and \, and the running system's own.
 _SEPARATORS = frozenset(char for char in ("/", "\\", os.sep, os.altsep) if char)
 
@@ -128,6 +159,10 @@ def check_settings(settings: StepSettings) -> CleanSettings:
         checked[key] = _whole_number(_table(settings, key), key, values[key], wanted)
     for key, wanted in _NUMBERS.items():
         checked[key] = _number(_table(settings, key), key, values[key], wanted)
+    for key in ("frustum_filter", "crop_enabled"):
+        if type(values[key]) is not bool:
+            raise ExpectedFailure(f"The setting {key} in [clean] must be true or false.")
+        checked[key] = values[key]
     for key, suffix in _NAMES.items():
         checked[key] = check_plain_name(key, values[key], suffix)
     _refuse_clashes(settings.section, checked)

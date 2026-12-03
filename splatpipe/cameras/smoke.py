@@ -14,8 +14,10 @@ call its parts with stand-ins, so the module holds everything both sides need (R
   own texture of 1 cm texels, from its own seed, 1, 2 or 3: grey noise smoothed with Gaussians of
   2, 6 and 18 texels, tinted, then 60 rectangles and 60 discs drawn with cv2, then a blur of 1
   texel. The camera's centres are evenly spread along a level line 1.2 m above the floor, from
-  (-1, -1.2, 0) to (1, -1.2, 0), so it moves 2 m sideways. It turns only about the vertical, with
-  no pitch and no roll, to keep the corner's vertical edge in the Pick's middle column. These
+  (-1, -1.2, 0) to (1, -1.2, 0), so it moves 2 m sideways. It turns about the vertical to keep
+  the corner's vertical edge near the Pick's middle column, with a small hand-held wobble of pitch
+  and roll on top, whose sines sum to 0 over the picks. The wobble keeps an OPENCV camera's fy
+  observable: with yaw alone at one height, fy and the scene's heights trade off exactly. These
   shapes and seeds are Fixed_Constants of the scene, like the training check's radius and
   half-side. The camera's width, height and f, with its principal point at the Pick's centre in
   COLMAP's convention that the top left pixel's centre is at (0.5, 0.5), and the number of Picks
@@ -53,6 +55,7 @@ splatpipe.jobs, splatpipe.jsonio, splatpipe.step, and the package's work and its
 from __future__ import annotations
 
 import functools
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -66,7 +69,7 @@ import numpy as np
 from splatpipe import cameras
 from splatpipe.cameras import commands
 from splatpipe.cameras.colmap import PROGRAM, ColmapRun, colmap_env, exit_text, run_colmap
-from splatpipe.cameras.commands import RADIAL_FISHEYE, Paths
+from splatpipe.cameras.commands import OPENCV_FISHEYE, Paths
 from splatpipe.cameras.frames_input import FramesInput, Pick
 from splatpipe.cameras.model import read_model
 from splatpipe.cameras.settings import TIMEOUT_KEYS, CamerasSettings, read_settings
@@ -85,7 +88,7 @@ _STEP = "cameras"  # the Cameras_Step's name and its section in Config
 _FRAMES = "frames"  # the Frames_Step's section, whose jpeg_quality the Smoke_Picks take (C18)
 # The seven COLMAP commands the step runs, in the order it runs them.
 _COMMANDS = tuple(TIMEOUT_KEYS)
-_CAMERA_MODELS = ("RADIAL", RADIAL_FISHEYE)  # the Camera_Models the Option_Check covers (D19)
+_CAMERA_MODELS = ("OPENCV", OPENCV_FISHEYE)  # the Camera_Models the Option_Check covers (D19)
 # An option in the list that colmap <command> -h prints. Boost puts each option two spaces in, as
 # in "  --SiftExtraction.peak_threshold arg (=0.00667)", and --help in "  -h [ --help ]". A
 # description that wraps goes on further in, and each of glog's lines starts with its prefix, so
@@ -104,6 +107,12 @@ _ROOM_CORNER = (2.0, 0.0, 4.0)  # where the floor and the two walls meet
 _EYE_HEIGHT = 1.2  # the camera's height above the floor, the plane y = 0
 _PATH_START = (-1.0, -_EYE_HEIGHT, 0.0)  # Pick 0's camera centre
 _PATH = (2.0, 0.0, 0.0)  # from Pick 0's centre to the last Pick's: 2 m sideways, level
+# The hand-held wobble on top of the level view: the largest pitch and roll, in degrees, and how
+# many whole sine cycles each makes over the picks, so each sums to 0.
+_PITCH_DEGREES = 6.0
+_PITCH_CYCLES = 3
+_ROLL_DEGREES = 4.0
+_ROLL_CYCLES = 2
 # The textures.
 _TEXEL = 0.01  # each texel's side, in metres
 _NOISE_SIGMAS = (2.0, 6.0, 18.0)  # the noise's three scales, as Gaussian sigmas in texels
@@ -305,7 +314,26 @@ def _camera(number: int, picks: int) -> tuple[np.ndarray, np.ndarray]:
     ahead[1] = 0.0  # level, so the camera only turns about the vertical
     ahead /= np.linalg.norm(ahead)
     down = np.array([0.0, 1.0, 0.0])
-    return centre, np.stack([np.cross(down, ahead), down, ahead])
+    level = np.stack([np.cross(down, ahead), down, ahead])
+    return centre, _wobble(number, picks) @ level
+
+
+def _wobble(number: int, picks: int) -> np.ndarray:
+    """Pick `number`'s hand-held wobble of `picks`: a pitch about the camera's x axis, then a roll
+    about its z axis, in the camera's own frame.
+
+    The pitch is _PITCH_DEGREES × sin(2π × _PITCH_CYCLES × number / picks) and the roll
+    _ROLL_DEGREES × sin(2π × _ROLL_CYCLES × number / picks), so each sums to 0 over the picks and
+    the cameras' mean up stays close to the true vertical. Without them the camera only turns
+    about the vertical at one height, and an OPENCV camera's fy can't be told from a stretch of
+    the scene's heights, so bundle adjustment lets it drift.
+    """
+    pitch = math.radians(_PITCH_DEGREES) * math.sin(2 * math.pi * _PITCH_CYCLES * number / picks)
+    roll = math.radians(_ROLL_DEGREES) * math.sin(2 * math.pi * _ROLL_CYCLES * number / picks)
+    cp, sp, cr, sr = math.cos(pitch), math.sin(pitch), math.cos(roll), math.sin(roll)
+    about_x = np.array([[1.0, 0.0, 0.0], [0.0, cp, -sp], [0.0, sp, cp]])
+    about_z = np.array([[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]])
+    return about_z @ about_x
 
 
 def _rays(rotation: np.ndarray, sizes: SmokeSizes) -> np.ndarray:
@@ -428,13 +456,10 @@ def check_options(config: Config, sizes: SmokeSizes, folder: Path) -> None:
 
 
 def _runs(cfg: CamerasSettings, frames: FramesInput, paths: Paths) -> tuple[ColmapRun, ...]:
-    """The eight runs the step's builders give for `cfg`, `frames` and `paths`, in the step's
-    order: the Feature_Extraction, both Match_Runs, the Calibration, both mappers and both
-    undistorters. The environment is empty, because only the command lines are read."""
+    """Build one command line per executable subcommand for option checks."""
     env: Mapping[str, str] = {}
     return (commands.feature_extractor(cfg, frames, paths, env),
-            commands.sequential_matcher(cfg, paths, env, far=False),
-            commands.sequential_matcher(cfg, paths, env, far=True),
+            commands.sequential_matcher(cfg, paths, env),
             commands.view_graph_calibrator(cfg, paths, env),
             commands.global_mapper(cfg, paths, env, paths.database),
             commands.mapper(cfg, paths, env),

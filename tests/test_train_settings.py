@@ -31,9 +31,9 @@ PRESET_NAMES = ("fast", "default", "quality")
 # The Preset_Settings, which each Preset table [train.<preset>] holds (Req 9.3).
 PRESET_KEYS = ("steps", "max_splats", "min_gpu_memory_gb")
 
-# The 15 Shared_Settings that the depth-priors spec adds to [train], with the values of its
-# Req 14.1 and in that criterion's order, each an int or a float as it writes it.
+# Geometry supervision and dense initialization settings.
 NEW_SHARED = {
+    "legacy_prior_losses": False,
     "plain_gradient": 0.02,
     "depth_gradient_falloff": 10,
     "depth_weight_start": 1.0,
@@ -43,22 +43,44 @@ NEW_SHARED = {
     "normal_weight": 0.05,
     "normal_start_step": 3000,
     "normal_every": 4,
+    "normal_min_alpha": 0.5,
     "flatten_reg": 1.0,
     "depth_normal_weight": 0.05,
     "normal_consistency_weight": 0.015,
     "depth_normal_start_fraction": 0.23333333333333334,
-    "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
+    "dense_budget_divisor": 3,
+    "dense_use_camera_mask": True,
+    "dense_max_views": 96,
+    "dense_stride": 4,
+    "dense_sfm_radius": 20.0,
+    "dense_texture_radius": 3,
+    "dense_texture_norm": 0.04,
+    "dense_texture_below": 0.5,
+    "dense_agreement": 0.03,
+    "dense_neighbours": 2,
+    "dense_voxels_per_extent": 1000,
+    "dense_min_baseline": 0.0,
+    "final_prune": True,
+    "final_prune_fraction": 0.92,
+    "final_prune_opacity": 0.05,
+    "final_prune_export": True,
+    "diagnostics_every": 1000,
+    "holdout_every": 0,
+    "prune_check_views": 8,
 }
-# The 50 Shared_Settings of the real [train] with the values of Req 9.2 and the depth-priors
+# The shared settings of the real [train] with the values of Req 9.2 and the depth-priors
 # spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
     "mask_threshold": 128,
-    "seed": 42,
+    "seed": 0,
     "sh_degree_interval": 1000,
     "scene_extent_factor": 1.1,
+    "scene_extent_outlier_factor": 5.0,
     "near_plane_factor": 0.03,
+    "near_plane_max_points": 20000,
+    "near_plane_max_cameras": 64,
     "start_opacity": 0.5,
     "start_scale_factor": 0.1,
     "start_scale_neighbours": 3,
@@ -76,6 +98,7 @@ REAL_SHARED = {
     "ssim_weight": 0.2,
     "opacity_reg": 0.01,
     "scale_reg": 0.01,
+    "normalize_scale_reg": False,
     "erank_reg": 0.01,
     "erank_epsilon": 1e-5,
     "erank_start_fraction": 0.23333333333333334,
@@ -93,8 +116,8 @@ REAL_SHARED = {
 # The Preset_Settings in each Preset table of the real [train] (Req 9.3).
 REAL_PRESETS = {
     "fast": {"steps": 7000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
-    "default": {"steps": 15000, "max_splats": 2000000, "min_gpu_memory_gb": 24},
-    "quality": {"steps": 30000, "max_splats": 3000000, "min_gpu_memory_gb": 48},
+    "default": {"steps": 15000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
+    "quality": {"steps": 30000, "max_splats": 2000000, "min_gpu_memory_gb": 48},
 }
 # The test config's Preset_Settings in each Preset table, as tests/conftest.py writes them.
 TEST_PRESETS = {
@@ -111,6 +134,7 @@ ABOVE_0 = "a number above 0"
 ZERO_OR_MORE = "a number of 0 or more"
 ABOVE_0_BELOW_1 = "a number above 0 and below 1"
 ABOVE_0_AT_MOST_1 = "a number above 0 and at most 1"
+BOOLEAN = "true or false"
 ZERO_TO_1 = "a number from 0 to 1"
 # The kinds whose values are kept as ints. The values of every other kind are kept as floats.
 WHOLE_KINDS = (WHOLE_ABOVE_0, WHOLE_0_OR_MORE, WHOLE_1_TO_255)
@@ -123,7 +147,10 @@ KINDS = {
     "seed": WHOLE_0_OR_MORE,
     "sh_degree_interval": WHOLE_ABOVE_0,
     "scene_extent_factor": ABOVE_0,
+    "scene_extent_outlier_factor": ABOVE_0,
     "near_plane_factor": ABOVE_0,
+    "near_plane_max_points": WHOLE_ABOVE_0,
+    "near_plane_max_cameras": WHOLE_ABOVE_0,
     "start_opacity": ABOVE_0_BELOW_1,
     "start_scale_factor": ABOVE_0,
     "start_scale_neighbours": WHOLE_ABOVE_0,
@@ -141,6 +168,7 @@ KINDS = {
     "ssim_weight": ZERO_OR_MORE,
     "opacity_reg": ZERO_OR_MORE,
     "scale_reg": ZERO_OR_MORE,
+    "normalize_scale_reg": BOOLEAN,
     "erank_reg": ZERO_OR_MORE,
     "erank_epsilon": ABOVE_0,
     "erank_start_fraction": ZERO_TO_1,
@@ -151,6 +179,7 @@ KINDS = {
     "clean_reserve_minutes": ZERO_OR_MORE,
     "save_margin_minutes": ZERO_OR_MORE,
     "gpu_memory_slack": ABOVE_0_AT_MOST_1,
+    "legacy_prior_losses": BOOLEAN,
     "plain_gradient": ABOVE_0,
     "depth_gradient_falloff": ZERO_OR_MORE,
     "depth_weight_start": ABOVE_0,
@@ -160,12 +189,31 @@ KINDS = {
     "normal_weight": ZERO_OR_MORE,
     "normal_start_step": WHOLE_0_OR_MORE,
     "normal_every": WHOLE_ABOVE_0,
+    "normal_min_alpha": ZERO_TO_1,
     "flatten_reg": ZERO_OR_MORE,
     "depth_normal_weight": ZERO_OR_MORE,
     "normal_consistency_weight": ZERO_OR_MORE,
     "depth_normal_start_fraction": ZERO_TO_1,
-    "backproject_share": ZERO_TO_1,
     "backproject_max": WHOLE_0_OR_MORE,
+    "dense_budget_divisor": WHOLE_ABOVE_0,
+    "dense_use_camera_mask": BOOLEAN,
+    "dense_max_views": WHOLE_ABOVE_0,
+    "dense_stride": WHOLE_ABOVE_0,
+    "dense_sfm_radius": ZERO_OR_MORE,
+    "dense_texture_radius": WHOLE_0_OR_MORE,
+    "dense_texture_norm": ABOVE_0,
+    "dense_texture_below": ZERO_TO_1,
+    "dense_agreement": ZERO_TO_1,
+    "dense_neighbours": WHOLE_ABOVE_0,
+    "dense_voxels_per_extent": WHOLE_ABOVE_0,
+    "dense_min_baseline": ZERO_OR_MORE,
+    "final_prune": BOOLEAN,
+    "final_prune_fraction": ZERO_TO_1,
+    "final_prune_opacity": ABOVE_0_BELOW_1,
+    "final_prune_export": BOOLEAN,
+    "diagnostics_every": WHOLE_ABOVE_0,
+    "holdout_every": WHOLE_0_OR_MORE,
+    "prune_check_views": WHOLE_0_OR_MORE,
     "min_vcpus": WHOLE_ABOVE_0,
     "min_memory_gb": WHOLE_ABOVE_0,
     "steps": WHOLE_ABOVE_0,
@@ -177,6 +225,7 @@ KINDS = {
 # whole number. True and the float are inside the kind's range, so only their type is wrong,
 # except True for start_opacity, which must be below 1.
 WRONG_VALUES = {
+    BOOLEAN: [0, 1, "true"],
     WHOLE_ABOVE_0: [True, 0, 1.0],
     WHOLE_0_OR_MORE: [True, -1, 0.0],
     WHOLE_1_TO_255: [True, 0, 256, 128.0],
@@ -221,23 +270,21 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_50_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 50
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
 
 
-def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their_place() -> None:
-    """The depth-priors spec's Req 14.1: the 15 new keys at that criterion's values, written in
-    its order right after gpu_memory_slack and right before min_vcpus."""
+def test_the_real_train_section_has_the_new_settings_at_their_values_in_their_place() -> None:
+    """The prior, dense-start, Final_Prune and diagnostics keys at their values, written in
+    NEW_SHARED's order right after gpu_memory_slack and right before min_vcpus."""
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
-    assert len(NEW_SHARED) == 15
     assert typed({key: section[key] for key in NEW_SHARED}) == typed(NEW_SHARED)
     keys = list(section)
     after = keys.index("gpu_memory_slack") + 1
@@ -245,9 +292,8 @@ def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_53_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_the_shared_and_preset_keys(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 53
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 
@@ -275,7 +321,8 @@ def test_read_settings_on_the_test_config_gives_the_presets_values_and_whole_num
     assert {key: getattr(train, key) for key in PRESET_KEYS} == TEST_PRESETS[preset]
     # clean_reserve_minutes and save_margin_minutes are written as ints, and become floats.
     assert {key: type(value) for key, value in asdict(train).items()} == {
-        key: int if kind in WHOLE_KINDS else float for key, kind in KINDS.items()}
+        key: bool if kind == BOOLEAN else int if kind in WHOLE_KINDS else float
+        for key, kind in KINDS.items()}
 
 
 # The checks of read_settings
@@ -327,8 +374,6 @@ NEW_EDGE_VALUES = [
     ("backproject_max", 0),
     ("depth_normal_start_fraction", 0),
     ("depth_normal_start_fraction", 1),
-    ("backproject_share", 0),
-    ("backproject_share", 1),
 ]
 
 
@@ -391,4 +436,4 @@ def test_the_next_test_sees_the_test_configs_values_again() -> None:
     """pytest runs a file's tests in order, so this runs after the set_train tests above."""
     for preset, table in TEST_PRESETS.items():
         settings = load_config().step_settings("train", preset)
-        assert (settings["seed"], settings["max_splats"]) == (42, table["max_splats"])
+        assert (settings["seed"], settings["max_splats"]) == (0, table["max_splats"])

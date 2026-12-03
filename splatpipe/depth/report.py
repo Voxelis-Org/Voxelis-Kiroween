@@ -70,9 +70,9 @@ class Timings:
 def left_out_warning(tally: Tally) -> str:
     """The Req 7.9 warning: how many Frames were fitted, and how many were left out for each
     reason."""
-    return (f"Depth priors were made for {tally.fitted} of {tally.frames} frames. Of the others, "
+    return (f"Native depth priors were made for {tally.fitted} of {tally.frames} frames. Of the others, "
             f"{tally.few_points} had too few of the camera solve's points, {tally.flat} were flat "
-            f"and {tally.poor_fit} fitted poorly, so they train without a depth prior.")
+            f"and {tally.poor_fit} fitted poorly.")
 
 
 def no_fit_failure(tally: Tally, settings: DepthSettings) -> ExpectedFailure:

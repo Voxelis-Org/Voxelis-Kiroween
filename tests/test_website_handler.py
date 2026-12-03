@@ -20,7 +20,7 @@ from hypothesis import strategies as st
 
 import cloud.start
 from app import pages
-from app.handler import ROUTES, find_route, handle
+from app.handler import ROUTES, body_size, find_route, handle
 from app.sessions import SESSION_COOKIE, SIGNIN_COOKIE
 from splatpipe.errors import LOOK_UP_WARNING
 from tests.website_helpers import (JOB_ID, STACK, event, json_body, make_account_item, mp4,
@@ -372,8 +372,13 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
         # The world's Job is in the showcase but hidden, so nothing about it is public: the list
         # is empty, featured goes to the Lantern Room, and every page or file of it is the 404.
         assert set(ops) <= {"table_get", "table_query"} and len(ops) <= 1
-        if path == "/showcase":
-            assert answer["statusCode"] == 200 and JOB_ID not in text(answer)
+        assert JOB_ID not in text(answer)
+        if body_size(sent) > deps.website.max_body_bytes:
+            # The body limit applies to every route but the shared ones, so an oversized body
+            # is refused with the 413 before the route reads anything.
+            assert answer["statusCode"] == 413 and ops == []
+        elif path == "/showcase":
+            assert answer["statusCode"] == 200
         elif path == "/showcase/featured":
             assert answer["statusCode"] == 302
             assert answer["headers"]["Location"] == "https://kiroween.voxelis.in/#explore"

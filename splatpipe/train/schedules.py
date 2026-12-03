@@ -29,6 +29,7 @@ TrainSettings type.
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Iterator
 
 import numpy as np
@@ -92,34 +93,48 @@ def depth_schedule(start: float, end: float, planned: int) -> tuple[float, ...]:
     return (start, *between, end)
 
 
+# gsplat 1.5.3's MCMCStrategy.noise_lr, which the Trainer leaves at its default: the position
+# noise is covariance × lr × this, with lr what mcmc_noise_lr gives.
+MCMC_NOISE_LR = 500_000
+
+
+def mcmc_noise_lr(means_lr: float, extent: float) -> float:
+    """The lr handed to MCMC's noise step, scaled to the scene's COLMAP units.
+
+    gsplat's position noise is covariance × lr × noise_lr, tuned for a scene about one unit
+    across. In COLMAP units the covariances are extent² larger and the means rate (already
+    means_lr × extent) extent times larger, so dividing the rate by extent² gives the noise the
+    defaults intend. The extent is floored at 1e−12 so a degenerate one can't divide by zero.
+    """
+    return means_lr / max(extent, 1e-12) ** 2
+
+
 def refine_stop(planned: int, refine_stop_step: int, refine_stop_fraction: float) -> int:
-    """The Refine_Stop: min(refine_stop_step, round(refine_stop_fraction × planned)) (Req 4.8)."""
-    return min(refine_stop_step, round(refine_stop_fraction * planned))
+    """Exclusive MCMC growth and relocation cutoff."""
+    return min(refine_stop_step, math.floor(refine_stop_fraction * planned))
 
 
 def erank_start(planned: int, fraction: float) -> int:
     """The Erank_Start, the first Iteration whose loss holds the erank Loss_Term (Req 5.7).
 
-    It's round(fraction × planned), with fraction the setting erank_start_fraction.
+    It's floor(fraction × planned), with fraction the setting erank_start_fraction.
     """
-    return round(fraction * planned)
+    return math.floor(fraction * planned)
 
 
 def depth_normal_start(planned: int, fraction: float) -> int:
     """The Depth_Normal_Start, the first Iteration whose loss can hold the depth_normal and
     normal_consistency Loss_Terms (depth-priors spec, Req 13.11, A4).
 
-    It's round(fraction × planned), with fraction the setting depth_normal_start_fraction, the
+    It's floor(fraction × planned), with fraction the setting depth_normal_start_fraction, the
     Erank_Start's rounding: 1,633 for fast, 3,500 for default and 7,000 for quality.
     """
-    return round(fraction * planned)
+    return math.floor(fraction * planned)
 
 
 def normal_on(iteration: int, start: int, every: int) -> bool:
-    """Whether the normal Loss_Term's Iteration rule is on at `iteration` (depth-priors spec,
-    Req 13.6, A4): at or after the Normal_Start `start`, and every `every`-th Iteration from it.
-    """
-    return iteration >= start and (iteration - start) % every == 0
+    """The site-prior losses' normal-raster cadence, on absolute iterations after the start gate."""
+    return iteration >= start and iteration % every == 0
 
 
 def active_terms(iteration: int, settings: TrainSettings, has_priors: bool,
@@ -130,10 +145,7 @@ def active_terms(iteration: int, settings: TrainSettings, has_priors: bool,
     A term whose weight is 0 is never on (Req 13.14). The five splat-training terms follow that
     spec's rule as the Trainer's _loss applied it: each is on when its weight isn't 0, and erank
     only from the Erank_Start, planned from settings.steps (Req 13.13). Only with a Prior_Set,
-    `has_priors`, come the Prior_Terms: depth and normal on a Prior_View, normal on normal_on's
-    Iterations, flatten on every Iteration (A6), and depth_normal and normal_consistency on a
-    Prior_View from the Depth_Normal_Start. So a Training_Image with no Prior gets only the five
-    splat-training terms and flatten (Req 13.12).
+    `has_priors`, come the Prior_Terms, whose view and iteration gates are in _prior_rules.
     """
     rules = _splat_rules(iteration, settings)
     names = SPLAT_TERMS
@@ -154,12 +166,17 @@ def _prior_rules(iteration: int, settings: TrainSettings,
     """The Iteration rule of each Prior_Term (depth-priors spec, Req 13.5–13.10, 13.12)."""
     from_start = iteration >= depth_normal_start(settings.steps,
                                                  settings.depth_normal_start_fraction)
+    normal = normal_on(iteration, settings.normal_start_step, settings.normal_every)
+    if settings.legacy_prior_losses:
+        normal = (iteration >= settings.normal_start_step
+                  and (iteration - settings.normal_start_step) % settings.normal_every == 0)
+        from_start = iteration >= round(settings.steps * settings.depth_normal_start_fraction)
+    consistency = settings.legacy_prior_losses or (normal and settings.normal_weight > 0)
     return {"depth": view_has_prior,
-            "normal": view_has_prior and normal_on(iteration, settings.normal_start_step,
-                                                   settings.normal_every),
-            "flatten": True,
+            "normal": view_has_prior and normal,
+            "flatten": view_has_prior or settings.legacy_prior_losses,
             "depth_normal": view_has_prior and from_start,
-            "normal_consistency": view_has_prior and from_start}
+            "normal_consistency": view_has_prior and from_start and consistency}
 
 
 def _weighted(name: str, settings: TrainSettings) -> bool:

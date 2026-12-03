@@ -32,7 +32,10 @@ class TrainSettings:
     seed: int
     sh_degree_interval: int
     scene_extent_factor: float
+    scene_extent_outlier_factor: float
     near_plane_factor: float
+    near_plane_max_points: int
+    near_plane_max_cameras: int
     start_opacity: float
     start_scale_factor: float
     start_scale_neighbours: int
@@ -50,6 +53,7 @@ class TrainSettings:
     ssim_weight: float
     opacity_reg: float
     scale_reg: float
+    normalize_scale_reg: bool
     erank_reg: float
     erank_epsilon: float
     erank_start_fraction: float
@@ -61,6 +65,7 @@ class TrainSettings:
     save_margin_minutes: float
     gpu_memory_slack: float
     # The depth priors' settings (depth-priors spec, Req 14.1).
+    legacy_prior_losses: bool
     plain_gradient: float
     depth_gradient_falloff: float
     depth_weight_start: float
@@ -70,12 +75,32 @@ class TrainSettings:
     normal_weight: float
     normal_start_step: int
     normal_every: int
+    normal_min_alpha: float
     flatten_reg: float
     depth_normal_weight: float
     normal_consistency_weight: float
     depth_normal_start_fraction: float
-    backproject_share: float
     backproject_max: int
+    dense_budget_divisor: int
+    dense_use_camera_mask: bool
+    dense_max_views: int
+    dense_stride: int
+    dense_sfm_radius: float
+    dense_texture_radius: int
+    dense_texture_norm: float
+    dense_texture_below: float
+    dense_agreement: float
+    dense_neighbours: int
+    dense_voxels_per_extent: int
+    dense_min_baseline: float
+    # The Final_Prune and the train report's diagnostics (prune.py, evaluate.py).
+    final_prune: bool
+    final_prune_fraction: float
+    final_prune_opacity: float
+    final_prune_export: bool
+    diagnostics_every: int
+    holdout_every: int
+    prune_check_views: int
     # The cloud-only Step_Needs, checked and kept. The step never uses them (Req 2.11).
     min_vcpus: int
     min_memory_gb: int
@@ -92,10 +117,11 @@ class _Kind:
     wanted: str  # for the messages, like "a whole number above 0"
     in_range: Callable[[Any], bool]
     whole: bool  # True: an int, kept as it is. False: an int or a float, kept as a float.
+    boolean: bool = False
 
     def accepts(self, value: object) -> bool:
         """Whether `value` is of this kind. type() is checked exactly: a bool is never a number."""
-        types = (int,) if self.whole else (int, float)
+        types = (bool,) if self.boolean else (int,) if self.whole else (int, float)
         return type(value) in types and self.in_range(value)
 
 
@@ -108,6 +134,7 @@ _ABOVE_ZERO_BELOW_ONE = _Kind("a number above 0 and below 1", lambda v: 0 < v < 
 _ABOVE_ZERO_AT_MOST_ONE = _Kind("a number above 0 and at most 1", lambda v: 0 < v <= 1,
                                 whole=False)
 _ZERO_TO_ONE = _Kind("a number from 0 to 1", lambda v: 0 <= v <= 1, whole=False)
+_BOOLEAN = _Kind("true or false", lambda v: True, whole=False, boolean=True)
 
 # The Shared_Settings of [train], each with its kind (Req 9.7), in TrainSettings' order.
 _SHARED: dict[str, _Kind] = {
@@ -116,7 +143,10 @@ _SHARED: dict[str, _Kind] = {
     "seed": _WHOLE_ZERO_OR_MORE,
     "sh_degree_interval": _WHOLE_ABOVE_ZERO,
     "scene_extent_factor": _ABOVE_ZERO,
+    "scene_extent_outlier_factor": _ABOVE_ZERO,
     "near_plane_factor": _ABOVE_ZERO,
+    "near_plane_max_points": _WHOLE_ABOVE_ZERO,
+    "near_plane_max_cameras": _WHOLE_ABOVE_ZERO,
     "start_opacity": _ABOVE_ZERO_BELOW_ONE,
     "start_scale_factor": _ABOVE_ZERO,
     "start_scale_neighbours": _WHOLE_ABOVE_ZERO,
@@ -134,6 +164,7 @@ _SHARED: dict[str, _Kind] = {
     "ssim_weight": _ZERO_OR_MORE,
     "opacity_reg": _ZERO_OR_MORE,
     "scale_reg": _ZERO_OR_MORE,
+    "normalize_scale_reg": _BOOLEAN,
     "erank_reg": _ZERO_OR_MORE,
     "erank_epsilon": _ABOVE_ZERO,
     "erank_start_fraction": _ZERO_TO_ONE,
@@ -144,6 +175,7 @@ _SHARED: dict[str, _Kind] = {
     "clean_reserve_minutes": _ZERO_OR_MORE,
     "save_margin_minutes": _ZERO_OR_MORE,
     "gpu_memory_slack": _ABOVE_ZERO_AT_MOST_ONE,
+    "legacy_prior_losses": _BOOLEAN,
     # The depth priors' settings, with the kinds of the depth-priors spec's Req 14.2. A weight of
     # 0 turns its Prior_Term off, and a backproject_max of 0 the Back_Projected_Splats.
     "plain_gradient": _ABOVE_ZERO,
@@ -155,12 +187,31 @@ _SHARED: dict[str, _Kind] = {
     "normal_weight": _ZERO_OR_MORE,
     "normal_start_step": _WHOLE_ZERO_OR_MORE,
     "normal_every": _WHOLE_ABOVE_ZERO,
+    "normal_min_alpha": _ZERO_TO_ONE,
     "flatten_reg": _ZERO_OR_MORE,
     "depth_normal_weight": _ZERO_OR_MORE,
     "normal_consistency_weight": _ZERO_OR_MORE,
     "depth_normal_start_fraction": _ZERO_TO_ONE,
-    "backproject_share": _ZERO_TO_ONE,
     "backproject_max": _WHOLE_ZERO_OR_MORE,
+    "dense_budget_divisor": _WHOLE_ABOVE_ZERO,
+    "dense_use_camera_mask": _BOOLEAN,
+    "dense_max_views": _WHOLE_ABOVE_ZERO,
+    "dense_stride": _WHOLE_ABOVE_ZERO,
+    "dense_sfm_radius": _ZERO_OR_MORE,
+    "dense_texture_radius": _WHOLE_ZERO_OR_MORE,
+    "dense_texture_norm": _ABOVE_ZERO,
+    "dense_texture_below": _ZERO_TO_ONE,
+    "dense_agreement": _ZERO_TO_ONE,
+    "dense_neighbours": _WHOLE_ABOVE_ZERO,
+    "dense_voxels_per_extent": _WHOLE_ABOVE_ZERO,
+    "dense_min_baseline": _ZERO_OR_MORE,
+    "final_prune": _BOOLEAN,
+    "final_prune_fraction": _ZERO_TO_ONE,
+    "final_prune_opacity": _ABOVE_ZERO_BELOW_ONE,
+    "final_prune_export": _BOOLEAN,
+    "diagnostics_every": _WHOLE_ABOVE_ZERO,
+    "holdout_every": _WHOLE_ZERO_OR_MORE,
+    "prune_check_views": _WHOLE_ZERO_OR_MORE,
     "min_vcpus": _WHOLE_ABOVE_ZERO,
     "min_memory_gb": _WHOLE_ABOVE_ZERO,
 }
@@ -192,13 +243,13 @@ def _table(key: str, section: str, preset: str) -> str:
     return f"[{section}.{preset}]" if key in _PER_PRESET else f"[{section}]"
 
 
-def _checked(settings: Mapping[str, Any], key: str, table: str, kind: _Kind) -> int | float:
+def _checked(settings: Mapping[str, Any], key: str, table: str, kind: _Kind) -> int | float | bool:
     """settings[key] once it's of `kind`: a whole number as its int, a number as a float."""
     value = settings[key]  # a missing key raises the Step_Runner's own message (Req 9.6)
     if not kind.accepts(value):
         raise ExpectedFailure(f"The setting {key} in {table} is {_shown(value)}, but it must be "
                               f"{kind.wanted}. Change it to {kind.wanted}.")
-    return value if kind.whole else float(value)
+    return value if kind.whole or kind.boolean else float(value)
 
 
 def _refuse_splat_budget(values: Mapping[str, int | float],

@@ -166,6 +166,19 @@ def _read_view(cameras: Path, name: str, camera: Camera, width: int, height: int
     return ImagePixels(pixels, keep)
 
 
+def read_seed_pixels(cameras: Path, camera: Camera, threshold: int, masked: bool, name: str,
+                     width: int, height: int) -> ImagePixels:
+    """The image `name` and, when `masked`, its keep mask, at a prior's `width` × `height`, for the
+    dense start points. The step scales down with INTER_AREA, an antialiased filter, as the
+    training images are. A mask may keep no pixel at that size, which leaves the view
+    without dense candidates."""
+    image = read_training_image(cameras / IMAGES, name, camera)
+    rgb = cv2.cvtColor(scaled_down(image, width, height), cv2.COLOR_BGR2RGB)
+    keep = (_keep(cameras / MASKS, name, _size(image), width, height, threshold, allow_empty=True)
+            if masked else None)
+    return ImagePixels(rgb, keep)
+
+
 def read_training_image(folder: Path, name: str, camera: Camera) -> np.ndarray:
     """The Training_Image `name` in `folder`, images/, as cv2 decodes it, in BGR.
 
@@ -198,7 +211,7 @@ def scaled_down(image: np.ndarray, width: int, height: int) -> np.ndarray:
 
 
 def _keep(folder: Path, name: str, size: tuple[int, int], width: int, height: int,
-          threshold: int) -> np.ndarray | None:
+          threshold: int, *, allow_empty: bool = False) -> np.ndarray | None:
     """The keep mask at the Training_Size of the image `name`, whose (width, height) is `size`,
     from its Mask_File in `folder`, masks/, or None when it has none (Req 1.14, 1.15).
 
@@ -216,7 +229,7 @@ def _keep(folder: Path, name: str, size: tuple[int, int], width: int, height: in
                               f"{_pixels(size)}, and a mask must be the size of its image. "
                               f"{_AGAIN}")
     keep = keep_mask(grey, width, height, threshold)
-    if not keep.any():
+    if not allow_empty and not keep.any():
         raise ExpectedFailure(f"{shown} masks every pixel of its image {name!r}: scaled to the "
                               "training size, every pixel is below mask_threshold in [train], "
                               f"{threshold}, so the image has nothing to train on. {_AGAIN}")

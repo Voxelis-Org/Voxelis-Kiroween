@@ -20,9 +20,10 @@ def app_files() -> list[Path]:
 
 
 def imports(path: Path) -> list[tuple[str, list[str]]]:
-    """(module, imported names) for every import in a file."""
+    """(module, imported names) for every import in a file. utf-8-sig, so a file that starts
+    with a byte-order mark is still read."""
     found: list[tuple[str, list[str]]] = []
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
         if isinstance(node, ast.Import):
             found.extend((alias.name, []) for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:

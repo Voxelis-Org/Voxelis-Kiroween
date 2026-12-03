@@ -151,7 +151,9 @@ def test_the_splat_transform_row_covers_every_npm_licence_in_the_lockfile() -> N
 # The Python packages the machine image installs on top of uv.lock, other than the ones its install
 # script names (torch, torchvision, setuptools, wheel, ninja, gsplat and fused-ssim), which have rows
 # of their own. The list is uv pip compile's, for Linux x86_64 and Python 3.11, with torch and
-# torchvision resolved against PyTorch's cu128 index, as the image installs them.
+# torchvision resolved against PyTorch's cu128 index, as the image installs them. Pillow left the
+# list in the pipeline overhaul: it's in pyproject.toml now (the depth and refine steps decode
+# frames with it), so uv.lock installs it everywhere and its row says Yes.
 IMAGE_PACKAGES = (
     "triton",
     "nvidia-cublas-cu12", "nvidia-cuda-cupti-cu12", "nvidia-cuda-nvrtc-cu12",
@@ -159,7 +161,7 @@ IMAGE_PACKAGES = (
     "nvidia-curand-cu12", "nvidia-cusolver-cu12", "nvidia-cusparse-cu12", "nvidia-cusparselt-cu12",
     "nvidia-nccl-cu12", "nvidia-nvjitlink-cu12", "nvidia-nvtx-cu12",
     "filelock", "fsspec", "jinja2", "markupsafe", "networkx", "sympy", "mpmath",
-    "typing-extensions", "pillow", "packaging",
+    "typing-extensions", "packaging",
     "jaxtyping", "wadler-lindig", "rich", "markdown-it-py", "mdurl", "pygments",
 )
 RULES_STEERING = ROOT / ".kiro" / "steering" / "rules.md"

@@ -81,8 +81,9 @@ from hypothesis import strategies as st
 from splatpipe.errors import ExpectedFailure
 from splatpipe.frames.ffmpeg import (NOT_A_FRAME, DecodeFailed, DecodePlan, FrameGate, ToneMap,
                                      VideoInfo, decode, decode_command, has_filters,
-                                     parse_filters, parse_frame_time, parse_stream, probe_stream,
-                                     seek_text, tone_map_filter)
+                                     parse_filters, parse_frame_time, parse_stream,
+                                     pick_tolerance, probe_stream, seek_text, select_filter,
+                                     tone_map_filter)
 
 
 # parse_stream: the video stream, its Displayed_Shape and its colour transfer (Req 2.1)
@@ -281,8 +282,8 @@ def test_a_grey_plan_and_a_colour_plan_differ_only_in_the_size_and_the_format(
 
 # The Tone_Map's filters with the numbers in config.toml, tonemap_npl = 100 and
 # tonemap_desat = 0.0, exactly as the design gives them.
-CONFIG_TONE_MAP = ("zscale=t=linear:npl=100.0,format=gbrpf32le,zscale=p=bt709,"
-                   "tonemap=tonemap=hable:desat=0.0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+CONFIG_TONE_MAP = ("zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=100.0,format=gbrpf32le,zscale=p=bt709,"
+                   "tonemap=tonemap=hable:desat=0.0,zscale=t=bt709,format=gbrp")
 
 
 def test_the_tone_map_filter_with_the_config_numbers_is_exactly_the_designs_text() -> None:
@@ -968,3 +969,71 @@ def test_the_real_tone_map_gives_an_hlg_clips_frames_at_the_plans_size(tmp_path:
     decode(plan, REAL_TIMEOUT, lambda time, frame: shapes.append(frame.shape))
     # Each of the 1 s clip's 10 frames comes through the Tone_Map, at the plan's size.
     assert shapes == [(plan.height, plan.width)] * 10
+
+
+@needs_ffmpeg
+def test_selective_second_pass_preserves_trimmed_variable_rate_pts(tmp_path: Path) -> None:
+    clip = make_clip(tmp_path, 2, "-vf", VARIABLE_RATE)
+    score = real_plan(clip, 0.13, 1.95)
+    times = real_frame_times(score)
+    expected = tuple(times[1::2])
+    colour = replace(score, colour=True, width=48, height=32, pick_times=expected,
+                     pick_tolerance=pick_tolerance(np.array(times)))
+    filters = after(decode_command(colour), "-vf")
+    assert filters.startswith("select=")
+    assert real_frame_times(colour) == list(expected)
+
+
+@needs_ffmpeg
+def test_the_selective_pass_finds_the_picks_when_ffmpeg_prints_times_to_six_digits(
+        tmp_path: Path) -> None:
+    # Times rounded as pts_time prints them still pick out exactly their frames, because the
+    # tolerance is 0.45 of the smallest frame gap, 0.1 s here.
+    clip = make_clip(tmp_path, 2, "-vf", VARIABLE_RATE)
+    score = real_plan(clip, 0.0, 2.0)
+    times = real_frame_times(score)
+    wanted = tuple(float(f"{time:.6g}") + 0.004 for time in times[::3])
+    colour = replace(score, colour=True, pick_times=wanted,
+                     pick_tolerance=pick_tolerance(np.array(times)))
+    assert real_frame_times(colour) == times[::3]
+
+
+def test_the_select_filter_keeps_frames_within_the_tolerance_of_each_pick_after_the_seek() -> None:
+    text = select_filter((1.5, 2.25), 1.0, 0.0125)
+    assert text == "select='lt(abs(t-0.5),0.0125)+lt(abs(t-1.25),0.0125)'"
+
+
+@given(gaps=st.lists(st.floats(1e-4, 5.0), min_size=1, max_size=50))
+def test_the_pick_tolerance_keeps_every_other_frame_out(gaps: list[float]) -> None:
+    times = np.cumsum([0.0, *gaps])
+    tolerance = pick_tolerance(times)
+    assert tolerance > 0
+    for place, time in enumerate(times):
+        near = np.flatnonzero(np.abs(times - time) < tolerance)
+        assert near.tolist() == [place]
+
+
+def test_tone_map_explicitly_selects_pq_transfer() -> None:
+    assert tone_map_filter(ToneMap(100, 0, "smpte2084")).startswith(
+        "zscale=tin=smpte2084:pin=bt2020:min=bt2020nc:t=linear")
+
+
+def test_tone_map_is_a_plain_template_with_its_three_placeholders() -> None:
+    import string
+
+    from splatpipe.frames.ffmpeg import TONE_MAP
+
+    assert isinstance(TONE_MAP, str)
+    fields = [field for _, field, _, _ in string.Formatter().parse(TONE_MAP) if field]
+    assert fields == ["transfer", "npl", "desat"]
+
+
+@given(npl=st.floats(1e-3, 1e4, allow_nan=False), desat=st.floats(0, 10, allow_nan=False),
+       transfer=st.sampled_from(["arib-std-b67", "smpte2084"]))
+def test_the_tone_map_chain_runs_in_the_designs_order_with_each_number_as_its_repr(
+        npl: float, desat: float, transfer: str) -> None:
+    text = tone_map_filter(ToneMap(npl, desat, transfer))
+    assert text.split(",") == [
+        f"zscale=tin={transfer}:pin=bt2020:min=bt2020nc:t=linear:npl={npl!r}",
+        "format=gbrpf32le", "zscale=p=bt709", f"tonemap=tonemap=hable:desat={desat!r}",
+        "zscale=t=bt709", "format=gbrp"]

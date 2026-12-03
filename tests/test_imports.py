@@ -182,8 +182,9 @@ LOADED_BY_TRAIN = ("import importlib, json, sys\n"
                    "print(json.dumps(sorted(sys.modules)))\n")
 # The top-level names a splatpipe/depth/*.py may import besides the standard library, and the
 # Depth_GPU_Module's file, which may import torch, moge and huggingface_hub too (depth-priors
-# spec, Req 18.8).
-DEPTH_IMPORTS = frozenset({"numpy", "cv2", "splatpipe"})
+# spec, Req 18.8). PIL since the pipeline overhaul: the depth step decodes and scales its frames
+# with Pillow's bilinear resize. Pillow is in pyproject.toml.
+DEPTH_IMPORTS = frozenset({"numpy", "cv2", "PIL", "splatpipe"})
 DEPTH_GPU_MODULE_FILE = SPLATPIPE / "depth" / "gpu.py"
 DEPTH_GPU_MODULE_SHOWN = DEPTH_GPU_MODULE_FILE.relative_to(REPO_ROOT).as_posix()
 DEPTH_PACKAGE = "splatpipe.depth"  # the package gpu.py's relative imports resolve against

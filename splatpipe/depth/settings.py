@@ -1,4 +1,4 @@
-"""The Depth_Step's settings: the eight Shared_Settings of [depth], checked.
+"""The Depth_Step's settings: the Shared_Settings of [depth], checked.
 
 `read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
 Readable_Error, which names [depth], [depth.<preset>] and the key (Req 8.6). Each kind of value
@@ -37,6 +37,8 @@ class DepthSettings:
     fit_min_points: int
     fit_miss_ratio: float
     fit_max_median_error: float
+    site_baseline_error: float
+    site_baseline_ratio: float
     min_gpu_memory_gb: int  # the cloud-only Step_Need, checked and kept, never used (Req 3.4, 8.5)
 
 
@@ -58,6 +60,7 @@ _WHOLE_ABOVE_ZERO = _Kind("a whole number above 0", (int,), lambda v: v > 0)
 _WHOLE_ZERO_TO_NINE = _Kind("a whole number from 0 to 9", (int,), lambda v: 0 <= v <= 9)
 _TRUE_OR_FALSE = _Kind("true or false", (bool,), lambda v: True)
 _TEXT = _Kind("a string of one or more characters", (str,), lambda v: len(v) > 0)
+_FRACTION = _Kind("a number above 0 and at most 1", (int, float), lambda v: 0 < v <= 1, as_float=True)
 _ABOVE_ZERO = _Kind("a number above 0", (int, float), lambda v: v > 0, as_float=True)
 
 # The Shared_Settings of [depth], each with its kind (Req 8.3), in DepthSettings' order, which is
@@ -70,6 +73,8 @@ _KINDS: dict[str, _Kind] = {
     "fit_min_points": _WHOLE_ABOVE_ZERO,
     "fit_miss_ratio": _ABOVE_ZERO,
     "fit_max_median_error": _ABOVE_ZERO,
+    "site_baseline_error": _FRACTION,
+    "site_baseline_ratio": _FRACTION,
     "min_gpu_memory_gb": _WHOLE_ABOVE_ZERO,
 }
 # A TOML bare key: ASCII letters, digits, _ and -. Any other key is written in quotes.

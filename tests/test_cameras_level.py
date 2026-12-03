@@ -57,7 +57,9 @@ from splatpipe.frames.files import pick_name
 
 # The real config's four levelling settings (O3, A5), written out here.
 SETTINGS = LevelSettings(up_agreement=0.5, heading_min_degrees=10.0,
-                         axis_point_min_eigen_share=0.1, axis_point_min_front_share=0.5)
+                         axis_point_min_eigen_share=0.05, axis_point_min_front_share=0.8,
+                         axis_point_min_points=1, axis_point_extent_trim_percent=2.0,
+                         axis_point_extent_margin=0.25)
 UP = np.array([0.0, -1.0, 0.0])  # the World_Up
 FORWARD = np.array([0.0, 0.0, 1.0])  # +Z, where the Heading_Camera's Heading has to point
 HALF_TURN = np.diag([1.0, -1.0, -1.0])  # P, half a turn about x, which takes UP to −UP
@@ -404,6 +406,33 @@ def test_cameras_on_a_circle_looking_at_its_centre_have_that_centre_as_their_axi
     assert_level(cameras, level(cameras, SETTINGS), heading=0, kind="axis_point")
 
 
+def test_too_few_points_skip_the_axis_point_and_use_the_point_median() -> None:
+    # inward_cameras has twelve points, so a floor of 13 keeps level off its well-defined axis
+    # point. The default floor, axis_point_min_points, is 10.
+    cameras = inward_cameras()
+    assert axis_point_of(cameras) is not None
+    settings = replace(SETTINGS, axis_point_min_points=len(cameras.points) + 1)
+    assert_level(cameras, level(cameras, settings), heading=0, kind="point_median")
+    settings = replace(SETTINGS, axis_point_min_points=len(cameras.points))
+    assert_level(cameras, level(cameras, settings), heading=0, kind="axis_point")
+
+
+def test_an_axis_point_outside_the_points_padded_extent_uses_the_point_median() -> None:
+    # The view lines still meet at CENTRE, in front of every camera, but every point lies 20 to
+    # 23 units away along x, so CENTRE is outside the points' box even with its 25% padding.
+    rotations, centres = ring(range(0, 360, 60), 2.5, CENTRE)
+    far = points_near(CENTRE + np.array([21.5, 0.0, 0.0]), 12, seed=3)
+    cameras = seen_through(scene(rotations, centres, far), TILT, SHIFT)
+    assert axis_point_of(cameras) is not None
+    assert_level(cameras, level(cameras, SETTINGS), heading=0, kind="point_median")
+    # A wide enough padding takes CENTRE back inside the box.
+    settings = replace(SETTINGS, axis_point_extent_margin=1.0, axis_point_extent_trim_percent=0.0)
+    wide = seen_through(scene(rotations, centres,
+                              points_near(CENTRE + np.array([2.0, 0.0, 0.0]), 12, seed=3)),
+                        TILT, SHIFT)
+    assert_level(wide, level(wide, settings), heading=0, kind="axis_point")
+
+
 def test_exactly_parallel_cameras_fail_the_eigenvalue_share_and_use_the_point_median() -> None:
     cameras = parallel_cameras(points_near((0.5, 0.0, 6.0), 9, seed=7))
     views = cameras.rotations[:, 2, :]
@@ -431,6 +460,7 @@ def test_outward_cameras_have_their_axis_point_behind_them_and_use_the_point_med
     pytest.param(0.5, 5, id="5 of 10 at the real 0.5"),
     # C7's own example: the float 0.3 is just below 3/10, and 3 of 10 is enough.
     pytest.param(0.3, 3, id="3 of 10 at 0.3"),
+    pytest.param(0.8, 8, id="8 of 10 at 0.8"),
 ])
 def test_an_in_front_share_of_exactly_axis_point_min_front_share_passes(share: float,
                                                                         in_front: int) -> None:
@@ -587,11 +617,14 @@ def test_move_model_moves_every_pose_and_point_and_keeps_everything_else() -> No
 # The Hypothesis strategies for the levelling (Properties 4 to 6)
 
 COORDINATES = st.tuples(*[st.floats(-50.0, 50.0)] * 3)  # a centre or a point in [−50, 50]³
-# The four levelling settings, each across the range the design gives.
+# The levelling settings, each across the range the design gives.
 LEVEL_SETTINGS = st.builds(LevelSettings, up_agreement=st.floats(0.05, 1.0),
                            heading_min_degrees=st.floats(1.0, 89.0),
                            axis_point_min_eigen_share=st.floats(0.01, 1.0),
-                           axis_point_min_front_share=st.floats(0.0, 1.0))
+                           axis_point_min_front_share=st.floats(0.0, 1.0),
+                           axis_point_min_points=st.integers(1, 40),
+                           axis_point_extent_trim_percent=st.floats(0.0, 50.0),
+                           axis_point_extent_margin=st.floats(0.0, 1.0))
 
 
 def rotations() -> st.SearchStrategy[tuple[float, ...]]:
@@ -662,7 +695,10 @@ TRANSLATIONS = st.tuples(*[st.floats(-100.0, 100.0)] * 3)  # a translation in [�
 AGREEING_SETTINGS = st.builds(LevelSettings, up_agreement=st.floats(0.05, 0.85),
                               heading_min_degrees=st.floats(1.0, 25.0),
                               axis_point_min_eigen_share=st.floats(0.01, 1.0),
-                              axis_point_min_front_share=st.floats(0.0, 1.0))
+                              axis_point_min_front_share=st.floats(0.0, 1.0),
+                              axis_point_min_points=st.integers(1, 40),
+                              axis_point_extent_trim_percent=st.floats(0.0, 50.0),
+                              axis_point_extent_margin=st.floats(0.0, 1.0))
 
 
 @dataclass(frozen=True)
@@ -770,3 +806,65 @@ def test_agreeing_scenes_come_out_level_facing_plus_z_and_centred(case: Agreeing
     # again here, the Mean_Up points along UP, Pick 0's flattened View_Direction along +Z, and
     # the Scene_Centre of the kind level used lies at the origin.
     assert_level(cameras, levelling, heading=0, kind=kind)
+
+
+# _inside_extent: the axis point's trimmed, padded bounds
+
+from splatpipe.cameras.level import _inside_extent  # noqa: E402
+
+
+def linear_percentile(values: Sequence[float], percent: float) -> float:
+    """The `percent` percentile of `values` by linear interpolation between the sorted values at
+    rank percent / 100 × (n − 1), worked out in plain Python."""
+    ordered = sorted(values)
+    rank = percent / 100 * (len(ordered) - 1)
+    below = math.floor(rank)
+    above = min(below + 1, len(ordered) - 1)
+    return ordered[below] + (ordered[above] - ordered[below]) * (rank - below)
+
+
+def test_a_point_on_the_padded_bound_is_inside_and_one_just_past_it_is_outside() -> None:
+    # 0 to 10 on every axis, no trim, a margin of 0.25: bounds −2.5 to 12.5.
+    points = np.array([[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]])
+    settings = replace(SETTINGS, axis_point_extent_trim_percent=0.0,
+                       axis_point_extent_margin=0.25)
+    assert _inside_extent(np.array([12.5, -2.5, 5.0]), points, settings)
+    assert not _inside_extent(np.array([math.nextafter(12.5, 13), 5.0, 5.0]), points, settings)
+    assert not _inside_extent(np.array([5.0, 5.0, -2.6]), points, settings)
+
+
+def test_the_trim_drops_a_far_outlier_from_the_bounds() -> None:
+    points = np.array([[float(x), 0.0, 0.0] for x in range(99)] + [[1e6, 0.0, 0.0]])
+    far = np.array([5000.0, 0.0, 0.0])
+    untrimmed = replace(SETTINGS, axis_point_extent_trim_percent=0.0)
+    assert _inside_extent(far, points, untrimmed)
+    assert not _inside_extent(far, points, SETTINGS)
+
+
+def test_flat_points_give_a_zero_width_axis_that_only_its_own_value_passes() -> None:
+    points = np.array([[0.0, 1.0, 2.0], [4.0, 1.0, 3.0]])
+    assert _inside_extent(np.array([2.0, 1.0, 2.5]), points, SETTINGS)
+    assert not _inside_extent(np.array([2.0, 1.0 + 1e-9, 2.5]), points, SETTINGS)
+
+
+@given(st.lists(st.tuples(*[st.integers(-50, 50)] * 3), min_size=1, max_size=30),
+       st.tuples(*[st.integers(-80, 80)] * 3), st.sampled_from([0.0, 2.0, 10.0, 50.0]),
+       st.sampled_from([0.0, 0.25, 1.0]))
+def test_inside_extent_matches_the_per_axis_percentile_rule(
+        rows: list[tuple[int, int, int]], point: tuple[int, int, int], trim: float,
+        margin: float) -> None:
+    points = np.array(rows, dtype=np.float64)
+    settings = replace(SETTINGS, axis_point_extent_trim_percent=trim,
+                       axis_point_extent_margin=margin)
+    expected = True
+    for axis in range(3):
+        column = [float(row[axis]) for row in rows]
+        low, high = linear_percentile(column, trim), linear_percentile(column, 100 - trim)
+        pad = (high - low) * margin
+        # Skip a draw within rounding of a bound, where numpy's interpolation and this one may
+        # round apart.
+        for bound in (low - pad, high + pad):
+            if abs(point[axis] - bound) < 1e-9:
+                return
+        expected &= low - pad <= point[axis] <= high + pad
+    assert _inside_extent(np.array(point, dtype=np.float64), points, settings) is expected

@@ -1,39 +1,11 @@
-"""The Sample_Buffer and the Mask, as pure maths on arrays, with no tool and no file.
-
-A frame here is a Score_Frame: a 2-D uint8 array of brightness from 0 to 255.
-
-- The Sample_Buffer (Req 1.12, A15) keeps Score_Frames in memory during the Score_Pass for the
-  Mask, with no temporary file. It numbers the frames it's given from 0 and keeps every k-th one
-  by Frame_Number, with k = 1 to start. Whenever it then holds more than twice `samples` frames,
-  it keeps every other one from the first and doubles k. So after N frames it holds exactly the
-  Frame_Numbers of range(0, N, k): all N while N is at most 2 × samples, and from samples + 1 to
-  2 × samples after that. It keeps a reference to each frame and never copies one, so it relies
-  on every frame it's given being a new array, as the ffmpeg decode gives them.
-- The Mask_Samples (Req 7.1) are the buffered frames from the Kept_Range's first Frame_Number to
-  its last. When more than `samples` lie there, they're `samples` of them at the places spread
-  gives: evenly spread, rounded half up in integers, with the first and the last included.
-- The Pixel_Change (Req 7.2) is each pixel's mean absolute change in brightness from one
-  Mask_Sample to the next, in Frame_Time order, with the changes added up exactly as int32.
-- The Stuck_Pixels (Req 7.3) are the pixels whose Pixel_Change is below mask_ratio times the
-  median Pixel_Change of every pixel. So when the median is 0, as in a still scene, no pixel is
-  stuck.
-- The Mask is used (Req 7.4, 7.5, 7.7) when there are at least 2 Mask_Samples and the
-  Stuck_Pixels cover from mask_min_coverage to mask_max_coverage of the frame, both included.
-  Nothing grows, shrinks or smooths the Stuck_Pixels (Req 7.6).
-- The Mask image (Req 7.8, 7.10) is at the Pick_Size. Each of its pixels takes the value of the
-  Score pixel whose area holds the pixel's centre, through integer index arrays, so there's no
-  interpolation: 0, black, for a Stuck_Pixel and 255, white, for every other pixel. COLMAP's
-  camera mask and the training loss both ignore the black pixels.
-
-This module imports only numpy and the standard library.
-"""
+"""Bounded score-frame sampling and a camera-fixed exclusion mask."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 
+import cv2
 import numpy as np
 
 # The Mask's two values, Fixed_Constants: black tells COLMAP and the training loss to ignore a
@@ -104,55 +76,66 @@ def spread(count: int, samples: int) -> list[int]:
     return [(i * (count - 1) + steps // 2) // steps for i in range(samples)]
 
 
-def pixel_change(frames: Sequence[np.ndarray]) -> np.ndarray | None:
-    """Each pixel's Pixel_Change over the Mask_Samples `frames`, in Frame_Time order (Req 7.2).
-
-    The absolute change in brightness from each sample to the next is added up exactly as int32,
-    then divided by the number of pairs, which gives float64. None with fewer than 2 samples.
-    """
-    if len(frames) < 2:
-        return None
-    total = np.zeros(frames[0].shape, dtype=np.int32)
-    for previous, current in pairwise(frames):
-        total += np.abs(current.astype(np.int32) - previous)
-    return total / (len(frames) - 1)
-
-
-def stuck_pixels(change: np.ndarray, ratio: float) -> np.ndarray:
-    """The Stuck_Pixels, as a bool array of the Pixel_Change's shape (Req 7.3).
-
-    A pixel is stuck when its Pixel_Change is below `ratio` times the median Pixel_Change of
-    every pixel. A Pixel_Change is never below 0, so when the median is 0 no pixel is stuck.
-    """
-    return change < ratio * float(np.median(change))
-
-
 @dataclass(frozen=True)
 class MaskChoice:
-    """Whether the step uses the Mask, and what decided it (Req 7.4–7.7, 7.9)."""
+    """The selected mask and its coverage before dilation."""
 
-    samples: int  # how many Mask_Samples
-    stuck: np.ndarray | None  # bool at the Score_Frame's size, None with < 2 samples
-    coverage: float  # the Mask_Coverage, from 0 to 1, 0.0 with < 2 samples
+    samples: int
+    stuck: np.ndarray | None
+    coverage: float
     used: bool
 
 
 def decide_mask(frames: Sequence[np.ndarray], *, ratio: float, min_coverage: float,
-                max_coverage: float) -> MaskChoice:
-    """Find the Stuck_Pixels of the Mask_Samples `frames` and decide whether to use the Mask.
+                max_coverage: float, min_samples: int, min_std: float,
+                open_radius: int, dilate_px: int) -> MaskChoice:
+    """The pixels that stay still across the samples and touch the frame's border, and whether
+    they cover a share of the frame that makes them worth masking.
 
-    With fewer than 2 samples there's no Mask and the coverage is 0 (Req 7.7). Otherwise the
-    Mask_Coverage is the Stuck_Pixels' share of the frame, and the Mask is used when that's from
-    `min_coverage` to `max_coverage`, both included (Req 7.4, 7.5). The Stuck_Pixels stay as
-    found, with nothing grown, shrunk or smoothed (Req 7.6).
+    Too few samples, or a scene whose typical pixel barely changes (median temporal standard
+    deviation below `min_std`), gives no mask. Otherwise a pixel is a stuck candidate when its
+    standard deviation is below `ratio` × the typical one; an opening of radius `open_radius`
+    removes specks, and only the 4-connected candidate regions that touch the border are kept.
+    The coverage is measured before the final dilation by `dilate_px`.
     """
-    change = pixel_change(frames)
-    if change is None:
-        return MaskChoice(samples=len(frames), stuck=None, coverage=0.0, used=False)
-    stuck = stuck_pixels(change, ratio)
-    coverage = float(stuck.mean())
-    return MaskChoice(samples=len(frames), stuck=stuck, coverage=coverage,
-                      used=min_coverage <= coverage <= max_coverage)
+    count = len(frames)
+    if count < min_samples or count == 0:
+        return MaskChoice(count, None, 0.0, False)
+    stack = np.stack([np.asarray(frame, dtype=np.float32) for frame in frames])
+    deviation = stack.std(axis=0, dtype=np.float32)
+    del stack
+    typical = float(np.median(deviation))
+    if typical < min_std:
+        return MaskChoice(count, None, 0.0, False)
+
+    candidates = (deviation < ratio * typical).astype(np.uint8)
+    if open_radius > 0:
+        kernel = _kernel(open_radius)
+        candidates = cv2.erode(candidates, kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        candidates = cv2.dilate(candidates, kernel, borderType=cv2.BORDER_CONSTANT,
+                                borderValue=0)
+    stuck = _border_regions(candidates)
+    coverage = float(np.count_nonzero(stuck)) / stuck.size
+    used = bool(stuck.any()) and min_coverage <= coverage <= max_coverage
+    if used and dilate_px > 0:
+        grown = cv2.dilate(stuck.astype(np.uint8), _kernel(dilate_px),
+                           borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        stuck = grown > 0
+    return MaskChoice(count, stuck, coverage, used)
+
+
+def _border_regions(candidates: np.ndarray) -> np.ndarray:
+    """The 4-connected regions of the non-zero pixels of `candidates` that reach the first or
+    last row or column, as a bool array."""
+    _, labels = cv2.connectedComponents(candidates, connectivity=4)
+    edge_labels = np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1]))
+    touching = np.unique(edge_labels)
+    touching = touching[touching != 0]  # label 0 is the background
+    return np.isin(labels, touching)
+
+
+def _kernel(radius: int) -> np.ndarray:
+    return np.ones((2 * radius + 1, 2 * radius + 1), dtype=np.uint8)
 
 
 def mask_image(stuck: np.ndarray, width: int, height: int) -> np.ndarray:

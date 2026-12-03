@@ -147,10 +147,11 @@ def test_the_zero_length_quaternion_0_minus_0_0_0_drops_the_gaussian() -> None:
     assert kept(data) == [True, False, True]
 
 
-def test_a_nan_in_a_colour_alone_leaves_the_gaussian_kept() -> None:
+def test_a_nan_in_colour_or_sh_drops_the_gaussian() -> None:
     data = gaussians(3)
-    data["f_dc_0"][1] = np.nan
-    assert kept(data) == [True, True, True]
+    data["f_dc_0"][0] = np.nan
+    data["f_rest_7"][1] = np.inf
+    assert kept(data) == [False, False, True]
 
 
 @pytest.mark.parametrize("name", ROTATION)
@@ -173,7 +174,7 @@ def can_be_drawn(gaussian: np.void) -> bool:
     """The oracle for Property 2, which shares no code with broken_keep: whether `gaussian`, one
     row of Splat_Data, has a finite value in every Required_Property and a quaternion that isn't
     four zeros, looked at one value at a time with math.isfinite and ==."""
-    return (all(math.isfinite(float(gaussian[name])) for name in REQUIRED_PROPERTIES)
+    return (all(math.isfinite(float(gaussian[name])) for name in gaussian.dtype.names)
             and not all(float(gaussian[name]) == 0 for name in ROTATION))
 
 
@@ -185,8 +186,6 @@ def test_the_broken_filter_keeps_exactly_the_gaussians_that_can_be_drawn(
 
     **Validates: Requirements 2.2, 2.3, 2.19**
     """
-    # The oracle looks at no Carried_Property, so a NaN or an infinity in one never changes the
-    # answer.
     assert kept(data) == [can_be_drawn(gaussian) for gaussian in data]
     survivors = data[broken_keep(data)]
     assert kept(survivors) == [True] * len(survivors)
@@ -562,7 +561,7 @@ def reference_cubes(members: Sequence[Stored], s: CleanSettings) -> list[tuple[f
 
     The Trimmed_Box's corners come from np.percentile on each axis, as the glossary defines
     them, and the Extent and the Cube_Edge follow. A Gaussian's key is the tuple of
-    (p - low) // edge on the three axes, with Python's // on the float64 values faint_keep gets.
+    p // edge on the three axes, with Python's // on the float64 values faint_keep gets.
     When the Extent is 0, every Gaussian gets the same key (Req 2.8).
 
     A draw whose Cube_Edge is above 0 but at most FLOAT32_HALF_STEP is dropped with assume,
@@ -580,7 +579,7 @@ def reference_cubes(members: Sequence[Stored], s: CleanSettings) -> list[tuple[f
         return [()] * len(members)
     edge = extent / s.faint_cube_divisions
     assume(edge > FLOAT32_HALF_STEP)
-    return [tuple((p - corner) // edge for p, corner in zip(g.centre, low)) for g in members]
+    return [tuple(p // edge for p in g.centre) for g in members]
 
 
 def cube_rule(members: Sequence[Stored], s: CleanSettings) -> list[bool]:
@@ -762,8 +761,11 @@ def test_a_set_of_neighbours_gaussians_however_far_apart_is_kept_whole_with_no_t
     assert sizes == []
     # With one Gaussian more, the spy sees the one tree. So the spy stands where isolated.py
     # looks cKDTree up, and would have seen a tree above had one been built.
-    isolated_answer([*points, (0.0, 1e-3, 0.0)])
-    assert sizes == [NEIGHBOURS + 1]
+    points.append((0.0, 1e-3, 0.0))
+    assert isolated_answer(points) == [True] * (NEIGHBOURS + 1)
+    assert sizes == []
+    isolated_answer([*points, (0.0, 2e-3, 0.0)])
+    assert sizes == [NEIGHBOURS + 2]
 
 
 def test_coincident_centres_give_a_neighbour_median_of_0_and_are_kept_with_no_division_by_0(
@@ -823,7 +825,7 @@ def isolation_rule(centres: Sequence[Sequence[float]], s: CleanSettings) -> list
     different answers.
     """
     n, k = len(centres), s.neighbours
-    if n <= k:
+    if n <= k + 1:
         return [True] * n
     distance = [[math.dist(p, q) for q in centres] for p in centres]
     # Each Gaussian's Nearest_Neighbours, nearest first, never the Gaussian itself.
@@ -865,12 +867,14 @@ BROKEN = 2
 CLUSTER = even_grid(3, 0.01)
 FLOATER, *COMPANIONS = even_grid(2, 0.01, x0=1.0)
 # The rows that pass every filter: the cluster's.
-CLUSTER_ROWS = list(range(BROKEN, BROKEN + len(CLUSTER)))
+CLUSTER_ROWS = list(range(BROKEN, BROKEN + len(CLUSTER) + 1))
 # The counts run_filters adds for that Splat_Data at the test settings, in order, each with its
 # type: the Broken_Filter drops the broken Gaussians, the Faint_Filter the companions and the
 # Isolated_Filter the floater.
 COUNTS = [("dropped_broken", BROKEN, int), ("dropped_faint", len(COMPANIONS), int),
-          ("dropped_isolated", 1, int), ("kept_splats", len(CLUSTER), int)]
+          ("dropped_isolated", 0, int), ("dropped_crop", 0, int),
+          ("dropped_unseen", 0, int), ("dropped_ply_opacity", 0, int),
+          ("kept_splats", len(CLUSTER_ROWS), int)]
 
 
 def propped_floater() -> np.ndarray:
@@ -903,23 +907,14 @@ class Counts:
         self.added.append((name, value, type(value)))
 
 
-def test_a_gaussian_the_faint_filter_drops_is_no_longer_anyones_neighbour_in_the_isolated_filter(
-        ) -> None:
+def test_faint_companions_still_support_the_isolation_search() -> None:
     data = propped_floater()
-    # Given everything the Broken_Filter keeps, the companions included, the Isolated_Filter
-    # would keep the floater: its Nearest_Neighbours would be the 7 companions and one Gaussian
-    # of the cluster, and its Neighbour_Distance would be about its Neighbour_Median.
-    drawable = np.arange(BROKEN, len(data))
-    assert isolated_answer(positions(data, drawable).tolist()) == [True] * len(drawable)
-    # But the Faint_Filter runs first and drops the companions, so the Isolated_Filter gets the
-    # cluster and the floater alone. Then the floater's Nearest_Neighbours are in the cluster,
-    # and its Neighbour_Distance is about 80 times its Neighbour_Median, ten times
-    # isolation_ratio, so the Isolated_Filter drops it. Run the other way round, or each on the
-    # whole set, the filters would keep it.
+    without_companions = np.arange(BROKEN, len(data) - len(COMPANIONS))
+    assert isolated_answer(positions(data, without_companions).tolist())[-1] is False
     result = run_filters(data, clean_settings(), Counts().add_count)
     assert result.rows.tolist() == CLUSTER_ROWS
     assert (result.dropped_broken, result.dropped_faint,
-            result.dropped_isolated) == (BROKEN, len(COMPANIONS), 1)
+            result.dropped_isolated) == (BROKEN, len(COMPANIONS), 0)
 
 
 def test_the_counts_reach_add_count_in_order_each_as_an_int() -> None:
@@ -962,20 +957,13 @@ def test_a_max_workers_of_0_runs_with_1_worker_for_the_isolated_filters_tree_que
 
 
 def filters_in_turn(data: np.ndarray, values: dict[str, object]) -> list[np.ndarray]:
-    """The rows of the Splat_Data `data` that each filter keeps when the test calls the three
-    itself, one after the other, with the settings `values`: the rows broken_keep keeps, then
-    those of them that faint_keep keeps, then those of them that isolated_keep keeps.
-
-    faint_keep gets its inputs from faint_answer, on what broken_keep kept. isolated_keep gets
-    the centres of what faint_keep kept from positions, and max(1, max_workers) worker threads,
-    as run_filters gives it, because scipy refuses 0.
-    """
+    """Compute faint and isolation masks independently over the drawable set."""
     s = clean_settings(**values)
     after_broken = np.flatnonzero(broken_keep(data))
     faint_kept = np.array(faint_answer(as_stored(data[after_broken]), **values), dtype=bool)
     after_faint = after_broken[faint_kept]
-    isolated_kept = isolated_keep(positions(data, after_faint), s, workers=max(1, s.max_workers))
-    return [after_broken, after_faint, after_faint[isolated_kept]]
+    isolated_kept = isolated_keep(positions(data, after_broken), s, workers=max(1, s.max_workers))
+    return [after_broken, after_faint, after_broken[faint_kept & isolated_kept]]
 
 
 @settings(deadline=None)
@@ -1002,7 +990,9 @@ def test_the_filters_run_in_order_and_keep_an_ordered_subset(
     assert [result.dropped_broken, result.dropped_faint, result.dropped_isolated] == dropped
     reported = [(name, value) for name, value, _ in counts.added]
     assert reported == [("dropped_broken", dropped[0]), ("dropped_faint", dropped[1]),
-                        ("dropped_isolated", dropped[2]), ("kept_splats", len(after_isolated))]
+                        ("dropped_isolated", dropped[2]), ("dropped_crop", 0),
+                        ("dropped_unseen", 0), ("dropped_ply_opacity", 0),
+                        ("kept_splats", len(after_isolated))]
     assert sum(value for _, value in reported) == len(data)
 
 
@@ -1020,21 +1010,18 @@ def real_settings() -> CleanSettings:
     return check_settings(load_config(REAL_CONFIG).step_settings("clean", "default"))
 
 
-def test_the_real_config_turns_the_faint_filter_off_so_faint_specks_stay() -> None:
-    """The real config's min_opacity is 0, so no Gaussian is a Faint_Gaussian and the faint
-    filter keeps every one. At 0.005 it removed a faint white wall above a window in a real job,
-    whose faint Gaussians were too few in each Cube."""
-    assert real_settings().min_opacity == 0.0
-    specks = in_a_row(-3.4e38, -1000.0, -40.0, -6.0)  # each alone in its Cube
-    points = np.array([g.centre for g in specks], dtype=np.float64).reshape(-1, 3)
+def test_the_real_config_removes_unprotected_sub_half_percent_specks() -> None:
+    assert real_settings().min_opacity == 0.005
+    specks = in_a_row(-3.4e38, -1000.0, -40.0, -6.0)
+    points = np.array([g.centre for g in specks], dtype=np.float64)
     opacity = np.array([g.opacity for g in specks], dtype=np.float64)
     sums = np.array([top_two(g.scales) for g in specks], dtype=np.float64)
-    assert faint_keep(points, opacity, sums, real_settings()).tolist() == [True] * 4
+    assert faint_keep(points, opacity, sums, real_settings()).tolist() == [False] * 4
 
 
 @settings(deadline=None)
 # Deferred, so the real config is read when this test runs, and a bad one fails this test alone.
-@given(st.deferred(lambda: grids(min_opacity=real_settings().min_opacity,
+@given(st.deferred(lambda: grids(min_opacity=real_settings().ply_min_opacity,
                                  neighbours=real_settings().neighbours)))
 def test_a_dense_opaque_grid_loses_nothing(grid: np.ndarray) -> None:
     """Feature: clean, Property 6: A dense, opaque grid loses nothing
@@ -1049,4 +1036,129 @@ def test_a_dense_opaque_grid_loses_nothing(grid: np.ndarray) -> None:
     result = run_filters(grid, real_settings(), counts.add_count)
     assert result.rows.tolist() == list(range(len(grid)))
     assert counts.added == [("dropped_broken", 0, int), ("dropped_faint", 0, int),
-                            ("dropped_isolated", 0, int), ("kept_splats", len(grid), int)]
+                            ("dropped_isolated", 0, int), ("dropped_crop", 0, int),
+                            ("dropped_unseen", 0, int), ("dropped_ply_opacity", 0, int),
+                            ("kept_splats", len(grid), int)]
+
+
+# More coverage of faint_keep's threshold, isolated_keep's small sets and run_filters' steps
+
+def test_faint_keep_takes_its_threshold_from_the_keyword_over_the_settings() -> None:
+    # Eight Gaussians of Real_Opacity 0.02 each alone far apart, so no Cube keeps them.
+    members = [Stored((10.0 * k, 0.0, 0.0), logit(0.02)) for k in range(8)]
+    points = np.array([g.centre for g in members])
+    opacity = np.array([g.opacity for g in members])
+    sums = np.zeros(len(members))
+    s = clean_settings(min_opacity=0.005, extent_trim_percent=0)
+    assert faint_keep(points, opacity, sums, s).all()  # 0.02 isn't faint at 0.005
+    assert not faint_keep(points, opacity, sums, s, min_opacity=0.05).any()
+    assert faint_keep(points, opacity, sums, s, min_opacity=0.0).all()
+    # The inputs are left as they were.
+    assert opacity.tolist() == [g.opacity for g in members] and not sums.any()
+
+
+@settings(deadline=None)
+@given(st.lists(st.tuples(st.integers(-20, 20), st.integers(-20, 20), st.integers(-20, 20),
+                          st.sampled_from([-12.0, -6.0, 0.0, 4.0])), max_size=40),
+       st.sampled_from([0.001, 0.005, 0.05, 0.5]))
+def test_a_gaussian_above_the_threshold_is_always_kept_and_the_keyword_equals_the_setting(
+        rows: list[tuple[int, int, int, float]], threshold: float) -> None:
+    members = [Stored((float(x), float(y), float(z)), o) for x, y, z, o in rows]
+    assume(not any(math.isclose(math.exp(log_real_opacity(g.opacity)), threshold,
+                                rel_tol=NEAR) for g in members))
+    points = np.array([g.centre for g in members], dtype=np.float64).reshape(-1, 3)
+    opacity = np.array([g.opacity for g in members], dtype=np.float64)
+    sums = np.zeros(len(members))
+    keyword = faint_keep(points, opacity, sums, clean_settings(min_opacity=0.9),
+                         min_opacity=threshold)
+    setting = faint_keep(points, opacity, sums, clean_settings(min_opacity=threshold))
+    assert keyword.dtype == np.bool_ and keyword.shape == (len(members),)
+    assert keyword.tolist() == setting.tolist()
+    bright = [math.exp(log_real_opacity(g.opacity)) >= threshold for g in members]
+    assert all(keyword[i] for i, is_bright in enumerate(bright) if is_bright)
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_isolated_keep_keeps_a_tiny_set_whole(count: int) -> None:
+    points = np.array([(1e6 * k, 0.0, 0.0) for k in range(count)], dtype=np.float64).reshape(-1, 3)
+    keep = isolated_keep(points, clean_settings(), workers=1)
+    assert keep.dtype == np.bool_ and keep.tolist() == [True] * count
+
+
+def test_the_isolated_filters_ratio_is_compared_at_most() -> None:
+    # neighbours 2 and a ratio exactly equal to the far Gaussian's distance over its median.
+    s = clean_settings(neighbours=2)
+    points = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0), (9.0, 0.0, 0.0)]
+    # The far one's neighbours are rows 3 and 2, at 6 and 7, so its distance is 6.5. Row 3's
+    # neighbours (2 at 1, 1 at 2) give 1.5, row 2's (1 and 3 at 1) give 1: median 1.25.
+    ratio = 6.5 / 1.25
+    keep = isolated_keep(np.array(points), dataclasses_replace(s, isolation_ratio=ratio), 1)
+    assert keep.tolist()[-1] is True
+    keep = isolated_keep(np.array(points),
+                         dataclasses_replace(s, isolation_ratio=math.nextafter(ratio, 0)), 1)
+    assert keep.tolist()[-1] is False
+
+
+def dataclasses_replace(s: CleanSettings, **changes: object) -> CleanSettings:
+    import dataclasses
+
+    return dataclasses.replace(s, **changes)
+
+
+class Warnings:
+    """A stand-in for the Step's add_warning, recording each warning in order."""
+
+    def __init__(self) -> None:
+        self.given: list[str] = []
+
+    def add_warning(self, text: str) -> None:
+        self.given.append(text)
+
+
+def test_the_crop_without_views_warns_and_drops_nothing() -> None:
+    counts, warnings = Counts(), Warnings()
+    s = dataclasses_replace(clean_settings(), crop_enabled=True)
+    result = run_filters(propped_floater(), s, counts.add_count, add_warning=warnings.add_warning)
+    assert result.rows.tolist() == CLUSTER_ROWS and result.dropped_crop == 0
+    assert warnings.given == ["Subject crop skipped. The camera poses are unavailable."]
+    assert counts.added == COUNTS
+
+
+def test_the_ply_floor_counts_its_own_drops_after_the_other_filters() -> None:
+    data = propped_floater()
+    # Three of the cluster under a 5 % floor, but above min_opacity, so only the floor drops them.
+    data["opacity"][BROKEN:BROKEN + 3] = logit(0.04)
+    counts = Counts()
+    result = run_filters(data, clean_settings(ply_min_opacity=0.05), counts.add_count)
+    assert result.rows.tolist() == CLUSTER_ROWS[3:]
+    assert result.dropped_ply_opacity == 3
+    assert counts.added[-2:] == [("dropped_ply_opacity", 3, int),
+                                 ("kept_splats", len(CLUSTER_ROWS) - 3, int)]
+    # No row left is under the floor.
+    assert (1 / (1 + np.exp(-data["opacity"][result.rows].astype(np.float64))) >= 0.05).all()
+
+
+@settings(deadline=None)
+@given(splats(), st.sampled_from([0.0, 0.01, 0.05, 0.2]))
+def test_every_kept_row_passes_the_ply_floor_and_the_counts_add_up(
+        data: np.ndarray, floor: float) -> None:
+    counts = Counts()
+    result = run_filters(data, clean_settings(ply_min_opacity=floor), counts.add_count)
+    stored = data["opacity"][result.rows]
+    if floor > 0:
+        assert (stored.astype(np.float64) >= math.log(floor / (1 - floor))).all()
+    named = dict((name, value) for name, value, _ in counts.added)
+    assert sum(value for name, value in named.items()) == len(data)
+    assert named["kept_splats"] == len(result.rows)
+    assert result.rows.tolist() == sorted(result.rows.tolist())
+
+
+def test_a_nan_in_any_carried_property_drops_the_gaussian_and_the_rule_is_idempotent() -> None:
+    data = gaussians(4)
+    carried = [name for name in data.dtype.names if name not in REQUIRED_PROPERTIES]
+    assert carried  # normals, colours and the rest
+    data[carried[0]][0] = np.nan
+    data[carried[-1]][2] = -np.inf
+    assert kept(data) == [False, True, False, True]
+    survivors = data[broken_keep(data)]
+    assert kept(survivors) == [True, True]

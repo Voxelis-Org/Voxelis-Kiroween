@@ -22,6 +22,7 @@ PATH.
 
 from __future__ import annotations
 
+import json
 import math
 import tomllib
 from collections.abc import Iterable, Mapping, Sequence
@@ -172,8 +173,13 @@ def test_write_smoke_picks_writes_frames_that_read_frames_accepts_with_the_corne
     frames = read_frames(folder, FIXED_ID)
     assert (frames.pick_width, frames.pick_height) == (SIZES.width, SIZES.height)
     assert frames.mask_used is True
-    assert frames.picks == tuple(Pick(number=number, file=pick_name(number))
+    record = json.loads((folder / "frames.json").read_text(encoding="utf-8"))
+    assert frames.picks == tuple(Pick(number=number, file=pick_name(number),
+                                      seconds=record["picks"][number]["seconds"])
                                  for number in range(SIZES.frames))
+    # Each Smoke_Pick has its own capture time, increasing, so the cameras report has real gaps.
+    times = [pick.seconds for pick in frames.picks]
+    assert times == sorted(set(times))
     # The black corner, the top left tenth of each side, in every Colour_Pick and Grey_Copy.
     corner = (slice(SIZES.height // PAINTED_PART), slice(SIZES.width // PAINTED_PART))
     for pick in frames.picks:
@@ -306,20 +312,21 @@ def test_run_smoke_solve_gives_the_numbers_of_the_files_it_read_and_writes_only_
     fake = fake_colmap(global_models=(SIZES.frames,))
     solve = run_smoke_solve(load_config(), SIZES, scratch, FIXED_ID)
     assert outside(tmp_path, scratch) == before
-    # The numbers, from the files the step wrote: f from the Final_Model's RADIAL camera, which
-    # solve.json names, and fx and fy from the Levelled_Model's PINHOLE camera in sparse/.
+    # The numbers, from the files the step wrote: f (fx) from the Final_Model's OPENCV camera,
+    # which solve.json names, and fx and fy from the Levelled_Model's PINHOLE camera in sparse/.
     folder = (scratch / JOB).resolve()
     work = folder / "work" / "cameras"
     record = read_json(work / "solve.json")
     assert record["mapper"] == "global"
     (final,) = read_model(work / "colmap" / "global" / str(record["final_model"])).cameras
     (pinhole,) = read_model(work / "sparse").cameras
-    assert CAMERA_MODELS[final.model_id][0] == "RADIAL"
+    assert CAMERA_MODELS[final.model_id][0] == "OPENCV"
     assert CAMERA_MODELS[pinhole.model_id][0] == "PINHOLE"
     assert solve == SmokeSolve(folder=folder, picks=SIZES.frames, placed=SIZES.frames,
                                mapper="global", focal=final.params[0], fx=pinhole.params[0],
                                fy=pinhole.params[1])
-    assert solve.fx == solve.fy
+    # OPENCV solves fx and fy separately, and the undistorted PINHOLE camera keeps both.
+    assert (solve.fx, solve.fy) == tuple(final.params[:2])
     # Every COLMAP run had the Smoke_Solve's Time_Limit.
     assert {run.timeout_seconds for run in fake.runs} == {SIZES.timeout_seconds}
 

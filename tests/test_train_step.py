@@ -65,6 +65,7 @@ conftest's no_cap_deadline removes SPLATPIPE_CAP_DEADLINE before every test, so 
 sets it with monkeypatch.setenv has a Cap_Deadline (Req 14.11).
 """
 
+import json
 import math
 import shutil
 import tomllib
@@ -84,11 +85,12 @@ from splatpipe import train
 from splatpipe.config import Config, load_config
 from splatpipe.jsonio import read_json
 from splatpipe.train.__main__ import main as train_main
+from splatpipe.train.evaluate import holdout_indices
 from splatpipe.train.gpu_api import GpuInfo, GpuOutOfMemory, NonFiniteLoss, non_finite_message
 from splatpipe.train.ply import check_ply, read_ply
 from splatpipe.train.priors import (Prior, PriorEntry, PriorIndex, prior_path, write_index,
                                     write_prior)
-from splatpipe.train.scene import Scene, world_to_camera
+from splatpipe.train.scene import world_to_camera
 from splatpipe.train.splats import SH_C0, Splats, choose_points
 
 from camera_files import (ARC_ANGLES, CAMERA_SOLVE, DEFAULT_CAMERA, DEFAULT_IMAGES,
@@ -103,23 +105,39 @@ WIDTH, HEIGHT = DEFAULT_CAMERA.width, DEFAULT_CAMERA.height
 STEPS = 6  # the test config's steps for fast, the Job's Preset
 A10G_BYTES = 24_146_608_128  # FakeGpu's GPU memory by default, a "24 GB" A10G (Req 2.8)
 PEAK_BYTES = 1_234_567_890  # the peak GPU memory the report test gives FakeGpu
+# The test config's 6 steps: the Refine_Stop is min(25000, ⌊0.9 × 6⌋) = 5, and the Final_Prune
+# runs at max(⌊0.92 × 6⌋, 5) = 5.
+PRUNE_STEP = 5
+# The counts every done run adds besides the splat-training spec's: the seed, the Final_Prune's
+# iteration and the written splats below 5% and 0.5% opacity.
+RUN_COUNTS = {"seed": 0, "final_prune_step": PRUNE_STEP, "splats_below_5pct": 0,
+              "splats_below_half_pct": 0}
 
 # The 50 Shared_Settings of [train] and its 3 Preset_Settings, the report's 53 settings
 # (Req 9.2, 9.3, 10.6, and the depth-priors spec's Req 14.1 and 14.3).
 SHARED_SETTINGS = ("long_edge", "mask_threshold", "seed", "sh_degree_interval",
-                   "scene_extent_factor", "near_plane_factor", "start_opacity",
+                   "scene_extent_factor", "scene_extent_outlier_factor", "near_plane_factor",
+                   "near_plane_max_points", "near_plane_max_cameras", "start_opacity",
                    "start_scale_factor", "start_scale_neighbours", "neighbour_chunk_pairs",
                    "means_lr", "means_lr_final", "scales_lr", "quats_lr", "opacities_lr",
                    "sh_dc_lr", "sh_rest_lr", "adam_eps", "exposure_lr", "l1_weight",
-                   "ssim_weight", "opacity_reg", "scale_reg", "erank_reg", "erank_epsilon",
+                   "ssim_weight", "opacity_reg", "scale_reg", "normalize_scale_reg", "erank_reg",
+                   "erank_epsilon",
                    "erank_start_fraction", "refine_start_step", "refine_every",
                    "refine_stop_step", "refine_stop_fraction", "clean_reserve_minutes",
-                   "save_margin_minutes", "gpu_memory_slack", "plain_gradient",
+                   "save_margin_minutes", "gpu_memory_slack", "legacy_prior_losses", "plain_gradient",
                    "depth_gradient_falloff", "depth_weight_start", "depth_weight_end",
                    "depth_weight_floor", "depth_error_cap", "normal_weight", "normal_start_step",
-                   "normal_every", "flatten_reg", "depth_normal_weight",
+                   "normal_every", "normal_min_alpha", "flatten_reg", "depth_normal_weight",
                    "normal_consistency_weight", "depth_normal_start_fraction",
-                   "backproject_share", "backproject_max", "min_vcpus", "min_memory_gb")
+                   "backproject_max", "dense_budget_divisor", "dense_use_camera_mask",
+                   "dense_max_views", "dense_stride", "dense_sfm_radius", "dense_texture_radius",
+                   "dense_texture_norm", "dense_texture_below", "dense_agreement",
+                   "dense_neighbours", "dense_voxels_per_extent", "dense_min_baseline",
+                   "final_prune",
+                   "final_prune_fraction", "final_prune_opacity", "final_prune_export",
+                   "diagnostics_every", "holdout_every", "prune_check_views", "min_vcpus",
+                   "min_memory_gb")
 PRESET_SETTINGS = ("steps", "max_splats", "min_gpu_memory_gb")
 # The Train_Report's timings (Req 10.2).
 TIMINGS = ("load", "train", "write_ply", "check_ply")
@@ -234,7 +252,9 @@ def test_a_done_run_leaves_a_checked_out_train_ply_of_the_start_splats_and_only_
     # scaled, and with no Cap_Deadline both times are null (Req 8.8, 10.7).
     assert entries(folder_of(job_id) / "work" / "train") == ["train.json"]
     scene = gpu.scene
-    assert record_of(job_id) == {
+    record = record_of(job_id)
+    diagnostics = record.pop("diagnostics")
+    assert record == {
         "near_plane": scene.near_plane,
         "median_scene_depth": scene.median_depth,
         "scene_extent": scene.extent,
@@ -244,7 +264,62 @@ def test_a_done_run_leaves_a_checked_out_train_ply_of_the_start_splats_and_only_
         "mean_exposure": np.eye(3, 4).tolist(),
         "cap_deadline": None,
         "stop_time": None,
+        "priors": {"source": None, "entries": 0, "usable": 0, "weight_zero": 0, "empty": 0,
+                   "attempts": []},
     }
+    # The diagnostics: the seed and run length, MCMC's noise lr normalised by extent², where the
+    # Start_Splats came from, the stand-in's empty trainer report and the opacity counts.
+    first_lr = report["settings"]["means_lr"] * scene.extent * 0.01 ** (1 / STEPS)
+    assert diagnostics["mcmc_noise"]["lr_first"] == pytest.approx(first_lr / scene.extent ** 2)
+    assert diagnostics["mcmc_noise"]["lr_last"] == pytest.approx(
+        report["settings"]["means_lr"] * 0.01 / scene.extent)
+    assert diagnostics["mcmc_noise"]["scale_first"] == pytest.approx(
+        diagnostics["mcmc_noise"]["lr_first"] * 500_000)
+    assert {key: diagnostics[key] for key in ("seed", "steps_planned", "steps_run",
+                                               "scene_extent", "refine_stop",
+                                               "final_prune_step", "trainer")} == {
+        "seed": 0, "steps_planned": STEPS, "steps_run": STEPS, "scene_extent": scene.extent,
+        "refine_stop": PRUNE_STEP, "final_prune_step": PRUNE_STEP, "trainer": {}}
+    assert diagnostics["start"] == {
+        "sparse_points": POINTS, "sparse_used": POINTS, "dense_budget": 0, "dense_views": 0,
+        "dense_candidates": 0, "dense_confirmed": 0, "dense_kept": 0, "dense_camera_mask": True}
+    for kind in ("trained", "written"):
+        summary = diagnostics["opacity"][kind]
+        assert (summary["splats"], summary["below_0_005"], summary["below_0_05"]) == (POINTS, 0, 0)
+        assert summary["quantiles"]["p50"] == pytest.approx(0.5)
+
+
+def test_after_a_final_prune_the_splats_that_faded_since_are_left_out_and_counted(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
+    """The Final_Prune's export cut: the stand-in reports a prune that ran and gives back 3
+    splats at 1% opacity, which out/train.ply leaves out, with both counts in the report."""
+    job_id = camera_solve_job(new_job)
+    prune = {"ran": True, "step": PRUNE_STEP, "threshold": 0.05, "removed": 7, "skipped": None}
+    fake_gpu(faint=3, diagnostics={"final_prune": prune})
+    report = run_done(job_id)
+    counts = report["counts"]
+    assert check_ply(trained_splat(job_id)) == counts["splats"] == POINTS - 3
+    assert (counts["faint_splats_dropped"], counts["final_prune_removed"]) == (3, 7)
+    assert (counts["splats_below_5pct"], counts["splats_below_half_pct"]) == (0, 0)
+    opacity = record_of(job_id)["diagnostics"]["opacity"]
+    assert (opacity["trained"]["below_0_05"], opacity["written"]["below_0_05"]) == (3, 0)
+    assert record_of(job_id)["diagnostics"]["trainer"]["final_prune"] == prune
+
+
+def test_with_final_prune_export_off_or_no_prune_the_faint_splats_are_written(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any],
+        set_train: Callable[..., Any]) -> None:
+    """No export cut unless the Trainer's Final_Prune ran and final_prune_export is on."""
+    job_id = camera_solve_job(new_job)
+    fake_gpu(faint=2)  # the stand-in reports no prune
+    counts = run_done(job_id)["counts"]
+    assert counts["splats"] == POINTS and "faint_splats_dropped" not in counts
+    assert counts["splats_below_5pct"] == 2 and counts["splats_below_half_pct"] == 0
+    set_train(final_prune_export=False)
+    fake_gpu(faint=2, diagnostics={"final_prune": {"ran": True, "removed": 0}})
+    counts = run_done(job_id)["counts"]
+    assert counts["splats"] == POINTS and counts["final_prune_removed"] == 0
+    assert "faint_splats_dropped" not in counts
 
 
 # The Train_Report (Req 10.1, 10.2, 10.4, 10.6)
@@ -264,7 +339,7 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_53_sett
         "sparse_points": POINTS, "image_width": WIDTH, "image_height": HEIGHT,
         "masked_images": 1, "start_splats": POINTS, "steps_run": STEPS, "sh_degree": 0,
         "peak_gpu_memory_bytes": PEAK_BYTES, "splats": POINTS,
-        "ply_bytes": trained_splat(job_id).stat().st_size}
+        "ply_bytes": trained_splat(job_id).stat().st_size, **RUN_COUNTS}
     assert all(type(value) is int for value in report["counts"].values())
     # The four timings, each a number of seconds (Req 10.2).
     assert sorted(report["timings"]) == sorted(TIMINGS)
@@ -272,7 +347,6 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_53_sett
                for seconds in report["timings"].values())
     # The 50 Shared_Settings and the Preset's 3, as the test config has them (Req 10.6).
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 53
     assert report["settings"] == load_config().step_settings("train", "fast")
 
 
@@ -321,6 +395,24 @@ def test_an_exposure_fix_the_test_sets_shows_in_the_written_colours_as_the_bake_
             assert np.array_equal(written[name], np.zeros(POINTS)), name
         elif not name.startswith("f_dc_"):
             assert np.array_equal(written[name], start[name]), name
+
+
+def test_a_held_out_views_fix_stays_out_of_the_baked_mean_exposure_and_is_counted(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any],
+        set_train: Callable[..., Any]) -> None:
+    """With holdout_every 2, the second image by name never trains, so its fix, left at
+    whatever the Trainer gives back, is left out of the Mean_Exposure the PLY bakes in."""
+    job_id = camera_solve_job(new_job)
+    set_train(holdout_every=2)
+    names = [image.name for image in DEFAULT_IMAGES]
+    (held,) = holdout_indices(names, 2)
+    fixes = np.broadcast_to(EXPOSURE, (IMAGES, 3, 4)).copy()
+    fixes[held] = 9.0  # nothing like a real fix
+    fake_gpu(exposure=fixes)
+    report = run_done(job_id)
+    assert report["counts"]["holdout_views"] == 1
+    assert record_of(job_id)["mean_exposure"] == EXPOSURE.tolist()
+    assert record_of(job_id)["diagnostics"]["held_out"] == [names[held]]
 
 
 # What the step writes (Req 8.11, 14.5)
@@ -456,7 +548,7 @@ BROKEN_PRIORS_TAIL = ". Training ran without depth priors."
 SPLAT_TRAINING_COUNTS = ("steps_planned", "gpu_memory_bytes", "images", "sparse_points",
                          "image_width", "image_height", "masked_images", "start_splats",
                          "steps_run", "sh_degree", "peak_gpu_memory_bytes", "splats",
-                         "ply_bytes")
+                         "ply_bytes", *RUN_COUNTS)
 
 
 def plane_job(new_job: Callable[..., str]) -> str:
@@ -576,8 +668,10 @@ def assert_taps(axis: tuple[np.ndarray, np.ndarray, np.ndarray], nearest: np.nda
     assert np.array_equal(nearest, closest)
 
 
-def test_a_prior_set_gives_the_trainer_each_prior_views_prior_and_gradient_and_the_taps(
-        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
+def test_legacy_mode_builds_the_prior_gradient_and_bilinear_taps(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any], set_train: Callable[..., None]
+        ) -> None:
+    set_train(legacy_prior_losses=True)
     job_id = plane_job(new_job)
     write_ramp(job_id, RAMP_IMAGE)
     written = write_plane_priors(job_id)
@@ -684,34 +778,12 @@ def test_with_no_depth_json_the_report_and_the_scene_are_the_splat_training_spec
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert report["warnings"] == []
     assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, *PRESET_SETTINGS])
-    assert len(report["settings"]) == 53
     # The Trainer gets a Scene with no Prior_Set: every view an empty prior and no taps (Req 10.8).
     assert [view.prior for view in gpu.scene.views] == [None] * IMAGES
     assert gpu.scene.taps is None
 
 
 # The Start_Splats with and without depth priors (depth-priors spec, Req 12.5–12.8, 14.4, 14.5)
-
-# The Back_Project_Budget for fast's 50 splats in the test config, ⌊50 × backproject_share⌋, and so
-# the Back_Projected_Splats, since the plane's Prior_Views have hundreds of Candidate_Pixels. It
-# leaves 34 places, room for all 30 Sparse_Points.
-BACK_PROJECTED = 16
-# A max_splats of 40 for fast: a Back_Project_Budget of ⌊40 × backproject_share⌋ = 13, which leaves
-# 27 places for the plane's 30 Sparse_Points.
-SMALL_BUDGET, SMALL_BACK_PROJECTED, SMALL_LEFT = 40, 13, 27
-# The Req 12.7 warning, worded as the design gives it.
-PRIOR_SUBSET_WARNING = ("The camera solve gave {points} points, more than the {left} places this "
-                        "preset's splat budget of {budget} leaves after {back_projected} splats "
-                        "started from the depth priors, so training started from {left} of the "
-                        "points, chosen at random.")
-# How far a Back_Projected_Splat may project from its pixel's centre, in pixels: the step works in
-# float64 from the centre. How far 1 / its camera-space z may stray from the scaled-up
-# inverse_depth, relatively: the step scales the float32 Prior up in float32. How far a
-# Start_Splat's log scale may stray from the oracle's, relatively: the step rounds it to float32.
-CENTRE_ERROR = 1e-9
-DEPTH_ERROR = 1e-6
-LOG_SCALE_ERROR = 1e-6
-
 
 def records_points(records: Sequence[PointRecord]) -> tuple[np.ndarray, np.ndarray]:
     """The (P, 3) float64 positions and (P, 3) uint8 colours of the point `records`, in their
@@ -743,109 +815,27 @@ def log_scales_oracle(points: np.ndarray, neighbours: int, factor: float) -> np.
     return np.log(factor * np.sqrt(np.mean(nearest * nearest, axis=1)))
 
 
-def pixel_of(point: np.ndarray, scene: Scene) -> tuple[int, int, int, float]:
-    """The Prior_View, by its place in `scene`, and the row and column of the training pixel whose
-    centre the world `point` projects to within CENTRE_ERROR, with the point's camera-space z.
-
-    Each Prior_View projects it with its scaled K and world-to-camera matrix: c = R p + t, then
-    (fx · c_x / c_z + cx, fy · c_y / c_z + cy). Exactly one Prior_View must have such a pixel.
-    """
-    found = []
-    for index, view in enumerate(scene.views):
-        if view.prior is None:
-            continue
-        x, y, z = view.world_to_camera[:3, :3] @ point + view.world_to_camera[:3, 3]
-        k = view.intrinsics
-        u, v = k[0, 0] * x / z + k[0, 2], k[1, 1] * y / z + k[1, 2]
-        column, row = math.floor(u), math.floor(v)
-        if (z > 0 and 0 <= column < scene.width and 0 <= row < scene.height
-                and abs(u - column - 0.5) <= CENTRE_ERROR
-                and abs(v - row - 0.5) <= CENTRE_ERROR):
-            found.append((index, row, column, float(z)))
-    assert len(found) == 1, (point, found)
-    return found[0]
-
-
-def scaled_up(stored: np.ndarray, row: int, column: int, width: int, height: int) -> float:
-    """The (h, w) Prior array `stored` sampled bilinearly at the training pixel (row, column) of a
-    `width` x `height` Training_Size, with taps_oracle's taps, blended across and then down, in
-    float64 (Req 10.6)."""
-    first_rows, second_rows, row_weights, _ = taps_oracle(stored.shape[0], height)
-    first_columns, second_columns, column_weights, _ = taps_oracle(stored.shape[1], width)
-    values = stored.astype(np.float64)
-    r0, r1, wr = first_rows[row], second_rows[row], row_weights[row]
-    c0, c1, wc = first_columns[column], second_columns[column], column_weights[column]
-    top = values[r0, c0] * (1 - wc) + values[r0, c1] * wc
-    bottom = values[r1, c0] * (1 - wc) + values[r1, c1] * wc
-    return float(top * (1 - wr) + bottom * wr)
-
-
-def test_with_a_prior_set_the_start_splats_are_the_sparse_points_then_the_back_projected_splats(
-        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
-    job_id = plane_job(new_job)
-    written = write_plane_priors(job_id)
-    gpu = fake_gpu()
-    report = run_done(job_id)
-    settings = report["settings"]
-    total = len(PLANE_POINTS) + BACK_PROJECTED
-    # backprojected_splats counts the Back_Projected_Splats, and start_splats every Start_Splat,
-    # them included, each as an int. All 30 Sparse_Points fit, so no warning (Req 12.6, 14.4).
-    counts = report["counts"]
-    assert (counts["backprojected_splats"], counts["start_splats"]) == (BACK_PROJECTED, total)
-    assert type(counts["backprojected_splats"]) is int
-    assert report["warnings"] == []
-    # One nearest_distances call over every Start_Splat together gives every size (Req 12.5).
-    points, neighbours = sized_points(gpu)
-    assert neighbours == settings["start_scale_neighbours"]
-    assert points.shape == (total, 3) and len(gpu.start) == total
-    assert np.array_equal(gpu.start.means, points.astype(np.float32))
-    oracle = log_scales_oracle(points, neighbours, settings["start_scale_factor"])
-    assert np.allclose(gpu.start.log_scales, oracle[:, np.newaxis], rtol=LOG_SCALE_ERROR, atol=0)
-    # The Sparse_Points come first, every one, in points3D.bin's order with its colour (Req 12.6).
-    sparse, colours = records_points(PLANE_POINTS)
-    assert np.array_equal(points[:len(sparse)], sparse)
-    assert np.array_equal(gpu.start.sh0[:len(sparse)], sh0_of(colours))
-    # Then the Back_Projected_Splats, in view and pixel order: each sits at a pixel centre of a
-    # Prior_View, at the camera-space z of 1 / the scaled-up inverse_depth there, with the pixel's
-    # colour (Req 12.2–12.4).
-    scene = gpu.scene
-    pixels = [pixel_of(point, scene) for point in points[len(sparse):]]
-    places = [pixel[:3] for pixel in pixels]
-    assert places == sorted(set(places))
-    for (index, row, column, z), sh0 in zip(pixels, gpu.start.sh0[len(sparse):], strict=True):
-        view = scene.views[index]
-        expected = scaled_up(written[view.name].inverse_depth, row, column, scene.width,
-                             scene.height)
-        assert math.isclose(1 / z, expected, rel_tol=DEPTH_ERROR), (view.name, row, column)
-        assert np.array_equal(sh0, sh0_of(view.pixels[row, column])), (view.name, row, column)
-    # Every Start_Splat has the same opacity, the identity rotation and no higher band (Req 12.4).
-    assert np.all(gpu.start.quats == (1, 0, 0, 0)) and not gpu.start.sh_rest.any()
-    assert len(set(gpu.start.opacity_logits.tolist())) == 1
-
-
-def test_more_sparse_points_than_the_budget_leaves_after_the_back_projected_splats_warn(
+def test_dense_prior_initialization_keeps_sparse_then_sizes_confirmed_seeds_together(
         new_job: Callable[..., str], fake_gpu: Callable[..., Any],
         set_train: Callable[..., None]) -> None:
+    # The synthetic prior is only 8×6, so use a one-pixel exclusion and stride.
+    set_train(dense_sfm_radius=1.0, dense_stride=1)
     job_id = plane_job(new_job)
     write_plane_priors(job_id)
-    set_train(max_splats={"fast": SMALL_BUDGET})
     gpu = fake_gpu()
     report = run_done(job_id)
-    # The Req 12.7 warning, in place of Req 3.11's, gives the points, the Splat_Budget, the
-    # Back_Projected_Splats and the points used (Req 12.7, 14.5).
-    assert report["warnings"] == [PRIOR_SUBSET_WARNING.format(
-        points=len(PLANE_POINTS), left=SMALL_LEFT, budget=SMALL_BUDGET,
-        back_projected=SMALL_BACK_PROJECTED)]
     counts = report["counts"]
-    assert (counts["backprojected_splats"], counts["start_splats"]) == (SMALL_BACK_PROJECTED,
-                                                                        SMALL_BUDGET)
-    # The points used are choose_points' 27 of the 30, drawn with seed, so the Start_Splats fill
-    # the Splat_Budget and no more (Req 12.6).
-    points, _ = sized_points(gpu)
+    assert 0 < counts["dense_kept"] <= counts["dense_confirmed"] <= counts["dense_candidates"]
+    assert counts["dense_kept"] == counts["backprojected_splats"] <= 50 // 3
     sparse, colours = records_points(PLANE_POINTS)
-    chosen, _ = choose_points(sparse, colours, SMALL_LEFT, report["settings"]["seed"])
-    assert len(points) == len(gpu.start) == SMALL_BUDGET
-    assert np.array_equal(points[:SMALL_LEFT], chosen)
+    points, neighbours = sized_points(gpu)
+    assert counts["start_splats"] == len(points) == len(sparse) + counts["dense_kept"]
+    assert np.array_equal(points[:len(sparse)], sparse)
+    assert np.array_equal(gpu.start.sh0[:len(sparse)], sh0_of(colours))
+    assert np.array_equal(gpu.start.means, points.astype(np.float32))
+    oracle = log_scales_oracle(points, neighbours, report["settings"]["start_scale_factor"])
+    assert np.allclose(gpu.start.log_scales, oracle[:, None], rtol=1e-6, atol=0)
+    assert np.all(gpu.start.quats == (1, 0, 0, 0)) and not gpu.start.sh_rest.any()
 
 
 # fast's max_splats: the test config's 50, room for all 12 of the default scene's points, and 5,
@@ -1163,7 +1153,7 @@ def test_a_cap_deadline_already_past_fails_the_step_saying_no_time_was_left_to_t
 # before start_splats.
 SET_UP_COUNTS = {"steps_planned": STEPS, "gpu_memory_bytes": A10G_BYTES, "images": IMAGES,
                  "sparse_points": POINTS, "image_width": WIDTH, "image_height": HEIGHT,
-                 "masked_images": 1}
+                 "masked_images": 1, "seed": 0, "final_prune_step": PRUNE_STEP}
 
 # The GPU call that runs out of memory, the Iteration FakeGpu's GpuOutOfMemory gives, where the
 # message says it ran out, and the counts and the timings worked out before it.
@@ -1267,3 +1257,61 @@ def test_the_cli_prints_the_readable_error_on_stderr_and_gives_1_when_the_step_f
     report = read_json(folder_of(job_id) / "out" / "reports" / "train.json")
     assert (captured.out, captured.err) == ("", report["error"]["readable"] + "\n")
     assert "Traceback" not in captured.err
+
+
+# The prior sources: refined site priors, then the depth step's site priors, then native priors
+
+def write_site_priors(folder: Path, weight: float, depth: float = 2.0) -> None:
+    """A metric site-prior folder with one 4 × 6 payload per default image, every row at
+    `weight`, its manifest written last as the depth and refine steps write it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for image in DEFAULT_IMAGES:
+        path = folder / f"{Path(image.name).stem}.npz"
+        np.savez_compressed(path, depth=np.full((4, 6), depth, np.float16),
+                            normal=np.tile(np.array([0, 0, -127], np.int8), (4, 6, 1)))
+        rows.append({"name": image.name, "inv_norm": 0.5, "scale": 0.5, "offset": 0.0,
+                     "weight": weight})
+    (folder / "priors.json").write_text(json.dumps({"format": 1, "images": rows}))
+
+
+def test_the_refined_site_priors_come_first_then_the_depth_steps_site_priors(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
+    job_id = camera_solve_job(new_job)
+    work = folder_of(job_id) / "work"
+    write_site_priors(work / "depth" / "site_priors", 1.0)
+    write_site_priors(work / "refine" / "site_priors", 1.0)
+    fake_gpu()
+    counts = run_done(job_id)["counts"]
+    assert (counts["prior_images"], counts["priors_refined"]) == (IMAGES, 1)
+    assert record_of(job_id)["priors"]["source"] == "refine/site_priors"
+
+
+def test_a_broken_or_all_weight_zero_refined_manifest_falls_back_to_the_depth_steps_priors(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
+    job_id = camera_solve_job(new_job)
+    work = folder_of(job_id) / "work"
+    write_site_priors(work / "depth" / "site_priors", 1.0)
+    write_site_priors(work / "refine" / "site_priors", 0.0)
+    fake_gpu()
+    report = run_done(job_id)
+    assert report["counts"]["priors_refined"] == 0
+    priors = record_of(job_id)["priors"]
+    assert priors["source"] == "depth/site_priors"
+    assert priors["attempts"][0] == {"source": "refine/site_priors", "entries": IMAGES,
+                                     "usable": 0, "weight_zero": IMAGES, "empty": 0}
+    (work / "refine" / "site_priors" / "priors.json").write_text("{not json")
+    report = run_done(job_id)
+    assert record_of(job_id)["priors"]["source"] == "depth/site_priors"
+    assert any("work/refine/site_priors/" in warning and "next prior source" in warning
+               for warning in report["warnings"])
+
+
+def test_with_no_usable_prior_source_the_step_trains_on_colour_alone(
+        new_job: Callable[..., str], fake_gpu: Callable[..., Any]) -> None:
+    job_id = camera_solve_job(new_job)
+    write_site_priors(folder_of(job_id) / "work" / "depth" / "site_priors", 0.0)
+    gpu = fake_gpu()
+    counts = run_done(job_id)["counts"]
+    assert "prior_images" not in counts and not gpu.scene.has_priors
+    assert record_of(job_id)["priors"]["source"] is None

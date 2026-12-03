@@ -45,6 +45,7 @@ the test chose taken out first, as refusal does in tests/test_clean_limits.py (R
 
 import errno
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -81,9 +82,19 @@ from test_clean_limits import numbers_in
 N = 20
 # The counts and the timings of a done Clean_Report, each in the order the step works it out
 # (Req 7.1).
-COUNTS = ("source_splats", "dropped_broken", "dropped_unseen", "dropped_faint",
-          "dropped_isolated", "kept_splats", "clean_ply_bytes", "clean_sog_bytes")
-TIMINGS = ("read_cameras", "read_ply", "clean", "write_ply", "export_sog")
+def histogram_names(prefix: str) -> tuple[str, ...]:
+    return tuple(f"{prefix}_opacity_{label}" for label in (
+        "0_to_005", "005_to_05", "05_to_10", "10_to_50", "50_to_100", "nonfinite"))
+
+
+COUNTS = ("source_splats", *histogram_names("source"), "dropped_broken", "dropped_faint",
+          "dropped_isolated", "dropped_crop", "dropped_unseen", "dropped_ply_opacity",
+          "kept_splats", "dropped_sog_opacity", "dropped_sog_budget",
+          "clean_ply_bytes", "clean_ply_splats", *histogram_names("ply"),
+          "ply_opacity_below_floor", "clean_sog_bytes", "clean_sog_splats",
+          "source_sh_bands", "clean_sog_sh_bands", "sog_opacity_below_floor",
+          "sog_opacity_below_floor_after_tolerance", *histogram_names("sog"))
+TIMINGS = ("read_cameras", "read_ply", "clean", "viewer_budget", "write_ply", "export_sog")
 
 
 def folder_of(job_id: str) -> Path:
@@ -145,34 +156,36 @@ def test_a_done_run_writes_both_outputs_and_reports_the_counts_timings_and_setti
     assert all(type(value) is int for value in counts.values())  # whole numbers (Req 7.3)
     assert all(type(seconds) is float and seconds >= 0 for seconds in timings.values())
     out = folder_of(job_id) / "out"
-    assert counts == {"source_splats": N, "dropped_broken": 1, "dropped_unseen": 0,
-                      "dropped_faint": 0, "dropped_isolated": 0, "kept_splats": N - 1,
-                      "clean_ply_bytes": (out / "clean.ply").stat().st_size,
-                      "clean_sog_bytes": len(fake.OK_BYTES)}  # both outputs' sizes (Req 5.14)
-    assert (out / "clean.sog").read_bytes() == fake.OK_BYTES
-    # The nineteen settings, as the test config gives them (Req 7.7).
+    assert counts["source_splats"] == N
+    assert counts["dropped_broken"] == 1
+    assert counts["clean_ply_splats"] == counts["clean_sog_splats"] == N - 1
+    assert counts["clean_ply_bytes"] == (out / "clean.ply").stat().st_size
+    assert counts["clean_sog_bytes"] == (out / "clean.sog").stat().st_size
+    assert sum(counts[name] for name in histogram_names("source")) == N
+    assert sum(counts[name] for name in histogram_names("ply")) == N - 1
+    assert sog_count(out / "clean.sog") == N - 1
     assert saved["settings"] == {**CLEAN_SHARED, **CLEAN_PRESETS[PRESET]}
-    assert len(saved["settings"]) == 19
 
 
 def test_the_kept_fraction_and_band_count_warnings_land_in_the_report(
         new_job: Callable[..., str], stand_in: StandIn) -> None:
     job_id = new_job()
     data = gaussians(N, sh_count=9)  # 9 f_rest_* properties: 1 band of spherical harmonics
-    data["x"][:12] = np.nan  # 12 broken, which don't count toward the cap, so 8 of 20 are kept
+    data["x"][:12] = np.nan  # 60% removed, below the cap and enough to warn
     put_source(job_id, data)
     report = clean.run(job_id, preset="quality")  # the test config's quality Preset keeps 3 bands
     assert report["outcome"] == "done"  # neither warning stops the step
     kept_little, fewer_bands = report["warnings"]  # Req 7.5
     # Req 3.6's warning, with both counts, then Req 5.5's, with both band counts.
-    assert "warn_kept_fraction" in kept_little and {"8", "20"} <= numbers_in(kept_little)
+    assert {"8", "20", "40.0%"} <= numbers_in(kept_little)
     assert {"3", "1"} <= numbers_in(fewer_bands)
     assert stand_in.bands == [1]  # the trained splat's own band count, in place of the Preset's
 
 
 def test_a_gaussian_behind_every_training_frame_is_dropped_as_unseen(
-        new_job: Callable[..., str], stand_in: StandIn) -> None:
+        new_job: Callable[..., str], stand_in: StandIn, set_clean: Callable[..., None]) -> None:
     job_id = new_job()
+    set_clean(neighbours=N)
     data = gaussians(N)
     data["z"][0] = -2 * FAR_BEHIND  # behind both of put_cameras's frames, so no frame sees it
     put_source(job_id, data)
@@ -283,12 +296,14 @@ STAGES = [
                  id="reading, no trained splat"),
     pytest.param(too_many_gaussians, 1, 1, ("max_source_splats",),
                  id="reading, too many gaussians"),
-    pytest.param(over_the_cap, 6, 3, ("max_removed_fraction",), id="the limits, over the cap"),
-    pytest.param(a_full_disk, 6, 3, ("couldn't be written", "No space left on device"),
-                 id="writing, a full disk"),
-    pytest.param(a_failing_splat_transform, 7, 4, (f"exit code {fake.FAIL_EXIT_CODE}",),
+    pytest.param(over_the_cap, COUNTS.index("kept_splats") + 1, 3, ("max_removed_fraction",),
+                 id="the limits, over the cap"),
+    pytest.param(a_full_disk, COUNTS.index("dropped_sog_budget") + 1, 4,
+                 ("couldn't be written", "No space left on device"), id="writing, a full disk"),
+    pytest.param(a_failing_splat_transform, COUNTS.index("ply_opacity_below_floor") + 1, 5,
+                 (f"exit code {fake.FAIL_EXIT_CODE}",),
                  id="the export, splat-transform fails"),
-    pytest.param(a_refused_move, 8, 5, ("couldn't move", "Permission denied"),
+    pytest.param(a_refused_move, len(COUNTS), len(TIMINGS), ("couldn't move", "Permission denied"),
                  id="the moves, a refused move"),
 ]
 
@@ -571,9 +586,16 @@ def test_out_holds_neither_new_output_while_the_stand_in_runs(
     assert pair["clean.ply"] == clean_splat  # the file moved into out/ was whole before it
 
 
-def bands_named(bands: int) -> bytes:
-    """What export_naming_bands writes as the viewer copy for `bands` bands."""
-    return fake.OK_BYTES + f"{bands} bands\n".encode()
+def sog_count(path: Path) -> int:
+    """The count in the meta.json of the SOG bundle at `path`."""
+    with zipfile.ZipFile(path) as bundle:
+        return json.loads(bundle.read("meta.json"))["count"]
+
+
+def bands_named(sog: bytes) -> str:
+    """The band count that export_naming_bands added to the viewer copy `sog`."""
+    with zipfile.ZipFile(io.BytesIO(sog)) as bundle:
+        return bundle.read("bands.txt").decode()
 
 
 def test_a_second_done_run_with_another_preset_replaces_both_outputs(
@@ -586,7 +608,8 @@ def test_a_second_done_run_with_another_preset_replaces_both_outputs(
     def export_naming_bands(source: Path, target: Path, bands: int, s: CleanSettings,
                             log_file: Path) -> int:
         stand_in(source, target, bands, s, log_file)
-        target.write_bytes(bands_named(bands))
+        with zipfile.ZipFile(target, "a") as bundle:
+            bundle.writestr("bands.txt", str(bands))
         return target.stat().st_size
 
     monkeypatch.setattr(clean, "export_sog", export_naming_bands)
@@ -596,7 +619,7 @@ def test_a_second_done_run_with_another_preset_replaces_both_outputs(
     put_source(job_id, one_broken())
     second = done_run(job_id, "quality")  # 3 bands
     # Both are the second run's (Req 8.6).
-    assert (first["clean.sog"], second["clean.sog"]) == (bands_named(0), bands_named(3))
+    assert (bands_named(first["clean.sog"]), bands_named(second["clean.sog"])) == ("0", "3")
     counts = saved_report(job_id)["counts"]
     assert counts["kept_splats"] == N - 1
     assert len(second["clean.ply"]) == counts["clean_ply_bytes"]
@@ -748,7 +771,7 @@ def test_no_array_outlives_the_clean_phase_and_the_peak_stays_within_600_bytes_a
     data = gaussians(MANY)
     data["opacity"] = FAINT  # every one a Faint_Gaussian
     put_source(job_id, data)
-    set_clean(faint_cube_divisions=10**6, faint_min_per_cube=1)
+    set_clean(faint_cube_divisions=10**6, faint_min_per_cube=1, sog_min_opacity=0.0)
     readings: list[tuple[int, int]] = []  # the traced memory and peak as each export starts
 
     def measure_then_export(source: Path, target: Path, bands: int, s: CleanSettings,
@@ -767,10 +790,10 @@ def test_no_array_outlives_the_clean_phase_and_the_peak_stays_within_600_bytes_a
     # Full-size work: no filter dropped a Gaussian, all MANY were written, and no stage was
     # skipped.
     out = folder_of(job_id) / "out"
-    assert report["counts"] == {"source_splats": MANY, "dropped_broken": 0, "dropped_unseen": 0,
-                                "dropped_faint": 0, "dropped_isolated": 0, "kept_splats": MANY,
-                                "clean_ply_bytes": (out / "clean.ply").stat().st_size,
-                                "clean_sog_bytes": len(fake.OK_BYTES)}
+    counts = report["counts"]
+    assert counts["source_splats"] == counts["clean_ply_splats"] == counts["clean_sog_splats"] == MANY
+    assert counts["clean_ply_bytes"] == (out / "clean.ply").stat().st_size
+    assert counts["clean_sog_bytes"] == (out / "clean.sog").stat().st_size
     assert list(report["timings"]) == list(TIMINGS)
     [(current, peak)] = readings
     assert peak - start > data.nbytes  # tracemalloc saw numpy's arrays

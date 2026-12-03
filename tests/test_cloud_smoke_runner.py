@@ -435,7 +435,7 @@ def test_the_depth_check_runs_moge_then_trains_with_the_smoke_numbers_and_gives_
     detail = CHECKS["depth"].run(context_in(scratch))
 
     assert detail == ("MoGe-2 found geometry at 4,093 of 4,096 pixels; trained 30 iterations with "
-                      "depth priors, from 133 back-projected and 200 sparse splats, to 333 splats, "
+                      "depth priors, from 21 back-projected and 200 sparse splats, to 221 splats, "
                       "and the PLY check passed")
     assert (scratch / "train.ply").is_file()  # in the check's own scratch folder
     # MoGe-2 was loaded from moge_weights, ran once on the image_pixels square made-up image, and

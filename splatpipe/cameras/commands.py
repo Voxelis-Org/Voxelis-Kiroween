@@ -1,40 +1,4 @@
-"""The camera solve's COLMAP command lines: one builder per COLMAP command, each giving the
-ColmapRun that colmap.run_colmap runs.
-
-Paths.of gives every path the step uses, in work/cameras/, work/frames/ and out/, from the three
-folders resolved, so every path on a command line is absolute (Req 2.2). The COLMAP_Folder,
-work/cameras/colmap/, holds the Database, the Calibration_Copy, each mapper's Models, the
-Undistortion's and the Mask_Warp's output, the Mask_Warp's camera line, TMPDIR and the
-Command_Logs (O8).
-
-Each builder gives PROGRAM, the command, its paths, the four log options and
---default_random_seed, then the command's options in the order of its block in
-references/options.md in the colmap-cli skill. Each Fixed_Constant goes where the block has it, at
-its fixed value. Every other option is an Option_Key, at its value in [cameras]: a builder takes
-exactly its command's keys from OPTION_KEYS, each once, so no COLMAP default decides anything
-(Req 2.3, 2.5). format_value writes each value so that COLMAP reads the same value (Req 2.4), and
-the two undistorters take the same eleven undistortion_ keys (Req 8.3).
-
-The Fixed_Constants keep extraction and matching to SIFT and SIFT_BRUTEFORCE on the CPU, with
-loop detection off, so nothing is downloaded and SiftGPU never runs (Req 2.6), and keep both
-mappers' solvers on the CPU (D4, O7). The two Match_Runs differ only in their pairing: the
-Near_Match_Run pairs each Pick with the next near_overlap Picks, and the Far_Match_Run, with
-quadratic_overlap on, with the Picks 2^k ahead for k below far_overlap (Req 4.1 to 4.3, A1). Only
-the Feature_Extraction has options that come and go: --ImageReader.camera_params with the
-Fisheye_Start for RADIAL_FISHEYE (Req 3.3, 3.4), placed where COLMAP's -h lists it, and
---ImageReader.camera_mask_path with the Mask when the Frames_Record has mask_used (Req 3.5, 3.6).
-No builder passes --help, --project_path, --log_path, a GPU index, an image list, a vocabulary
-tree, a --SequentialMatching.loop_detection_* setting, or an ALIKED, LoMa or LightGlue option.
-
-The Feature_Extraction reads the Grey_Copies, and both mappers and the Undistortion read the
-Colour_Picks, which have the same names (Req 1.5). global_mapper reads the database it's given, so
-the solve flow chooses the Calibration_Copy or the Database (Req 6.1, 6.2), and mapper always
-reads the Database (Req 6.6). Each ColmapRun's name, Time_Limit and Time_Limit key, Command_Log,
-working folder and environment come from its command and the Paths.
-
-From splatpipe, this module imports only splatpipe.frames.files and the step's settings,
-frames_input and colmap.
-"""
+"""Build CPU COLMAP command lines for the shared camera solve."""
 
 from __future__ import annotations
 
@@ -50,6 +14,8 @@ from splatpipe.frames.files import GREY, IMAGES, MASK
 
 # The Camera_Model whose camera starts from the Fisheye_Start (D5, D19).
 RADIAL_FISHEYE = "RADIAL_FISHEYE"
+OPENCV_FISHEYE = "OPENCV_FISHEYE"
+FISHEYE_MODELS = (OPENCV_FISHEYE, RADIAL_FISHEYE)
 
 # The Fixed_Constants of the command lines (D4), each as the words it adds. Every command takes
 # the four log options: all of COLMAP's output on stderr, every INFO line, and no colour codes, so
@@ -62,13 +28,11 @@ CAMERA_MODE = ("--camera_mode", "1")
 EXTRACTION_TYPE = ("--FeatureExtraction.type", "SIFT")
 EXTRACTION_GPU = ("--FeatureExtraction.use_gpu", "0")
 # sequential_matcher: SIFT_BRUTEFORCE on the CPU, which needs no model weights, and no loop
-# detection, which would need a vocabulary tree that COLMAP downloads. The Near_Match_Run pairs
-# in a line and the Far_Match_Run by powers of two (D6, A1).
+# detection, which would need a vocabulary tree that COLMAP downloads.
 MATCHING_TYPE = ("--FeatureMatching.type", "SIFT_BRUTEFORCE")
 MATCHING_GPU = ("--FeatureMatching.use_gpu", "0")
 LOOP_DETECTION = ("--SequentialMatching.loop_detection", "0")
-NEAR_PAIRING = ("--SequentialMatching.quadratic_overlap", "0")
-FAR_PAIRING = ("--SequentialMatching.quadratic_overlap", "1")
+QUADRATIC_PAIRING = ("--SequentialMatching.quadratic_overlap", "1")
 # global_mapper and mapper: the build has no CUDA, so the solvers run on the CPU, and bundle
 # adjustment uses Ceres, COLMAP 4.2.1's only backend that needs no CUDA (O7).
 GLOBAL_POSITIONING_GPU = ("--GlobalMapper.gp_use_gpu", "0")
@@ -152,18 +116,15 @@ def fisheye_start(width: int, height: int, fov_degrees: float) -> tuple[float, .
 
 def feature_extractor(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
                       env: Mapping[str, str]) -> ColmapRun:
-    """The Feature_Extraction: SIFT on the Grey_Copies, work/frames/grey/, into a new Database,
-    with one camera of the Camera_Model for every Pick (Req 1.5, 3.1, 3.2).
-
-    For RADIAL_FISHEYE, --ImageReader.camera_params gives the camera the Fisheye_Start of the
-    Pick_Size, joined with commas. For RADIAL it's left out, so the focal length f starts from
-    --ImageReader.default_focal_length_factor (Req 3.3, 3.4). With mask_used,
-    --ImageReader.camera_mask_path gives the Mask, work/frames/mask.png, and without it, it's left
-    out (Req 3.5, 3.6).
-    """
+    """Extract CPU SIFT on the equalized greys using one shared camera."""
     camera_params: tuple[str, ...] = ()
-    if cfg.camera_model == RADIAL_FISHEYE:
-        start = fisheye_start(frames.pick_width, frames.pick_height, cfg.fisheye_fov_degrees)
+    width, height = frames.pick_width, frames.pick_height
+    if cfg.camera_model in FISHEYE_MODELS:
+        if cfg.camera_model == OPENCV_FISHEYE:
+            focal = width * cfg.fisheye_focal_width_ratio
+            start: tuple[float, ...] = (focal, focal, width / 2, height / 2, 0.0, 0.0, 0.0, 0.0)
+        else:
+            start = fisheye_start(width, height, cfg.fisheye_fov_degrees)
         camera_params = ("--ImageReader.camera_params", ",".join(map(format_value, start)))
     mask: tuple[str, ...] = ()
     if frames.mask_used:
@@ -177,26 +138,16 @@ def feature_extractor(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
                "--FeatureExtraction.num_threads": EXTRACTION_GPU})
 
 
-def sequential_matcher(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str], *,
-                       far: bool) -> ColmapRun:
-    """The Near_Match_Run, or the Far_Match_Run when `far` is True, on the Database (Req 4.1 to
-    4.3).
-
-    The Near_Match_Run pairs each Pick with the next near_overlap Picks, with quadratic_overlap 0.
-    The Far_Match_Run pairs each Pick with the Picks 2^k ahead for k below far_overlap, with
-    quadratic_overlap 1, and COLMAP matches only the pairs the Database doesn't hold yet. Every
-    other option is the same in both runs.
-    """
-    overlap = cfg.far_overlap if far else cfg.near_overlap
-    pairing = FAR_PAIRING if far else NEAR_PAIRING
+def sequential_matcher(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str]) -> ColmapRun:
+    """The one matching pass on the Database: CPU SIFT_BRUTEFORCE, sequential pairs with
+    quadratic overlap and no loop detection."""
+    overlap = ("--SequentialMatching.overlap", format_value(cfg.near_overlap))
     return _colmap_run(
-        cfg, paths, env, command="sequential_matcher",
-        name="sequential_matcher_far" if far else "sequential_matcher_near",
+        cfg, paths, env, command="sequential_matcher", name="sequential_matcher",
         path_options=(("--database_path", paths.database),),
         after={"--default_random_seed": MATCHING_TYPE,
                "--FeatureMatching.num_threads": MATCHING_GPU,
-               "--TwoViewGeometry.random_seed": ("--SequentialMatching.overlap",
-                                                 format_value(overlap), *pairing),
+               "--TwoViewGeometry.random_seed": (*overlap, *QUADRATIC_PAIRING),
                "--SequentialMatching.expand_rig_images": LOOP_DETECTION})
 
 
@@ -212,7 +163,8 @@ def view_graph_calibrator(cfg: CamerasSettings, paths: Paths,
 def global_mapper(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str],
                   database: Path) -> ColmapRun:
     """The Global_Run on `database`, which the solve flow chooses: the Calibration_Copy for
-    RADIAL, or the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9).
+    the perspective models, OPENCV and RADIAL, or the Database for the fisheye models (Req 6.1,
+    6.2, O9).
 
     It reads the Colour_Picks, work/frames/images/, for the points' colours, and writes its
     Models into colmap/global/ (Req 1.5).

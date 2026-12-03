@@ -83,12 +83,14 @@ class OptionKey:
 class CamerasSettings:
     """The checked settings of [cameras] and its Preset table, each value as Config gave it."""
 
-    camera_model: str  # the Camera_Model, "RADIAL" or "RADIAL_FISHEYE", also in options (D19)
+    camera_model: str
     fisheye_fov_degrees: float  # the field of view the Fisheye_Start works from (O2)
-    near_overlap: int  # the Preset_Setting, from [cameras.<preset>], for the Near_Match_Run
-    far_overlap: int  # --SequentialMatching.overlap of the Far_Match_Run (O4)
+    fisheye_focal_width_ratio: float
+    near_overlap: int
     min_placed_frames: int  # the Placed_Check's fewest Placed_Frames (D9)
     min_placed_share: float  # the Placed_Check's smallest share of the Picks (D9)
+    covisibility_min_shared_points: int  # points that link two images in the diagnostics
+    max_focal_aspect_deviation: float  # how far fx / fy may stray from 1 before a warning
     level: LevelSettings  # up_agreement, heading_min_degrees, the two axis point shares
     min_highest_ray_degrees: float  # the minimum upward coverage before a warning
     timeouts: Mapping[str, float]  # each COLMAP command's Time_Limit in seconds, by command
@@ -159,7 +161,7 @@ _FEATURE_EXTRACTOR = (
      _names("l1_root", "l2")),
     # The one Option_Key whose key breaks the naming rule, and whose value isn't options.md's
     # (Req 12.2, 12.3).
-    ("camera_model", "--ImageReader.camera_model", _names("RADIAL", "RADIAL_FISHEYE")),
+    ("camera_model", "--ImageReader.camera_model", _names("OPENCV", "OPENCV_FISHEYE", "RADIAL", "RADIAL_FISHEYE")),
     ("image_reader_existing_camera_id", "--ImageReader.existing_camera_id",
      _WHOLE_MINUS_ONE_OR_ABOVE_ZERO),
     ("image_reader_default_focal_length_factor", "--ImageReader.default_focal_length_factor",
@@ -402,12 +404,17 @@ OPTION_KEYS: tuple[OptionKey, ...] = (
 # config.toml's order.
 _SHARED: dict[str, Range] = {
     "fisheye_fov_degrees": _ABOVE_ZERO_TO_360,
-    "far_overlap": _WHOLE_ABOVE_ZERO,
+    "fisheye_focal_width_ratio": _ABOVE_ZERO,
     "min_placed_frames": _WHOLE_ABOVE_ZERO,
     "min_placed_share": _ZERO_TO_ONE,
+    "covisibility_min_shared_points": _WHOLE_ABOVE_ZERO,
+    "max_focal_aspect_deviation": _ABOVE_ZERO,
     "up_agreement": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_eigen_share": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_front_share": _ZERO_TO_ONE,
+    "axis_point_min_points": _WHOLE_ABOVE_ZERO,
+    "axis_point_extent_trim_percent": Range("number", "a number from 0 to 50", lambda v: 0 <= v <= 50),
+    "axis_point_extent_margin": _ZERO_TO_ONE,
     "heading_min_degrees": _ABOVE_ZERO_BELOW_90,
     "min_highest_ray_degrees": _DEGREES_ZERO_TO_180,
     **{key: _ABOVE_ZERO for key in TIMEOUT_KEYS.values()},  # the Time_Limits, in seconds
@@ -456,9 +463,11 @@ def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> Cam
         camera_model=options["camera_model"],
         fisheye_fov_degrees=values["fisheye_fov_degrees"],
         near_overlap=near_overlap,
-        far_overlap=values["far_overlap"],
+        fisheye_focal_width_ratio=values["fisheye_focal_width_ratio"],
         min_placed_frames=values["min_placed_frames"],
         min_placed_share=values["min_placed_share"],
+        covisibility_min_shared_points=values["covisibility_min_shared_points"],
+        max_focal_aspect_deviation=values["max_focal_aspect_deviation"],
         level=_level(values),
         min_highest_ray_degrees=values["min_highest_ray_degrees"],
         timeouts={command: values[key] for command, key in TIMEOUT_KEYS.items()},
@@ -473,7 +482,10 @@ def _level(values: Mapping[str, Any]) -> LevelSettings:
     return LevelSettings(up_agreement=values["up_agreement"],
                          heading_min_degrees=values["heading_min_degrees"],
                          axis_point_min_eigen_share=values["axis_point_min_eigen_share"],
-                         axis_point_min_front_share=values["axis_point_min_front_share"])
+                         axis_point_min_front_share=values["axis_point_min_front_share"],
+                         axis_point_min_points=values["axis_point_min_points"],
+                         axis_point_extent_trim_percent=values["axis_point_extent_trim_percent"],
+                         axis_point_extent_margin=values["axis_point_extent_margin"])
 
 
 def _checked(settings: Mapping[str, Any], key: str, table: str, rng: Range,

@@ -253,3 +253,72 @@ def test_build_scene_gives_one_view_per_image_in_file_order_and_the_near_plane(
         for angle in ARC_ANGLES)
     assert scene.median_depth == pytest.approx(depth, rel=1e-12)
     assert scene.near_plane == pytest.approx(settings.near_plane_factor * depth, rel=1e-12)
+
+def test_scene_extent_ignores_a_stray_camera_before_recomputing_the_mean() -> None:
+    centres = np.array([[-1., 0., 0.], [0., 0., 0.], [2., 0., 0.], [1000., 0., 0.]])
+    assert scene_extent(centres, 1.1) == pytest.approx(1.1 * (2 - 1 / 3))
+
+
+# The stray-camera rule, the sampled Median_Scene_Depth and evenly_spaced.
+
+from hypothesis import given  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+from hypothesis.extra.numpy import arrays  # noqa: E402
+
+from splatpipe.train.scene import evenly_spaced  # noqa: E402
+
+def _median_spread(centres: np.ndarray) -> float:
+    return float(np.median(np.linalg.norm(centres - np.median(centres, axis=0), axis=1)))
+
+
+# Centres whose median spread is far from 0, so with a huge outlier factor none is ever stray.
+CENTRES = arrays(np.float64, st.tuples(st.integers(3, 12), st.just(3)),
+                 elements=st.floats(-10, 10)).filter(lambda c: _median_spread(c) > 1e-3)
+
+
+def test_evenly_spaced_keeps_short_inputs_and_truncates_linspace_positions() -> None:
+    values = np.arange(10) * 10
+    assert evenly_spaced(values, 10) is values
+    assert evenly_spaced(values, 4).tolist() == [0, 30, 60, 90]
+    assert evenly_spaced(values, 1).tolist() == [0]
+
+
+@given(count=st.integers(0, 200), cap=st.integers(1, 50))
+def test_evenly_spaced_gives_at_most_cap_entries_in_order_ending_at_both_ends(count, cap) -> None:
+    picked = evenly_spaced(np.arange(count), cap)
+    assert len(picked) == min(count, cap)
+    assert (np.diff(picked) > 0).all()
+    if count and cap > 1:
+        assert picked[0] == 0 and picked[-1] == count - 1
+
+
+@given(centres=CENTRES, shift=arrays(np.float64, 3, elements=st.floats(-1e3, 1e3)),
+       scale=st.floats(0.1, 10))
+def test_scene_extent_moves_with_the_cameras_and_scales_with_them(centres, shift,
+                                                                  scale) -> None:
+    # A huge outlier factor keeps every camera, so rounding can't move one across the stray
+    # limit; the stray rule has its own tests.
+    keep_all = 1e9
+    extent = scene_extent(centres, EXTENT_FACTOR, keep_all)
+    assert extent > 0
+    assert scene_extent(centres + shift, EXTENT_FACTOR, keep_all) == pytest.approx(extent,
+                                                                                 rel=1e-6)
+    assert scene_extent(centres * scale, EXTENT_FACTOR, keep_all) == pytest.approx(
+        extent * scale, rel=1e-9)
+
+
+def test_scene_extent_keeps_every_camera_when_their_median_spread_is_0() -> None:
+    """Three cameras in one place and one far off: the median spread is 0, so nothing is
+    stray and the far camera sets the radius."""
+    centres = np.array([[0.0, 0, 0], [0, 0, 0], [0, 0, 0], [4, 0, 0]])
+    assert scene_extent(centres, 1.0) == pytest.approx(3.0)
+
+
+def test_median_scene_depth_samples_at_most_the_caps() -> None:
+    """With caps of 3 points and 2 cameras, only points 0, 2 and 4 and the first and last camera
+    count."""
+    near, far = pose(np.eye(3), (0.0, 0.0, 0.0)), pose(np.eye(3), (0.0, 0.0, 10.0))
+    matrices = np.stack([near, far, far])
+    points = np.array([[0.0, 0, 1], [0, 0, 100], [0, 0, 3], [0, 0, 100], [0, 0, 5]])
+    assert median_scene_depth(matrices, points, max_points=3, max_cameras=2) == (3 + 13) / 2
+    assert median_scene_depth(matrices[:1], points) == 5.0  # every point: 1, 3, 5, 100, 100

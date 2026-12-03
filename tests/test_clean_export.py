@@ -69,6 +69,7 @@ def test_the_argument_list_runs_the_repos_cli_with_the_presets_values(
                     "-w", "-g", "cpu", "-i", str(CLEAN_PRESETS[preset]["sh_iterations"]),
                     "--max-workers", str(WORKERS),
                     str(source),
+                    "--filter-value", "opacity,gte,0.05",
                     "-H", str(CLEAN_PRESETS[preset]["sog_sh_bands"]),
                     str(target)]
     # No option that needs a GPU, and no output but the .sog (Req 5.7, 10.9).
@@ -380,3 +381,29 @@ def test_the_real_splat_transform_makes_a_zip_whose_meta_json_says_version_2(
     with zipfile.ZipFile(tmp_path / TARGET) as sog:
         meta = json.loads(sog.read("meta.json"))
     assert meta["version"] == 2  # splat-transform 3.8.0 writes SOG version 2 (Req 5.1, 9.6)
+
+
+def test_a_sog_min_opacity_of_0_gives_no_opacity_filter() -> None:
+    s = clean_settings(sog_min_opacity=0.0, max_workers=0)
+    argv = splat_transform_argv("node", Path("cli.mjs"), Path("a.ply"), Path("b.sog"), 1, s)
+    assert argv == ["node", "cli.mjs", "-w", "-g", "cpu", "-i", str(s.sh_iterations),
+                    "--max-workers", "0", "a.ply", "-H", "1", "b.sog"]
+
+
+from hypothesis import given, strategies as st  # noqa: E402
+
+
+@given(floor=st.floats(0, 0.99, allow_nan=False), bands=st.integers(0, 3),
+       workers=st.integers(0, 8))
+def test_the_argument_list_keeps_its_order_and_writes_the_floor_as_python_prints_it(
+        floor: float, bands: int, workers: int) -> None:
+    s = clean_settings(sog_min_opacity=floor, max_workers=workers)
+    argv = splat_transform_argv("node", Path("cli.mjs"), Path("in.ply"), Path("out.sog"),
+                                bands, s)
+    head = ["node", "cli.mjs", "-w", "-g", "cpu", "-i", str(s.sh_iterations),
+            "--max-workers", str(workers), "in.ply"]
+    tail = ["-H", str(bands), "out.sog"]
+    middle = [] if floor == 0 else ["--filter-value", f"opacity,gte,{floor!r}"]
+    assert argv == head + middle + tail
+    if floor:
+        assert float(argv[argv.index("--filter-value") + 1].split(",")[2]) == floor

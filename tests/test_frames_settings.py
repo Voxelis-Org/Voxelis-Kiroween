@@ -26,24 +26,29 @@ PRESET_NAMES = ("fast", "default", "quality")
 # The 22 Shared_Settings of the real [frames] with the values of Req 9.2, each an int or a float
 # as Req 9.2 writes it.
 REAL_SHARED = {
+    "selection": "site_clean",
+    "pick_budget": "duration",
     "score_width": 320,
     "tonemap_npl": 100,
     "tonemap_desat": 0.0,
     "still_motion": 1.0,
     "motion_window_seconds": 1,
-    "min_still_seconds": 2,
-    "blip_seconds": 0.5,
+    "min_moving_seconds": 2,
     "jolt_ratio": 0.6,
     "jolt_window_seconds": 1,
     "mask_samples": 240,
+    "mask_min_samples": 20,
+    "mask_min_std": 3.0,
+    "mask_open_radius": 1,
+    "mask_dilate_px": 2,
     "mask_ratio": 0.2,
     "mask_min_coverage": 0.002,
     "mask_max_coverage": 0.25,
     "jpeg_quality": 95,
     "long_edge": 1600,
-    "seconds_per_pick": 2,
-    "max_picks": 400,
-    "min_picks": 30,
+    "seconds_per_pick": 0.8,
+    "min_picks": 20,
+    "warn_gap_seconds": 2.5,
     "min_vcpus": 16,
     "min_memory_gb": 16,
     "ffmpeg_timeout_seconds": 1800,
@@ -51,6 +56,7 @@ REAL_SHARED = {
 }
 # The Preset_Setting base_picks in each Preset table of the real [frames] (Req 9.3).
 REAL_BASE_PICKS = {"fast": 120, "default": 150, "quality": 200}
+REAL_MAX_PICKS = {"fast": 220, "default": 300, "quality": 400}
 # The test config's base_picks in each Preset table, as tests/conftest.py writes them.
 TEST_BASE_PICKS = {"fast": 2, "default": 3, "quality": 4}
 
@@ -64,16 +70,21 @@ ZERO_TO_1 = "a number from 0 to 1"
 
 # Every key of [frames] and its Preset tables, with what its value must be (Req 9.6).
 KINDS = {
+    "selection": '"site_clean"',
+    "pick_budget": '"duration" or "site_cap"',
     "score_width": WHOLE_ABOVE_0,
     "tonemap_npl": ABOVE_0,
     "tonemap_desat": ZERO_OR_MORE,
     "still_motion": ABOVE_0,
     "motion_window_seconds": ABOVE_0,
-    "min_still_seconds": ABOVE_0,
-    "blip_seconds": ABOVE_0,
+    "min_moving_seconds": ABOVE_0,
     "jolt_ratio": ZERO_TO_1,
     "jolt_window_seconds": ABOVE_0,
     "mask_samples": WHOLE_2_OR_MORE,
+    "mask_min_samples": WHOLE_2_OR_MORE,
+    "mask_min_std": ZERO_OR_MORE,
+    "mask_open_radius": "a whole number of 0 or more",
+    "mask_dilate_px": "a whole number of 0 or more",
     "mask_ratio": ZERO_TO_1,
     "mask_min_coverage": ZERO_TO_1,
     "mask_max_coverage": ZERO_TO_1,
@@ -82,6 +93,7 @@ KINDS = {
     "seconds_per_pick": ABOVE_0,
     "max_picks": WHOLE_ABOVE_0,
     "min_picks": WHOLE_ABOVE_0,
+    "warn_gap_seconds": ABOVE_0,
     "min_vcpus": WHOLE_ABOVE_0,
     "min_memory_gb": WHOLE_ABOVE_0,
     "ffmpeg_timeout_seconds": ABOVE_0,
@@ -92,6 +104,9 @@ KINDS = {
 # range at each of its ends, and a value of the wrong type, a float for a whole number and text
 # for a number.
 WRONG_VALUES = {
+    '"site_clean"': [True, "other", 0],
+    '"duration" or "site_cap"': [True, "other", 0],
+    "a whole number of 0 or more": [True, -1, 0.5],
     WHOLE_ABOVE_0: [True, 0, 1.5],
     WHOLE_2_OR_MORE: [True, 1, 2.5],
     WHOLE_1_TO_100: [True, 0, 101, 95.0],
@@ -109,7 +124,7 @@ def typed(table: Mapping[str, Any]) -> dict[str, tuple[type, Any]]:
 
 def table_of(key: str, preset: str) -> str:
     """The table that holds `key`: [frames.<preset>] for base_picks, else [frames]."""
-    return f"[frames.{preset}]" if key == "base_picks" else "[frames]"
+    return f"[frames.{preset}]" if key in ("base_picks", "max_picks") else "[frames]"
 
 
 def frames_settings(preset: str = "fast", **changes: Any) -> StepSettings:
@@ -140,14 +155,15 @@ def test_the_real_frames_section_has_exactly_the_22_shared_settings_and_base_pic
     shared = {key: value for key, value in section.items() if key not in tables}
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2
     assert {name: typed(table) for name, table in tables.items()} == {
-        preset: typed({"base_picks": base_picks})
+        preset: typed({"base_picks": base_picks, "max_picks": REAL_MAX_PICKS[preset]})
         for preset, base_picks in REAL_BASE_PICKS.items()}  # Req 9.1, 9.3
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
 def test_the_real_frames_section_loads_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("frames", preset)
-    assert settings == {**REAL_SHARED, "base_picks": REAL_BASE_PICKS[preset]}
+    assert settings == {**REAL_SHARED, "base_picks": REAL_BASE_PICKS[preset],
+                        "max_picks": REAL_MAX_PICKS[preset]}
     assert read(settings).base_picks == REAL_BASE_PICKS[preset]
 
 
@@ -171,7 +187,7 @@ def test_a_wrong_value_is_refused_naming_the_key_its_table_and_what_it_must_be(
 EDGE_VALUES = [
     pytest.param({"jpeg_quality": 1}, id="jpeg_quality 1"),
     pytest.param({"jpeg_quality": 100}, id="jpeg_quality 100"),
-    pytest.param({"mask_samples": 2}, id="mask_samples 2"),
+    pytest.param({"mask_samples": 2, "mask_min_samples": 2}, id="mask_samples 2"),
     pytest.param({"jolt_ratio": 0}, id="jolt_ratio 0"),
     pytest.param({"jolt_ratio": 1}, id="jolt_ratio 1"),
     pytest.param({"mask_ratio": 0}, id="mask_ratio 0"),
@@ -215,13 +231,15 @@ CROSS_CHECKS = [
     pytest.param("mask_min_coverage", 0.3, "mask_max_coverage", 0.125, id="mask coverages"),
     pytest.param("min_picks", 37, "base_picks", 36, id="min_picks above base_picks"),
     pytest.param("base_picks", 56, "max_picks", 55, id="base_picks above max_picks"),
+    pytest.param("mask_min_samples", 241, "mask_samples", 240, id="sample floor above cap"),
 ]
 
 
 @pytest.mark.parametrize(("low", "low_value", "high", "high_value"), CROSS_CHECKS)
 def test_a_cross_check_names_both_settings_and_their_values(
         low: str, low_value: object, high: str, high_value: object) -> None:
-    message = refusal(frames_settings(**{low: low_value, high: high_value}))
+    message = refusal(frames_settings(**({"base_picks": 100} if high == "max_picks" else {})
+                                      | {low: low_value, high: high_value}))
     assert f"{low} in {table_of(low, 'fast')} is {low_value!r}" in message
     assert f"{high} in {table_of(high, 'fast')}, which is {high_value!r}" in message
 
@@ -258,7 +276,7 @@ def test_read_settings_on_the_test_config_gives_the_presets_base_picks_and_float
 # What set_frames can change: a Shared_Setting, which every Preset reads, or base_picks for one
 # Preset, which only that Preset reads. Each with the change each Preset then sees.
 FRAMES_CHANGES = [
-    pytest.param({"mask_samples": 3}, {preset: {"mask_samples": 3} for preset in PRESET_NAMES},
+    pytest.param({"mask_samples": 30}, {preset: {"mask_samples": 30} for preset in PRESET_NAMES},
                  id="a shared setting"),
     pytest.param({"base_picks": {"default": 50}},
                  {"fast": {}, "default": {"base_picks": 50}, "quality": {}},

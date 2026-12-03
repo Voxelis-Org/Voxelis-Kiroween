@@ -166,11 +166,11 @@ from splatpipe.train.deadline import CAP_DEADLINE_ENV, read_cap_deadline
 
 # The runs of a done run, by their names, which are also the names of their timings and of their
 # Command_Logs.
-EXTRACT, NEAR, FAR = "feature_extractor", "sequential_matcher_near", "sequential_matcher_far"
+EXTRACT, MATCH = "feature_extractor", "sequential_matcher"
 CALIBRATE, GLOBAL, INCREMENTAL = "view_graph_calibrator", "global_mapper", "mapper"
 UNDISTORT, WARP = "image_undistorter", "image_undistorter_standalone"
 # The runs for RADIAL when the Global_Run passes, in order, without the Mask_Warp.
-RADIAL_RUNS = (EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, UNDISTORT)
+PERSPECTIVE_RUNS = (EXTRACT, MATCH, CALIBRATE, GLOBAL, UNDISTORT)
 # The stage timings of a done run (Req 13.2).
 STAGES = ("matching", "mapping", "undistortion", "levelling", "writing")
 # The COLMAP commands that write Models.
@@ -189,8 +189,12 @@ TWO_MODEL_COUNTS = [{"number": 0, "placed_frames": 2}, {"number": 1, "placed_fra
 SOLVE_FIELDS = ("camera_model", "calibration_ran", "calibration_failure", "mapper",
                 "fallback_reason", "models", "final_model", "mean_reprojection_error", "levelled",
                 "level_reason", "mean_up_length", "scene_centre", "heading_camera", "rotation",
-                "translation")
-LEVEL_FIELDS = SOLVE_FIELDS[SOLVE_FIELDS.index("levelled"):]
+                "translation", "registered_share", "unregistered_runs", "camera_spread",
+                "covisibility_components", "largest_covisibility_component",
+                "covisibility_min_shared_points", "consecutive_shared_points", "focal_aspect")
+LEVEL_FIELDS = SOLVE_FIELDS[SOLVE_FIELDS.index("levelled"):SOLVE_FIELDS.index("translation") + 1]
+# The solve diagnostics of solve.json, after the Level_Move's fields.
+DIAGNOSTIC_FIELDS = SOLVE_FIELDS[SOLVE_FIELDS.index("translation") + 1:]
 # The Level_Move when the Levelling keeps the COLMAP_Frame: the identity and zeros.
 IDENTITY = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 ZERO = [0.0, 0.0, 0.0]
@@ -426,7 +430,7 @@ def test_the_work_folder_holds_the_designs_layout_and_an_undistorted_image_per_p
         assert (done.work / "images" / name).read_bytes() == undistorted.read_bytes()
     # The runs, in order, with the Mask_Warp only with the Mask, and in colmap/logs/ a
     # Command_Log for each, named after it.
-    runs = [*RADIAL_RUNS, *([WARP] if mask_used else [])]
+    runs = [*PERSPECTIVE_RUNS, *([WARP] if mask_used else [])]
     assert [run.name for run in fake.runs] == runs
     logs = done.colmap / "logs"
     assert names_in(logs) == sorted(f"{name}.log" for name in runs)
@@ -472,12 +476,15 @@ def test_sparse_holds_the_undistorted_model_moved_by_the_level_move_in_the_three
     assert names_in(done.work / "sparse") == sorted(FILES)
     levelled, undistorted = done.levelled(), done.undistorted()
     # One PINHOLE camera, the Undistorted_Camera, which every image uses (Req 10.6). From the
-    # Final_Model's RADIAL camera, with its one f, the Undistortion gives fx = fy (F18, D19).
+    # Final_Model's OPENCV camera, with its own fx and fy, the Undistortion keeps both, so they
+    # may differ.
     assert levelled.cameras == undistorted.cameras
     (camera,) = levelled.cameras
     assert CAMERA_MODELS[camera.model_id][0] == "PINHOLE"
     fx, fy, _, _ = camera.params
-    assert fx == fy
+    (final,) = read_model(done.colmap / "global" / "0").cameras
+    assert (fx, fy) == tuple(final.params[:2])
+    assert fx != fy
     assert {image.camera_id for image in levelled.images} == {camera.camera_id}
     # Each Placed_Frame with the Undistorted_Model's image id, camera id, name and 2D points, and
     # every point with its id, colour, error and track (Req 10.7, 10.8).
@@ -541,14 +548,14 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
     fake = fake_colmap()
     done = run_done(job_id)
     # The Final_Model is the Global_Run's Model 0. Its camera, as it holds it before the
-    # Undistortion, is the mappers' RADIAL camera at the Pick_Size, with its five parameters f,
-    # cx, cy, k1 and k2, not the Undistorted_Camera.
+    # Undistortion, is the mappers' OPENCV camera at the Pick_Size, with its eight parameters
+    # fx, fy, cx, cy, k1, k2, p1 and p2, not the Undistorted_Camera.
     (camera,) = read_model(done.colmap / "global" / "0").cameras
-    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("RADIAL", 16, 12)
-    assert len(camera.params) == 5
+    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("OPENCV", 16, 12)
+    assert len(camera.params) == 8
     # The camera line, written here: mask.png, the model, the size, then each parameter as repr
     # writes it, which reads back as the same double (F8).
-    line = " ".join(["mask.png", "RADIAL", str(camera.width), str(camera.height),
+    line = " ".join(["mask.png", "OPENCV", str(camera.width), str(camera.height),
                      *(repr(param) for param in camera.params)]) + "\n"
     camera_file = done.colmap / "mask_camera.txt"
     assert camera_file.read_text(encoding="utf-8") == line
@@ -570,13 +577,13 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
 SOLVE_RUNS = [
     pytest.param(
         TWO_MODELS, (0.25, NO_ERROR, 0.75, NO_ERROR),
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": None,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": None,
          "mapper": "global", "fallback_reason": None, "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": 0.5},
         id="the global mapper with two errors of -1"),
     pytest.param(
         {"calibration": "rejected", "incremental_models": (2, 6)}, (NO_ERROR,) * 4,
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": REJECTED,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": REJECTED,
          "mapper": "incremental", "fallback_reason": REJECTED, "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": None},
         id="the fallback with every error -1"),
@@ -600,6 +607,20 @@ def test_solve_json_and_cameras_json_hold_every_field_of_the_designs_tables(
     # so true isn't 1 and 1 isn't 1.0.
     assert list(record) == list(SOLVE_FIELDS)
     assert json.dumps({key: record[key] for key in solved}) == json.dumps(solved)
+    # The Kept_Model places Picks 2 to 7, so the share is 6 of 8 and Picks 0 and 1 are one
+    # unregistered run, with the capture-time gaps from Pick 0 to Pick 2. The co-visibility graph
+    # counts its components with the config's shared-point floor.
+    assert record["registered_share"] == len(PLACED) / PICKS
+    (run,) = record["unregistered_runs"]
+    assert (run["first"], run["last"], run["count"]) == ("000000.jpg", "000001.jpg", 2)
+    assert [(gap["from"], gap["to"]) for gap in run["gaps"]] == [
+        ("000000.jpg", "000001.jpg"), ("000001.jpg", "000002.jpg")]
+    assert all(type(gap["seconds"]) is float and gap["seconds"] > 0 for gap in run["gaps"])
+    assert type(record["camera_spread"]) is float and record["camera_spread"] > 0
+    assert type(record["covisibility_components"]) is int
+    assert 1 <= record["covisibility_components"] <= len(PLACED)
+    assert (record["covisibility_min_shared_points"]
+            == REAL_CAMERAS["covisibility_min_shared_points"])
     # The cameras agree, so the Levelling moved the scene. The Heading_Camera is the first
     # Placed_Frame by Pick_Number, though images.bin lists it last, and the views spread too
     # little for a well defined Axis_Point, so the Scene_Centre is the Point_Median.
@@ -633,12 +654,12 @@ def test_solve_json_and_cameras_json_hold_every_field_of_the_designs_tables(
 # Each run's settings for set_cameras, whether the Job uses the Mask, its FakeColmap script, the
 # runs it makes in order, its fallback_ran, and the warnings that apply.
 REPORT_RUNS = [
-    pytest.param({}, False, {}, RADIAL_RUNS, 0, [LOOK_UP_WARNING], id="the global mapper"),
+    pytest.param({}, False, {}, PERSPECTIVE_RUNS, 0, [LOOK_UP_WARNING], id="the global mapper"),
     pytest.param({}, True, {"global_models": None},
-                 (EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, INCREMENTAL, UNDISTORT, WARP), 1,
+                 (EXTRACT, MATCH, CALIBRATE, GLOBAL, INCREMENTAL, UNDISTORT, WARP), 1,
                  [NO_MODEL_WARNING, LOOK_UP_WARNING], id="the fallback with the mask"),
     pytest.param({"camera_model": "RADIAL_FISHEYE"}, False, {},
-                 (EXTRACT, NEAR, FAR, GLOBAL, UNDISTORT), 0, [FISHEYE_WARNING, LOOK_UP_WARNING],
+                 (EXTRACT, MATCH, GLOBAL, UNDISTORT), 0, [FISHEYE_WARNING, LOOK_UP_WARNING],
                  id="the fisheye camera"),
 ]
 
@@ -661,10 +682,28 @@ def test_the_report_holds_every_count_as_an_int_the_timings_of_what_ran_and_the_
     # Every count of Req 13.1, each an int. The run that made the Final_Model wrote one Model,
     # which places all 8 Picks with the fake's points, and the cameras agree, so the Levelling
     # moved the scene (Req 13.1, 13.4).
+    record = done.solve_record()
     assert report["counts"] == {"picks": PICKS, "placed_frames": PICKS,
                                 "points3d": len(WALK_POINTS), "models_found": 1,
                                 "fallback_ran": fallback_ran, "kept_from_global": 1 - fallback_ran,
-                                "levelled": 1}
+                                "levelled": 1,
+                                # The diagnostics, as whole numbers, matching solve.json.
+                                "registered_share_basis_points": 10_000, "unregistered_runs": 0,
+                                "max_unregistered_run_picks": 0,
+                                "covisibility_components": record["covisibility_components"],
+                                "mean_reprojection_error_millipixels":
+                                    round(record["mean_reprojection_error"] * 1000),
+                                "camera_spread_milliunits": round(record["camera_spread"] * 1000),
+                                "largest_covisibility_component":
+                                    record["largest_covisibility_component"],
+                                "min_consecutive_shared_points":
+                                    min(record["consecutive_shared_points"]),
+                                "median_consecutive_shared_points":
+                                    round(float(np.median(record["consecutive_shared_points"]))),
+                                "weak_consecutive_pairs": sum(
+                                    1 for count in record["consecutive_shared_points"]
+                                    if count < REAL_CAMERAS["covisibility_min_shared_points"]),
+                                "focal_aspect_millis": round(record["focal_aspect"] * 1000)}
     assert all(type(value) is int for value in report["counts"].values())
     # A timing for each COLMAP_Command that ran, named after its run, and for each stage, each a
     # float of seconds (Req 13.2, 13.4).
@@ -841,7 +880,7 @@ def test_an_earlier_cameras_json_is_gone_before_the_first_colmap_command_runs(
     done = run_done(job_id)
     # The step removed it as it started, so it was gone when each COLMAP_Command ran, and the done
     # run wrote its own Viewer_Cameras, last of all (Req 11.8, 11.10).
-    assert there == [False] * len(RADIAL_RUNS)
+    assert there == [False] * len(PERSPECTIVE_RUNS)
     assert list(done.viewer()) == ["camera", "levelled", "frames"]
 
 
@@ -971,7 +1010,7 @@ def test_with_a_cap_deadline_every_colmap_command_gets_the_seconds_left_and_the_
     # Every COLMAP_Command ran, both undistorters included. Fewer seconds were left than each one's
     # Time_Limit key gives, so each got the seconds left as its Time_Limit and the Cap_Deadline as
     # its capped_at (Req 17.3, C13).
-    assert [run.name for run in fake.runs] == [*RADIAL_RUNS, WARP]
+    assert [run.name for run in fake.runs] == [*PERSPECTIVE_RUNS, WARP]
     for run in fake.runs:
         assert keys[run.timeout_key] > LEFT, run.name
         assert (run.timeout_seconds, run.capped_at) == (LEFT, CAP_DEADLINE), run.name
@@ -984,7 +1023,7 @@ def test_without_a_cap_deadline_every_colmap_command_gets_its_time_limit_keys_va
     run_done(job_id)
     keys = load_config().step_settings("cameras", "fast")
     # No cap: each COLMAP_Command got its Time_Limit key's value, with no capped_at (Req 17.4).
-    assert [run.name for run in fake.runs] == [*RADIAL_RUNS, WARP]
+    assert [run.name for run in fake.runs] == [*PERSPECTIVE_RUNS, WARP]
     for run in fake.runs:
         assert (run.timeout_seconds, run.capped_at) == (keys[run.timeout_key], None), run.name
 
@@ -1002,16 +1041,16 @@ def test_a_placed_failure_runs_no_undistorter_and_leaves_no_solve_json_or_camera
     failed = run_failed(job_id)
     assert failed.readable == placed_failure(3, PICKS, NEEDED)  # Req 7.3
     # The Placed_Failure comes before the Undistortion, so neither undistorter ran (Req 7.2).
-    assert [run.name for run in fake.runs] == [EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, INCREMENTAL]
+    assert [run.name for run in fake.runs] == [EXTRACT, MATCH, CALIBRATE, GLOBAL, INCREMENTAL]
     assert failed.records_left() == []  # Req 11.6, 11.10, 16.11
 
 
 # Each flag of the fake image_undistorter, and what the Readable_Error says the Undistortion got
-# wrong (Req 8.2). A camera that isn't PINHOLE, the RADIAL camera kept as it was, also gets C8's
+# wrong (Req 8.2). A camera that isn't PINHOLE, the OPENCV camera kept as it was, also gets C8's
 # words: COLMAP keeps a camera's own model when its distortion came out as 0.
 KEPT_MODEL = "COLMAP keeps a camera's own model when the camera's distortion came out as 0."
 UNDISTORTION_FAULTS = [
-    pytest.param("keep_camera_model", ("left the camera as RADIAL", KEPT_MODEL),
+    pytest.param("keep_camera_model", ("left the camera as OPENCV", KEPT_MODEL),
                  id="the camera's own model"),
     pytest.param("second_camera", ("wrote 2 cameras",), id="a second camera"),
     # The Final_Model's last image is Pick 7's.
@@ -1116,14 +1155,17 @@ def test_a_non_zero_exit_of_either_undistorter_fails_with_its_code_last_line_and
         f"COLMAP's {name} stopped with exit code 1 ({line}). Check that COLMAP 4.2.1 is installed "
         f"as .kiro/steering/tech.md says, then run the step again. Its output is in {log}.")
     # Nothing ran after it, so after the Undistortion's exit not even the Mask_Warp.
-    runs = [*RADIAL_RUNS, *([WARP] if name == WARP else [])]
+    runs = [*PERSPECTIVE_RUNS, *([WARP] if name == WARP else [])]
     assert [run.name for run in fake.runs] == runs
     # The report holds the timing of each command that ran, the failing one's included, and of the
     # stages that finished, so not undistortion's, with the counts worked out before (Req 13.3).
     assert sorted(failed.report["timings"]) == sorted([*runs, "matching", "mapping"])
+    # The registration counts come before the Undistortion, so they're there too.
     assert failed.report["counts"] == {"picks": PICKS, "placed_frames": PICKS,
                                        "points3d": len(WALK_POINTS), "models_found": 1,
-                                       "fallback_ran": 0, "kept_from_global": 1}
+                                       "fallback_ran": 0, "kept_from_global": 1,
+                                       "registered_share_basis_points": 10_000,
+                                       "unregistered_runs": 0, "max_unregistered_run_picks": 0}
 
 
 # The CLI (Req 14.2)
@@ -1165,11 +1207,13 @@ VIDEO_PICKS = 5  # the Picks the Frames_Step makes of the video's frames
 
 def video_frames() -> list[tuple[float, np.ndarray]]:
     """The video's 20 frames, as FakeTools takes them: 0.5 s apart from 0 s, each 6 rows of 8
-    pixels. Frame k is a checkerboard of 25 + 10k ± 20, so every frame moves, with the 2 rows of 3
-    pixels at the bottom right at 0 in every frame, a corner stuck to the camera."""
+    pixels. Frame k is a checkerboard of 25 + 10k ± 20, so every frame moves, with the 3 rows of 3
+    pixels at the bottom right at 0 in every frame, a corner stuck to the camera. It's 3 pixels
+    each way so the Mask's 1-pixel opening, which erodes at the frame's edge,
+    keeps it."""
     rows, columns = np.indices(SCORE_SHAPE)
     checkerboard = np.where((rows + columns) % 2 == 0, 20, -20)
-    stuck = (rows >= 4) & (columns >= 5)
+    stuck = (rows >= 3) & (columns >= 5)
     return [(k * 0.5, np.where(stuck, 0, 25 + 10 * k + checkerboard).astype(np.uint8))
             for k in range(20)]
 
@@ -1207,8 +1251,8 @@ def test_run_job_runs_the_frames_step_then_the_cameras_step_and_the_job_is_done(
     summary = run_job(job_id)
     assert summary["status"] == "done", summary["readable_error"]
     assert [(step["step"], step["outcome"]) for step in summary["steps"]] == [
-        ("frames", "done"), ("cameras", "done"), ("depth", "done"), ("train", "done"),
-        ("clean", "done")]
+        ("frames", "done"), ("cameras", "done"), ("depth", "done"), ("refine", "done"),
+        ("train", "done"), ("clean", "done")]
     folder = folder_of(job_id)
     # The Depth_Step read the Cameras_Step's model and fitted a prior to every Placed_Frame.
     depth_report = read_json(folder / "out" / "reports" / "depth.json")

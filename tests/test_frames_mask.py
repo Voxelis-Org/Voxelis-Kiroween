@@ -1,52 +1,4 @@
-"""Tests for splatpipe/frames/mask.py: the Sample_Buffer, the choice of the Mask_Samples, the
-Pixel_Change, the Stuck_Pixels, the choice of the Mask and the Mask image. The memory test also
-runs scores.py's Scorer, because the Score_Pass gives each frame to both.
-
-Every frame is a tiny uint8 numpy array built here, so no test needs a video or ffmpeg. The
-Sample_Buffer tests feed it frames that are each a new array, and check that the Mask_Samples are
-the very arrays it was fed.
-
-The memory test feeds 20,000 new 4 × 4 frames, one at a time, to a Scorer and then to a
-SampleBuffer with mask_samples = 3, as the Score_Pass's on_frame does. The test keeps only a
-weakref to each frame. CPython frees an array as soon as nothing refers to it, so a frame's
-weakref is dead once the Scorer and the buffer have both let it go, with no need for the garbage
-collector. A dead frame never comes back, so after each frame the test checks only the frames it
-hasn't yet seen die. That keeps each check to a handful of frames.
-
-The Mask tests use mask_ratio, mask_min_coverage and mask_max_coverage as the real config has
-them. Their samples are moving noise, some with a planted region that never changes. Each pixel
-of the noise is dark, from 0 to 63, in the even samples and bright, from 192 to 255, in the odd
-ones, so it changes by at least 129 from one sample to the next, and its Pixel_Change is at least
-129. While a planted region holds fewer than half the pixels, the median Pixel_Change is a noise
-pixel's, from 129 to 255, so mask_ratio times the median is from 25.8 to 51. So every planted
-pixel, whose Pixel_Change is 0, is stuck, and no pixel of the noise is, whatever the seed.
-
-Property 10 feeds the Sample_Buffer streams of 1 to 2,000 frames of 1 × 1, with a mask_samples
-from 2 to 40. Every frame has the same pixel, so only identity tells them apart. After every
-frame, its oracle works out the stride from the number of frames fed so far, as the smallest
-power of 2, k, with ceil(N / k) at most 2 × mask_samples, and never reads the buffer to do it.
-The Kept_Range often runs from frame 0 to the last frame, so it often holds every buffered frame.
-That's more than mask_samples once the buffer has thinned, so samples_in has to spread them.
-
-Property 11 draws 0 to 8 Mask_Samples of one shape up to 12 × 16 with Hypothesis's arrays. About
-half the time a drawn region holds one drawn brightness in every sample, so its pixels never
-change. mask_ratio is any float from 0 to 1, often 0, 0.25, 0.5 or 1, so a Pixel_Change often
-lands exactly on mask_ratio times the median. mask_min_coverage and mask_max_coverage are two
-draws, sorted, each any float from 0 to 1 or a share of the frame's pixels, so the Mask_Coverage
-often lands exactly on one of them. The oracle adds up each pixel's changes as Python ints and
-divides once by the number of pairs, which gives the same float as pixel_change. It finds the
-median by sorting, and the mean of the two middle values is the same float numpy's median gives.
-So its rule and its coverage are the definitions' comparisons on the same floats decide_mask has.
-
-Property 12 draws stuck arrays from 1 × 1 to 12 × 16 with Hypothesis's arrays and Pick_Sizes from
-1 × 1 to 40 × 40, so the Mask image is sometimes larger than the Score_Frame and sometimes smaller.
-Its oracle measures each position as a share of the picture, which the Score_Frame and the Pick
-both show whole, and finds with Fraction arithmetic the Score pixel whose area holds each output
-pixel's centre. A centre can lie exactly on the line between two Score pixels, as when a
-Score_Frame 2 pixels wide gives a Mask 1 pixel wide. A Score pixel's area holds its left and top
-edges but not its right and bottom ones, as the design's formula rounds down, so the centre then
-belongs to the pixel right of the line or below it.
-"""
+"""Tests for the bounded sample buffer, site mask and mask resize."""
 
 import weakref
 from dataclasses import dataclass
@@ -59,65 +11,24 @@ from hypothesis import given
 from hypothesis import strategies as st
 from hypothesis.extra.numpy import arrays
 
-from splatpipe.frames.mask import (MaskChoice, SampleBuffer, decide_mask, mask_image,
-                                   pixel_change, spread, stuck_pixels)
+from splatpipe.frames.mask import MaskChoice, SampleBuffer, decide_mask, mask_image, spread
 from splatpipe.frames.scores import Scorer
-
-# mask_ratio, mask_min_coverage and mask_max_coverage, as the real config has them.
-MASK_RATIO = 0.2
-MIN_COVERAGE = 0.002
-MAX_COVERAGE = 0.25
-# How many Mask_Samples the Mask tests give decide_mask.
-SAMPLES = 6
-# A planted region's brightness, the same in every sample.
-PLANTED = 128
-
-
-def noise(height: int, width: int, seed: int) -> np.ndarray:
-    """A height × width frame of seeded noise, with any brightness from 0 to 255."""
-    return np.random.default_rng(seed).integers(0, 256, size=(height, width), dtype=np.uint8)
-
-
-def moving_noise(count: int, height: int, width: int, seed: int = 0) -> list[np.ndarray]:
-    """`count` height × width samples of noise in which every pixel changes by at least 129 from
-    one sample to the next: it's dark, from 0 to 63, in the even samples and bright, from 192 to
-    255, in the odd ones."""
-    rng = np.random.default_rng(seed)
-    samples = []
-    for i in range(count):
-        low = 192 if i % 2 else 0
-        samples.append(rng.integers(low, low + 64, size=(height, width), dtype=np.uint8))
-    return samples
-
-
-def planted_on_noise(region: np.ndarray, count: int = SAMPLES) -> list[np.ndarray]:
-    """`count` samples of moving_noise at the shape of the bool array `region`, with the
-    region's pixels at PLANTED in every sample, so they never change."""
-    samples = moving_noise(count, *region.shape)
-    for sample in samples:
-        sample[region] = PLANTED
-    return samples
-
-
-def corner(height: int, width: int, rows: int, columns: int) -> np.ndarray:
-    """A height × width bool array that's True in its bottom-right rows × columns, where a
-    watermark often sits."""
-    region = np.zeros((height, width), dtype=bool)
-    region[height - rows:, width - columns:] = True
-    return region
 
 
 def decide(samples: list[np.ndarray]) -> MaskChoice:
-    """decide_mask with this file's settings."""
-    return decide_mask(samples, ratio=MASK_RATIO, min_coverage=MIN_COVERAGE,
-                       max_coverage=MAX_COVERAGE)
+    return decide_mask(samples, ratio=0.2, min_coverage=0.002, max_coverage=0.25,
+                       min_samples=20, min_std=3, open_radius=1, dilate_px=2)
 
 
-# The Sample_Buffer and the Mask_Samples (Req 1.12, 7.1, 7.7)
-#
-# With mask_samples = 2, the buffer holds at most 4 frames. Frame 4 makes 5, so it keeps 0, 2 and
-# 4, and k becomes 2. Frame 8 makes 0, 2, 4, 6 and 8, so it keeps 0, 4 and 8, and k becomes 4.
-# Frame 9 isn't a multiple of 4, so it isn't kept.
+def noise(height: int, width: int, seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 256, (height, width), dtype=np.uint8)
+
+
+def planted_on_noise(region: np.ndarray, count: int = 20) -> list[np.ndarray]:
+    rng = np.random.default_rng(7)
+    return [np.where(region, 0, rng.integers(0, 256, region.shape, dtype=np.uint8))
+            for _ in range(count)]
+
 
 def ten_frames_in_a_buffer_of_2() -> tuple[SampleBuffer, list[np.ndarray]]:
     """A SampleBuffer with mask_samples = 2 after 10 frames, and those frames, each a new 2 × 3
@@ -196,81 +107,45 @@ def test_20000_frames_leave_alive_only_the_current_one_the_one_before_and_the_bu
 
 # The Mask (Req 7.2–7.8)
 
-def test_a_4_by_6_corner_that_never_changes_is_found_as_the_mask_with_its_coverage() -> None:
-    # 4 × 6 of a 12 × 16 frame is 24 of its 192 pixels, a Mask_Coverage of 0.125, from
-    # mask_min_coverage to mask_max_coverage.
-    planted = corner(12, 16, 4, 6)
-    choice = decide(planted_on_noise(planted))
-    assert choice.samples == SAMPLES
-    assert choice.stuck.tolist() == planted.tolist()
-    assert choice.coverage == 0.125
+def test_mask_removes_interior_regions_and_specks_and_dilates_the_border_patch() -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[:5, :6] = True
+    region[10:20, 20:30] = True
+    region[-1, -1] = True
+    choice = decide(planted_on_noise(region))
+    expected = np.zeros_like(region)
+    expected[:7, :8] = True
     assert choice.used
+    assert choice.coverage == 30 / region.size
+    np.testing.assert_array_equal(choice.stuck, expected)
 
 
-def test_a_still_scene_whose_median_change_is_0_gives_no_mask() -> None:
-    # Every sample is the same picture, so every Pixel_Change is 0. A pixel is stuck only when
-    # its Pixel_Change is below mask_ratio × 0, so none is.
-    frame = noise(12, 16, seed=3)
-    samples = [frame.copy() for _ in range(SAMPLES)]
-    assert float(np.median(pixel_change(samples))) == 0.0
-    choice = decide(samples)
-    assert not choice.stuck.any()
-    assert choice.coverage == 0.0
-    assert not choice.used
+@pytest.mark.parametrize("count", [0, 1, 19])
+def test_mask_requires_at_least_twenty_samples(count: int) -> None:
+    assert not decide(planted_on_noise(np.zeros((40, 60), dtype=bool), count)).used
 
 
-@pytest.mark.parametrize(("height", "width", "rows", "columns"), [
-    # 6 × 9 of 12 × 16 is 54 of 192 pixels, a coverage of 0.28125.
-    pytest.param(12, 16, 6, 9, id="over 25 %"),
-    # 1 pixel of 24 × 32 is 1 of 768, a coverage of about 0.0013.
-    pytest.param(24, 32, 1, 1, id="under 0.2 %"),
-])
-def test_a_planted_region_over_25_or_under_0_2_percent_of_the_frame_gives_no_mask(
-        height: int, width: int, rows: int, columns: int) -> None:
-    # The region is found, so the coverage is its share of the frame, but that share is outside
-    # mask_min_coverage to mask_max_coverage.
-    choice = decide(planted_on_noise(corner(height, width, rows, columns)))
-    assert choice.coverage == rows * columns / (height * width)
-    assert not choice.used
+def test_mask_requires_at_least_three_grey_levels_of_temporal_std() -> None:
+    moving = np.full((40, 60), 60, dtype=np.uint8)
+    repeated = [moving + i % 2 for i in range(20)]
+    assert not decide(repeated).used
 
 
-@pytest.mark.parametrize("count", [0, 1])
-def test_0_or_1_samples_give_no_mask_and_a_coverage_of_0(count: int) -> None:
-    # The samples have the corner that the 4 × 6 corner test finds, but with no pair of samples
-    # there's no Pixel_Change.
-    choice = decide(planted_on_noise(corner(12, 16, 4, 6), count))
-    assert choice.samples == count
-    assert choice.stuck is None
-    assert choice.coverage == 0.0
-    assert not choice.used
-
-
-@pytest.mark.parametrize(("count", "height", "width"), [(2, 1, 1), (5, 6, 8), (8, 12, 16)])
-def test_pixel_change_equals_a_numpy_oracle(count: int, height: int, width: int) -> None:
-    # The first two samples are all 255 and all 0, so the first change is the largest, −255,
-    # which a uint8 subtraction would wrap round to 1. The others are noise.
-    frames = [np.full((height, width), 255, dtype=np.uint8),
-              np.zeros((height, width), dtype=np.uint8),
-              *(noise(height, width, seed) for seed in range(count - 2))]
-    oracle = np.abs(np.diff(np.stack(frames).astype(np.int64), axis=0)).mean(axis=0)
-    change = pixel_change(frames)
-    assert change.dtype == np.float64
-    assert change.tolist() == oracle.tolist()
-
-
-def test_the_stuck_pixels_are_exactly_the_planted_ones_with_none_added_or_removed() -> None:
-    # A lone pixel in a corner, a lone pixel in the middle, a line 1 pixel thin and two pixels
-    # that touch only at their corners. Growing the Stuck_Pixels would add the pixels around
-    # them, shrinking or smoothing them would remove the lone pixels and the line, and closing
-    # them would join the two that touch at their corners.
-    planted = np.zeros((12, 16), dtype=bool)
-    planted[0, 15] = True
-    planted[5, 7] = True
-    planted[9, 2:12] = True
-    planted[[2, 3], [3, 4]] = True
-    samples = planted_on_noise(planted)
-    assert stuck_pixels(pixel_change(samples), MASK_RATIO).tolist() == planted.tolist()
-    assert decide(samples).stuck.tolist() == planted.tolist()
+@given(rows=st.integers(3, 35), columns=st.integers(3, 55))
+def test_border_mask_coverage_is_checked_before_dilation(rows: int, columns: int) -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[:rows, :columns] = True
+    choice = decide(planted_on_noise(region))
+    # Below half the frame, the median pixel is a noisy one and the region is found. Above half,
+    # the median pixel is a stuck one, so the scene seems not to move and there's no mask. At
+    # exactly half, the median falls between the two, as np.median gives it, so either can come.
+    if region.mean() != 0.5:
+        assert choice.coverage == (region.mean() if region.mean() < 0.5 else 0)
+    assert choice.used == (0.002 <= region.mean() <= 0.25)
+    if choice.used:
+        expected = np.zeros_like(region)
+        expected[:rows + 2, :columns + 2] = True
+        np.testing.assert_array_equal(choice.stuck, expected)
 
 
 def test_mask_image_scales_a_2_by_2_stuck_array_to_4_by_4_as_2_by_2_blocks() -> None:
@@ -373,101 +248,6 @@ def test_the_sample_buffer_thins_evenly_and_the_mask_samples_stay_in_the_kept_ra
     assert all(frame is frames[number] for number, frame in pairs)
 
 
-# mask_ratio: any float from 0 to 1, often 0, 0.25, 0.5 or 1. Those are binary fractions, so
-# with a whole-number median their product is exact, and a Pixel_Change often equals it. Then
-# the pixel isn't below it, so it isn't stuck.
-MASK_RATIOS = st.floats(0, 1) | st.sampled_from([0.0, 0.25, 0.5, 1.0])
-
-
-@dataclass(frozen=True)
-class MaskCase:
-    """A drawn list of Mask_Samples, with mask_ratio, mask_min_coverage and
-    mask_max_coverage."""
-
-    samples: tuple[np.ndarray, ...]
-    ratio: float
-    min_coverage: float
-    max_coverage: float
-
-
-@st.composite
-def mask_cases(draw: st.DrawFn) -> MaskCase:
-    """0 to 8 Mask_Samples of one shape up to 12 × 16, with the Mask's settings.
-
-    Each sample and the region are drawn by arrays, which often gives most of their pixels one
-    value, or have every pixel drawn on its own. So most pixels of the samples change from one
-    sample to the next, and the region can be any set of pixels. About half the time the region
-    holds one drawn brightness in every sample, so its pixels never change. mask_min_coverage
-    and mask_max_coverage are two draws, sorted, each any float from 0 to 1 or a share
-    k / pixels of the frame, so the Mask_Coverage often lands exactly on one of them.
-    """
-    height, width = draw(st.integers(1, 12)), draw(st.integers(1, 16))
-    count = draw(st.integers(0, 8))
-    frames = (arrays(np.uint8, (height, width))
-              | arrays(np.uint8, (height, width), fill=st.nothing()))
-    samples = draw(st.lists(frames, min_size=count, max_size=count))
-    if draw(st.booleans()):
-        region = draw(arrays(np.bool_, (height, width))
-                      | arrays(np.bool_, (height, width), fill=st.nothing()))
-        brightness = np.uint8(draw(st.integers(0, 255)))
-        samples = [np.where(region, brightness, sample) for sample in samples]
-    pixels = height * width
-    coverages = st.floats(0, 1) | st.integers(0, pixels).map(lambda k: k / pixels)
-    low, high = sorted([draw(coverages), draw(coverages)])
-    return MaskCase(samples=tuple(samples), ratio=draw(MASK_RATIOS), min_coverage=low,
-                    max_coverage=high)
-
-
-def oracle_stuck(samples: tuple[np.ndarray, ...], ratio: float) -> list[list[bool]]:
-    """The Stuck_Pixels of 2 or more `samples`, row by row, found from the definitions with
-    Python ints and plain loops.
-
-    A pixel's Pixel_Change is the sum of its absolute changes from each sample to the next, as
-    Python ints, divided once by the number of pairs. That rounds to the same float as
-    pixel_change's int32 sum divided by it. The median is the middle Pixel_Change once sorted,
-    or the mean of the two middle ones, as numpy's median works it out. A pixel is stuck when its
-    Pixel_Change is below mask_ratio times that median.
-    """
-    frames = [sample.tolist() for sample in samples]
-    height, width = len(frames[0]), len(frames[0][0])
-    pairs = len(frames) - 1
-    change = [[sum(abs(after[y][x] - before[y][x]) for before, after in pairwise(frames)) / pairs
-               for x in range(width)] for y in range(height)]
-    ordered = sorted(value for row in change for value in row)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        median = ordered[middle]
-    else:
-        median = (ordered[middle - 1] + ordered[middle]) / 2
-    return [[value < ratio * median for value in row] for row in change]
-
-
-@given(mask_cases())
-def test_the_mask_is_unused_or_covers_the_allowed_share(case: MaskCase) -> None:
-    """Feature: frames, Property 11: The Mask is unused or covers the allowed share
-
-    **Validates: Requirements 7.3, 7.4, 7.5, 7.6, 7.7, 7.11**
-    """
-    choice = decide_mask(list(case.samples), ratio=case.ratio, min_coverage=case.min_coverage,
-                         max_coverage=case.max_coverage)
-    # No Mask, or one that covers from mask_min_coverage to mask_max_coverage (Req 7.11).
-    assert not choice.used or case.min_coverage <= choice.coverage <= case.max_coverage
-    if len(case.samples) < 2:
-        # With no pair of samples there's no Pixel_Change, so there's no Mask (Req 7.7).
-        assert not choice.used
-    else:
-        # The Stuck_Pixels are exactly the oracle's, pixel by pixel, so none was added or
-        # removed around another (Req 7.3, 7.6).
-        stuck = oracle_stuck(case.samples, case.ratio)
-        assert choice.stuck.dtype == np.bool_
-        assert choice.stuck.tolist() == stuck
-        # The Mask_Coverage is their share of the frame, and the Mask is used exactly when that's
-        # from mask_min_coverage to mask_max_coverage, both included (Req 7.4, 7.5).
-        coverage = sum(map(sum, stuck)) / (len(stuck) * len(stuck[0]))
-        assert choice.coverage == coverage
-        assert choice.used == (case.min_coverage <= coverage <= case.max_coverage)
-
-
 @st.composite
 def stuck_arrays(draw: st.DrawFn) -> np.ndarray:
     """A bool array of Stuck_Pixels at a Score_Frame's size, from 1 × 1 to 12 × 16.
@@ -530,3 +310,77 @@ def test_the_mask_image_holds_only_black_and_white_at_the_pick_size(
     # Each pixel takes the value of the Score pixel whose area holds its centre: 0, black, when
     # that Score pixel is stuck, and 255, white, when it isn't.
     assert image.tolist() == oracle_mask_image(stuck, width, height)
+
+
+# More coverage of decide_mask
+
+def decide_with(samples: list[np.ndarray], **changes: float) -> MaskChoice:
+    """decide_mask with the test settings of `decide`, some of them changed."""
+    settings = dict(ratio=0.2, min_coverage=0.002, max_coverage=0.25, min_samples=20,
+                    min_std=3, open_radius=1, dilate_px=2)
+    settings.update(changes)
+    return decide_mask(samples, **settings)
+
+
+def test_without_an_opening_a_one_pixel_border_speck_is_kept_but_too_small_to_use() -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[0, 30] = True
+    raw = decide_with(planted_on_noise(region), open_radius=0)
+    assert raw.stuck is not None and raw.stuck[0, 30] and raw.stuck.sum() == 1
+    assert raw.coverage == 1 / region.size and not raw.used
+    opened = decide_with(planted_on_noise(region), open_radius=1)
+    assert opened.stuck is not None and not opened.stuck.any() and opened.coverage == 0
+
+
+def test_a_region_that_only_touches_a_border_region_diagonally_is_left_out() -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[:3, :3] = True
+    region[3:6, 3:6] = True  # meets the corner block only at a corner
+    choice = decide_with(planted_on_noise(region), open_radius=0, dilate_px=0)
+    expected = np.zeros_like(region)
+    expected[:3, :3] = True
+    assert choice.used and choice.coverage == 9 / region.size
+    np.testing.assert_array_equal(choice.stuck, expected)
+
+
+def test_with_no_dilation_the_used_map_is_the_found_region() -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[-6:, 10:20] = True
+    choice = decide_with(planted_on_noise(region), dilate_px=0)
+    assert choice.used and choice.samples == 20
+    np.testing.assert_array_equal(choice.stuck, region)
+
+
+def test_a_covered_share_above_max_coverage_is_found_but_not_used() -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[:, :20] = True  # a third of the frame, above max_coverage's quarter
+    choice = decide_with(planted_on_noise(region))
+    assert not choice.used and choice.coverage == 1 / 3
+    # Not used, so not dilated either.
+    np.testing.assert_array_equal(choice.stuck, region)
+
+
+@given(top=st.integers(1, 30), left=st.integers(1, 50), rows=st.integers(1, 8),
+       columns=st.integers(1, 8), radius=st.integers(0, 1))
+def test_a_still_region_away_from_the_border_is_never_masked(
+        top: int, left: int, rows: int, columns: int, radius: int) -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[top:min(top + rows, 39), left:min(left + columns, 59)] = True
+    choice = decide_with(planted_on_noise(region), open_radius=radius)
+    assert choice.stuck is not None and not choice.stuck.any()
+    assert (choice.coverage, choice.used) == (0.0, False)
+
+
+@given(rows=st.integers(1, 12), columns=st.integers(1, 20), dilate=st.integers(0, 3))
+def test_a_used_corner_mask_grows_by_dilate_px_and_never_past_the_frame(
+        rows: int, columns: int, dilate: int) -> None:
+    region = np.zeros((40, 60), dtype=bool)
+    region[:rows, :columns] = True
+    choice = decide_with(planted_on_noise(region), open_radius=0, dilate_px=dilate)
+    assert choice.coverage == region.mean()
+    assert choice.used == (0.002 <= region.mean() <= 0.25)
+    expected = region.copy()
+    if choice.used:
+        expected[:rows + dilate, :columns + dilate] = True
+    assert choice.stuck is not None and choice.stuck.shape == region.shape
+    np.testing.assert_array_equal(choice.stuck, expected)

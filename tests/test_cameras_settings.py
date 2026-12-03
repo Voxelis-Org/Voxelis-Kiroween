@@ -51,12 +51,17 @@ TIME_LIMIT_COMMANDS = {key: command for command, key in TIME_LIMIT_KEYS.items()}
 # The shared settings of the real [cameras] that aren't COLMAP options.
 REAL_OWN = {
     "fisheye_fov_degrees": 120.0,  # O2
-    "far_overlap": 10,  # O4
+    "fisheye_focal_width_ratio": 0.5,
+    "covisibility_min_shared_points": 30,
+    "max_focal_aspect_deviation": 0.05,
     "min_placed_frames": 20,
     "min_placed_share": 0.5,
     "up_agreement": 0.5,
-    "axis_point_min_eigen_share": 0.1,  # O3
-    "axis_point_min_front_share": 0.5,  # A5
+    "axis_point_min_eigen_share": 0.05,
+    "axis_point_min_front_share": 0.8,
+    "axis_point_min_points": 10,
+    "axis_point_extent_trim_percent": 2.0,
+    "axis_point_extent_margin": 0.25,
     "heading_min_degrees": 10.0,  # O3
     "min_highest_ray_degrees": 40.0,
     "feature_extractor_timeout_seconds": 900,  # the Time_Limits of O1
@@ -74,7 +79,8 @@ REAL_OWN = {
 NEAR_OVERLAP = {"fast": 15, "default": 15, "quality": 25}
 # The four settings of the Levelling, which CamerasSettings keeps in its LevelSettings.
 LEVEL_KEYS = ("up_agreement", "heading_min_degrees", "axis_point_min_eigen_share",
-              "axis_point_min_front_share")
+              "axis_point_min_front_share", "axis_point_min_points",
+              "axis_point_extent_trim_percent", "axis_point_extent_margin")
 
 
 @dataclass(frozen=True)
@@ -263,7 +269,7 @@ OPTION_ROWS: tuple[tuple[Kind, tuple[str, ...]], ...] = (
     (ZERO_BELOW_1, ("undistortion_roi_min_x", "undistortion_roi_min_y")),
     (ABOVE_0_AT_MOST_1, ("undistortion_roi_max_x", "undistortion_roi_max_y")),
     # OPENCV, the first draft's Camera_Model, is now an unknown name (D19).
-    (names("RADIAL", "RADIAL_FISHEYE", unknown="OPENCV"), ("camera_model",)),
+    (names("OPENCV", "OPENCV_FISHEYE", "RADIAL", "RADIAL_FISHEYE", unknown="SIMPLE_RADIAL"), ("camera_model",)),
     (names("l1_root", "l2", unknown="l1"), ("feature_extractor_descriptor_normalization",)),
     (names("UNIFORM", "INLIER_MATCH_COUNT", unknown="INLIER_COUNT"),
      ("global_mapper_ra_reweighting",)),
@@ -274,12 +280,17 @@ OPTION_RANGES = {key: kind for kind, keys in OPTION_ROWS for key in keys}
 # The design's table of the other settings (Req 12.10), near_overlap included.
 OWN_RANGES = {
     "fisheye_fov_degrees": ABOVE_0_AT_MOST_360,
-    "far_overlap": WHOLE_ABOVE_0,
+    "fisheye_focal_width_ratio": ABOVE_0,
+    "covisibility_min_shared_points": WHOLE_ABOVE_0,
+    "max_focal_aspect_deviation": ABOVE_0,
     "min_placed_frames": WHOLE_ABOVE_0,
     "min_placed_share": ZERO_TO_1,
     "up_agreement": ABOVE_0_AT_MOST_1,
     "axis_point_min_eigen_share": ABOVE_0_AT_MOST_1,
     "axis_point_min_front_share": ZERO_TO_1,
+    "axis_point_min_points": WHOLE_ABOVE_0,
+    "axis_point_extent_trim_percent": Kind("number", (True, -1, 50.1), (0, 50)),
+    "axis_point_extent_margin": ZERO_TO_1,
     "heading_min_degrees": ABOVE_0_BELOW_90,
     "min_highest_ray_degrees": DEGREES_0_TO_180,
     **dict.fromkeys(TIME_LIMIT_KEYS.values(), ABOVE_0),
@@ -389,10 +400,15 @@ def test_the_real_cameras_section_has_exactly_the_expected_keys_and_near_overlap
     assert set(OPTION_RANGES) == set(option_names(colmap_options))
     assert sum(len(keys) for _, keys in OPTION_ROWS) == len(OPTION_RANGES) == 173
     assert set(shared) == set(OPTION_RANGES) | set(REAL_OWN)  # Req 12.1 to 12.3
-    assert len(shared) == 191
+    assert len(shared) == len(OPTION_RANGES) + len(REAL_OWN)
     assert set(RANGES) == set(shared) | {"near_overlap"}  # so the checks below cover every key
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed({"near_overlap": value}) for preset, value in NEAR_OVERLAP.items()}  # 12.4
+
+
+# The one Option_Key whose value differs from options.md's: the OPENCV camera model. The
+# seeds stay at options.md's explicit 0, so a rerun on the same picks gives the same solve.
+SITE_OPTION_OVERRIDES = {"camera_model": "OPENCV"}
 
 
 def test_each_real_option_key_holds_its_value_in_options_md_with_its_kinds_type(
@@ -402,7 +418,7 @@ def test_each_real_option_key_holds_its_value_in_options_md_with_its_kinds_type(
     # all seven blocks, and each undistortion setting in both undistorters' (Req 12.2).
     differing = [(command, option.option, option.text, shared[option.key])
                  for command, options in colmap_options.items() for option in options
-                 if option.sort == "key" and option.key != "camera_model"
+                 if option.sort == "key" and option.key not in SITE_OPTION_OVERRIDES
                  and not same_value(shared[option.key], option.text)]
     assert differing == []
     assert {key: type(shared[key]) for key in OPTION_RANGES} == {
@@ -412,8 +428,7 @@ def test_each_real_option_key_holds_its_value_in_options_md_with_its_kinds_type(
 def test_the_real_cameras_section_holds_the_designs_values_for_the_other_settings() -> None:
     shared = real_shared()
     assert typed({key: shared[key] for key in REAL_OWN}) == typed(REAL_OWN)  # O1 to O4, Req 12.3
-    assert typed({"camera_model": shared["camera_model"]}) == typed({"camera_model": "RADIAL"})
-    assert shared["far_overlap"] >= 9  # so the Far_Match_Run reaches 256 picks ahead (Req 4.4)
+    assert {key: shared[key] for key in SITE_OPTION_OVERRIDES} == SITE_OPTION_OVERRIDES
     assert shared["global_mapper_multiple_models"] is True  # Req 12.5
     assert shared["mapper_multiple_models"] is True
     assert shared["undistortion_blank_pixels"] == 0  # Req 8.6
@@ -565,13 +580,12 @@ def test_read_settings_on_the_test_config_gives_the_presets_near_overlap_and_eve
     real = real_shared()  # the test config's Option_Keys are the real config's (C5)
     assert typed(cameras.options) == typed({key: real[key] for key in OPTION_RANGES})
     assert dict(cameras.timeouts) == dict.fromkeys(TIME_LIMIT_KEYS, 60)  # by command
-    assert cameras.level == LevelSettings(up_agreement=0.5, heading_min_degrees=10.0,
-                                          axis_point_min_eigen_share=0.1,
-                                          axis_point_min_front_share=0.5)
+    assert cameras.level == LevelSettings(**{key: real[key] for key in LEVEL_KEYS})
     assert cameras.min_highest_ray_degrees == 40.0
-    assert (cameras.camera_model, cameras.fisheye_fov_degrees, cameras.far_overlap,
+    assert (cameras.camera_model, cameras.fisheye_fov_degrees, cameras.fisheye_focal_width_ratio,
             cameras.min_placed_frames, cameras.min_placed_share, cameras.min_vcpus,
-            cameras.min_memory_gb) == ("RADIAL", 120.0, 10, 1, 0.5, 16, 16)
+            cameras.min_memory_gb) == ("OPENCV", 120.0, 0.5, 1, 0.5, 16, 16)
+
 
 
 # What set_cameras can change: a Shared_Setting, which every Preset reads, or near_overlap for

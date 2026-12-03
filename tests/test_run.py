@@ -225,10 +225,11 @@ def test_the_step_list_holds_the_frames_cameras_depth_train_and_clean_steps_and_
     # The Frames_Step and the Cameras_Step, both required (Req 8.2; frames spec, Req 11.3;
     # cameras spec, Req 14.3), the Depth_Step, optional (depth-priors spec, Req 1.3, 18.12), the
     # Train_Step, required (splat-training spec, Req 11.4, 11.9), then the Clean_Step, optional
-    # (clean spec, Req 8.4).
+    # (clean spec, Req 8.4). The pipeline overhaul puts the Refine_Step, optional, after depth.
     assert STEP_LIST == (StepEntry("frames", "splatpipe.frames", REQUIRED),
                          StepEntry("cameras", "splatpipe.cameras", REQUIRED),
                          StepEntry("depth", "splatpipe.depth", OPTIONAL),
+                         StepEntry("refine", "splatpipe.refine", OPTIONAL),
                          StepEntry("train", "splatpipe.train", REQUIRED),
                          StepEntry("clean", "splatpipe.clean", OPTIONAL))
     job_id = new_job()

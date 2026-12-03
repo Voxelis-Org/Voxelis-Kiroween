@@ -36,7 +36,7 @@ REAL_CONFIG = REPO_ROOT / "config.toml"
 # The three Presets, written out here rather than taken from the code under test.
 PRESET_NAMES = ("fast", "default", "quality")
 
-# The 8 Shared_Settings of the real [depth] with the values of Req 8.2, each with the TOML type
+# The 10 Shared_Settings of the real [depth] with the values of Req 8.2, each with the TOML type
 # Req 8.2 writes it with, so fit_miss_ratio is the whole number 3.
 REAL_SHARED = {
     "long_edge": 512,
@@ -46,6 +46,8 @@ REAL_SHARED = {
     "fit_min_points": 10,
     "fit_miss_ratio": 3,
     "fit_max_median_error": 0.15,
+    "site_baseline_error": 0.05,
+    "site_baseline_ratio": 0.5,
     "min_gpu_memory_gb": 16,
 }
 
@@ -55,6 +57,7 @@ WHOLE_0_TO_9 = "a whole number from 0 to 9"
 TRUE_OR_FALSE = "true or false"
 TEXT = "a string of one or more characters"
 ABOVE_0 = "a number above 0"
+FRACTION = "a number above 0 and at most 1"
 
 # Every key of [depth], with what its value must be (Req 8.3).
 KINDS = {
@@ -65,10 +68,12 @@ KINDS = {
     "fit_min_points": WHOLE_ABOVE_0,
     "fit_miss_ratio": ABOVE_0,
     "fit_max_median_error": ABOVE_0,
+    "site_baseline_error": FRACTION,
+    "site_baseline_ratio": FRACTION,
     "min_gpu_memory_gb": WHOLE_ABOVE_0,
 }
 # The type each kind's value is kept as: a number above 0 as a float, any other value as it is.
-KEPT_AS = {WHOLE_ABOVE_0: int, WHOLE_0_TO_9: int, TRUE_OR_FALSE: bool, TEXT: str, ABOVE_0: float}
+KEPT_AS = {WHOLE_ABOVE_0: int, WHOLE_0_TO_9: int, TRUE_OR_FALSE: bool, TEXT: str, ABOVE_0: float, FRACTION: float}
 
 # Wrong values for each kind, each with how the refusal shows it, as TOML writes it. For a number:
 # a bool, which is never a number here, a value outside the kind's range at each of its ends, and
@@ -79,6 +84,7 @@ WRONG_VALUES: dict[str, list[tuple[object, str]]] = {
     WHOLE_0_TO_9: [(True, "true"), (-1, "-1"), (10, "10"), (9.0, "9.0")],
     TRUE_OR_FALSE: [(1, "1"), (0.0, "0.0"), ("true", '"true"')],
     TEXT: [("", '""'), (1, "1")],
+    FRACTION: [(True, "true"), (0, "0"), (1.1, "1.1")],
     ABOVE_0: [(True, "true"), (0, "0"), (-0.5, "-0.5"), ("1", '"1"')],
 }
 
@@ -111,7 +117,7 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_depth_section_has_exactly_the_8_settings_and_empty_preset_tables() -> None:
+def test_the_real_depth_section_has_exactly_the_10_settings_and_empty_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["depth"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
@@ -120,7 +126,7 @@ def test_the_real_depth_section_has_exactly_the_8_settings_and_empty_preset_tabl
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_depth_section_loads_exactly_the_8_keys_for_each_preset(preset: str) -> None:
+def test_the_real_depth_section_loads_exactly_the_10_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("depth", preset)
     assert typed(settings) == typed(REAL_SHARED)
     depth = read(settings)  # the real values pass the step's checks

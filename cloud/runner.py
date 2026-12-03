@@ -342,14 +342,27 @@ def _refuse_lock_drift(aws: Aws, job_id: str) -> None:
 # The Cap_Deadline (step 3)
 
 def _set_cap_deadline(started: datetime, preset: str, cloud_config: CloudConfig) -> None:
-    """Set CAP_DEADLINE_ENV to the machine's start plus the Time_Cap minus the margin (Req 10.7).
+    """Set CAP_DEADLINE_ENV to the machine's start plus the Time_Cap minus the margin (Req 10.7),
+    never later than the deadline the User_Data already set.
 
     The Time_Cap is the Preset's `cap_minutes` and the margin is `upload_margin_minutes`, both from
-    Config. A Step reads the variable to know by when it should have saved and stopped; `splatpipe/`
-    reads it in a later spec, so no current Step does and `splatpipe/` is unchanged.
+    Config. The User_Data schedules the hard shutdown and sets the same variable at boot, minutes
+    before this runner starts, so the runner's own instant would fall that much into the upload
+    window. The earlier of the two wins. A bootstrap value that isn't an ISO 8601 time with a UTC
+    offset is a CloudError, and run_cloud_job still powers the machine off.
     """
     cap_minutes = cloud_config.preset_plan(preset).cap_minutes
     deadline = started + timedelta(minutes=cap_minutes - cloud_config.upload_margin_minutes)
+    inherited = os.environ.get(CAP_DEADLINE_ENV)
+    if inherited:
+        try:
+            boot_deadline = datetime.fromisoformat(inherited)
+            if boot_deadline.utcoffset() is None:
+                raise ValueError("missing UTC offset")
+        except ValueError as error:
+            raise CloudError(f"The bootstrap's {CAP_DEADLINE_ENV} is {inherited!r}, which isn't an "
+                             "ISO 8601 time with a UTC offset.") from error
+        deadline = min(deadline, boot_deadline)
     os.environ[CAP_DEADLINE_ENV] = deadline.astimezone(timezone.utc).isoformat()
 
 

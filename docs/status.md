@@ -19,6 +19,7 @@ Last reviewed 1 December 2026 against `main` and the open pull requests.
 | Work | Status |
 | --- | --- |
 | Showcase and game | The `feat/showcase-game` pull request replaces #24. It brings #24's orbit and walk modes, pan, focus picking and mobile joysticks, and adds the public showcase the account owner curates in the app, the full-window laptop viewer, the new landing page, and Pumpkin Smash as a template for any scene, hosted by Wisp the ghost. Wisp's voice clips wait for a Sarvam key. |
+| Pipeline overhaul | In progress on `feat/pipeline-overhaul`: motion-bucket frame selection with plain-wall depth refinement, the PLY cleanup filters plus a hard 5% opacity floor on both `clean.ply` and the verified viewer SOG, which is capped at 600k / 900k / 1.5M splats. Presets now quote 60 / 90 / 150 minutes and keep their 120 / 180 / 360-minute caps. Cloud timing and real-scene PlayCanvas performance await validation. |
 | Website verification | The [website checklist](../.kiro/specs/website/tasks.md) still tracks additional property tests, compliance checks and integration coverage. A full signed-in run with a real upload and AWS GPU needs an account and approved job spend. |
 
 The public demo exercises the rendering and camera path without uploading footage or starting an AWS job. The [AWS setup guide](aws-setup.md) explains how to deploy and verify the reconstruction app in your account.

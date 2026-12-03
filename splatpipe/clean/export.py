@@ -83,23 +83,18 @@ def find_splat_transform(repo_root: Path = REPO_ROOT) -> tuple[str, Path]:
 
 def splat_transform_argv(node: str, cli: Path, source: Path, target: Path, bands: int,
                          s: CleanSettings) -> list[str]:
-    """The command that makes the Viewer_Copy `target` from the Clean_Splat `source`.
+    """Build the positional splat-transform command for this viewer copy.
 
-    splat-transform reads its command line by position, as [GLOBAL OPTIONS] input [ACTIONS]
-    output, and an action applies to the input before it. So the global options come first: -w
-    to overwrite, -g cpu for its GPU work on the CPU, -i for the SH compression iterations and
-    --max-workers for its worker threads (Req 5.3, 5.6). Then the input, then -H, the short form
-    of --filter-harmonics, which keeps `bands` bands of spherical harmonics (Req 5.4), and last
-    the .sog. No other option goes in, so none that needs a GPU (Req 5.7).
-
-    `source` and `target` are absolute, because the Work_Folder is under the resolved
-    Job_Folder, so neither can start with - and be read as an option.
+    splat-transform reads its global options first, then the input, then the actions that apply
+    to that input, then the output. The opacity filter is only given when sog_min_opacity isn't
+    0; its threshold is a real opacity, because splat-transform compares after the sigmoid.
     """
-    return [node, str(cli),
-            "-w", "-g", "cpu", "-i", str(s.sh_iterations), "--max-workers", str(s.max_workers),
-            str(source),
-            "-H", str(bands),
-            str(target)]
+    argv = [node, str(cli), "-w", "-g", "cpu", "-i", str(s.sh_iterations),
+            "--max-workers", str(s.max_workers), str(source)]
+    if s.sog_min_opacity:
+        argv += ["--filter-value", f"opacity,gte,{float(s.sog_min_opacity)!r}"]
+    argv += ["-H", str(bands), str(target)]
+    return argv
 
 
 def export_sog(source: Path, target: Path, bands: int, s: CleanSettings, log_file: Path, *,

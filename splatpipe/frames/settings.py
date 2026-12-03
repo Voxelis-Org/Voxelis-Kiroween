@@ -1,20 +1,4 @@
-"""The Frames_Step's settings: the Shared_Settings of [frames] and the Preset's base_picks, checked.
-
-`read_settings` reads each key with `settings[key]`, so a missing key raises the Step_Runner's own
-Readable_Error, which names [frames], [frames.<preset>] and the key (Req 9.5). Each kind of value
-has one check, which checks type() exactly, so a bool is never a number. A value that fails it is
-refused with an ExpectedFailure naming the key, its table and what the value must be (Req 9.6).
-Then three pairs are checked: mask_min_coverage must be no greater than mask_max_coverage,
-min_picks no greater than base_picks, and base_picks no greater than max_picks. A refusal names
-both settings and their values (Req 9.6, 9.7). NaN and infinity never get here, because the
-Config refuses them.
-
-Every key is checked whatever the video, so a bad tonemap_npl or tonemap_desat fails every Job
-the same way, though only an HDR_Clip uses them. min_vcpus and min_memory_gb are checked and kept
-for the cloud spec, and the step never uses them (Req 9.10).
-
-From splatpipe, this module imports only splatpipe.errors.
-"""
+"""Read and validate the shared and preset-specific frame preparation settings."""
 
 from __future__ import annotations
 
@@ -29,16 +13,21 @@ from splatpipe.errors import ExpectedFailure
 class FramesSettings:
     """The checked settings of [frames] and its Preset table. Each field is named after its key."""
 
+    selection: str
+    pick_budget: str
     score_width: int
     tonemap_npl: float  # the Tone_Map's nominal peak brightness, in nits (A13)
     tonemap_desat: float  # the Tone_Map's highlight desaturation, 0 for none (A13)
     still_motion: float
     motion_window_seconds: float
-    min_still_seconds: float
-    blip_seconds: float
+    min_moving_seconds: float
     jolt_ratio: float
     jolt_window_seconds: float
     mask_samples: int
+    mask_min_samples: int
+    mask_min_std: float
+    mask_open_radius: int
+    mask_dilate_px: int
     mask_ratio: float
     mask_min_coverage: float
     mask_max_coverage: float
@@ -47,6 +36,7 @@ class FramesSettings:
     seconds_per_pick: float
     max_picks: int
     min_picks: int
+    warn_gap_seconds: float
     # The Step_Needs, kept for the cloud spec. The step never uses them (Req 9.10).
     min_vcpus: int
     min_memory_gb: int
@@ -61,52 +51,58 @@ class _Kind:
 
     wanted: str  # for the messages, like "a whole number above 0"
     in_range: Callable[[Any], bool]
-    whole: bool  # True: an int, kept as it is. False: an int or a float, kept as a float.
+    types: tuple[type, ...]
 
     def accepts(self, value: object) -> bool:
         """Whether `value` is of this kind. type() is checked exactly: a bool is never a number."""
-        types = (int,) if self.whole else (int, float)
-        return type(value) in types and self.in_range(value)
+        return type(value) in self.types and self.in_range(value)
 
 
-_WHOLE_ABOVE_ZERO = _Kind("a whole number above 0", lambda v: v > 0, whole=True)
-_WHOLE_TWO_OR_MORE = _Kind("a whole number of 2 or more", lambda v: v >= 2, whole=True)
-_WHOLE_ONE_TO_100 = _Kind("a whole number from 1 to 100", lambda v: 1 <= v <= 100, whole=True)
-_ABOVE_ZERO = _Kind("a number above 0", lambda v: v > 0, whole=False)
-_ZERO_OR_MORE = _Kind("a number of 0 or more", lambda v: v >= 0, whole=False)
-_ZERO_TO_ONE = _Kind("a number from 0 to 1", lambda v: 0 <= v <= 1, whole=False)
+_WHOLE_ABOVE_ZERO = _Kind("a whole number above 0", lambda v: v > 0, (int,))
+_WHOLE_TWO_OR_MORE = _Kind("a whole number of 2 or more", lambda v: v >= 2, (int,))
+_WHOLE_ONE_TO_100 = _Kind("a whole number from 1 to 100", lambda v: 1 <= v <= 100, (int,))
+_ABOVE_ZERO = _Kind("a number above 0", lambda v: v > 0, (int, float))
+_ZERO_OR_MORE = _Kind("a number of 0 or more", lambda v: v >= 0, (int, float))
+_ZERO_TO_ONE = _Kind("a number from 0 to 1", lambda v: 0 <= v <= 1, (int, float))
+
+_RADIUS = _Kind("a whole number of 0 or more", lambda v: v >= 0, (int,))
 
 # The Shared_Settings of [frames], each with its kind (Req 9.6), in FramesSettings' order.
 _SHARED: dict[str, _Kind] = {
+    "selection": _Kind('"site_clean"', lambda v: v == "site_clean", (str,)),
+    "pick_budget": _Kind('"duration" or "site_cap"', lambda v: v in ("duration", "site_cap"), (str,)),
     "score_width": _WHOLE_ABOVE_ZERO,
     "tonemap_npl": _ABOVE_ZERO,
     "tonemap_desat": _ZERO_OR_MORE,
     "still_motion": _ABOVE_ZERO,
     "motion_window_seconds": _ABOVE_ZERO,
-    "min_still_seconds": _ABOVE_ZERO,
-    "blip_seconds": _ABOVE_ZERO,
+    "min_moving_seconds": _ABOVE_ZERO,
     "jolt_ratio": _ZERO_TO_ONE,
     "jolt_window_seconds": _ABOVE_ZERO,
     "mask_samples": _WHOLE_TWO_OR_MORE,
+    "mask_min_samples": _WHOLE_TWO_OR_MORE,
+    "mask_min_std": _ZERO_OR_MORE,
+    "mask_open_radius": _RADIUS,
+    "mask_dilate_px": _RADIUS,
     "mask_ratio": _ZERO_TO_ONE,
     "mask_min_coverage": _ZERO_TO_ONE,
     "mask_max_coverage": _ZERO_TO_ONE,
     "jpeg_quality": _WHOLE_ONE_TO_100,
     "long_edge": _WHOLE_ABOVE_ZERO,
     "seconds_per_pick": _ABOVE_ZERO,
-    "max_picks": _WHOLE_ABOVE_ZERO,
     "min_picks": _WHOLE_ABOVE_ZERO,
+    "warn_gap_seconds": _ABOVE_ZERO,
     "min_vcpus": _WHOLE_ABOVE_ZERO,
     "min_memory_gb": _WHOLE_ABOVE_ZERO,
     "ffmpeg_timeout_seconds": _ABOVE_ZERO,
     "ffprobe_timeout_seconds": _ABOVE_ZERO,
 }
 # The Preset_Setting, which each Preset table [frames.<preset>] holds.
-_PER_PRESET: dict[str, _Kind] = {"base_picks": _WHOLE_ABOVE_ZERO}
+_PER_PRESET: dict[str, _Kind] = {"base_picks": _WHOLE_ABOVE_ZERO, "max_picks": _WHOLE_ABOVE_ZERO}
 _KINDS = _SHARED | _PER_PRESET  # every key, in the order it's checked
 # The pairs (low, high) whose low must be no greater than its high, in the order they're checked.
 _NO_GREATER = (("mask_min_coverage", "mask_max_coverage"), ("min_picks", "base_picks"),
-               ("base_picks", "max_picks"))
+               ("base_picks", "max_picks"), ("mask_min_samples", "mask_samples"))
 
 
 def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> FramesSettings:
@@ -129,13 +125,13 @@ def _table(key: str, section: str, preset: str) -> str:
     return f"[{section}.{preset}]" if key in _PER_PRESET else f"[{section}]"
 
 
-def _checked(settings: Mapping[str, Any], key: str, table: str, kind: _Kind) -> int | float:
+def _checked(settings: Mapping[str, Any], key: str, table: str, kind: _Kind) -> Any:
     """settings[key] once it's of `kind`: a whole number as its int, a number as a float."""
     value = settings[key]  # a missing key raises the Step_Runner's own message (Req 9.5)
     if not kind.accepts(value):
         raise ExpectedFailure(f"The setting {key} in {table} is {_shown(value)}, but it must be "
                               f"{kind.wanted}. Change it to {kind.wanted}.")
-    return value if kind.whole else float(value)
+    return float(value) if kind.types == (int, float) else value
 
 
 def _refuse_order(settings: Mapping[str, Any], tables: Mapping[str, str], low: str,

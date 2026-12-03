@@ -69,7 +69,7 @@ _GLOG_PREFIX = re.compile(r"[IWEF](?:[0-9]{8}|[0-9]{4}) [0-9]{2}:[0-9]{2}:[0-9]{
 class ColmapRun:
     """One COLMAP_Command, as commands.py builds it and run_colmap runs it."""
 
-    name: str  # the run's name, also its timing's and its log's, like "sequential_matcher_near"
+    name: str  # the run's name, also its timing's and its log's, like "sequential_matcher"
     command: str  # COLMAP's command, like "sequential_matcher"
     args: tuple[str, ...]  # the whole command line, from PROGRAM
     timeout_seconds: float  # the Time_Limit

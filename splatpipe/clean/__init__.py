@@ -1,83 +1,43 @@
-"""The Clean_Step: it cleans the trained splat and makes the small copy for the web viewer.
-
-It reads the splat the training step wrote, out/train.ply, and the camera solve's model,
-work/cameras/sparse/, and drops the Gaussians a viewer shouldn't see: the broken ones, the ones
-too few training frames saw, like fog above a room, the ones too faint to add anything and the
-isolated floaters. It writes the rest to out/clean.ply as a binary PLY, then runs splat-transform under Node to make
-out/clean.sog for the web viewer. Every part of it is CPU work. The file names and every
-threshold are settings in [clean] in config.toml.
-
-The package is built like the Fake_Step, and this file holds its two entry points:
-
-- `run(job_id, preset=None, *, config=None)`, the plain function. It runs the step through the
-  Step_Runner and returns the Step_Report, which is also out/reports/clean.json.
-- `work(step)`, the step's own code. The Step_Runner calls it once it has emptied work/clean/.
-
-The CLI, `uv run python -m splatpipe.clean --job <id> [--preset <name>]`, is __main__.py. The
-step is STEP_LIST's last entry, an optional one, and it also runs on its own through these.
-
-`work` runs in four phases, and what out/ holds after a failure depends only on the phase it
-stopped in (Req 4.8 to 4.13):
-
-1. `check_settings` checks the nineteen settings before anything in the Job_Folder is opened,
-   written or removed, so a refused setting leaves the earlier outputs as they were (Req 6.9).
-2. `remove_outputs` removes the earlier out/clean.sog, then the earlier out/clean.ply. A file it
-   can't remove stops the step and leaves the files it hadn't removed yet.
-3. `clean_and_write` reads the cameras and the trained splat, runs the four filters and the
-   Requirement 3 limits, and writes the clean splat into work/clean/. None of its arrays
-   outlive it, and gc.collect() runs before node starts. Then `export_sog` makes the viewer
-   copy from it, in work/clean/ too. A failure here leaves neither output in out/.
-4. `move_outputs` moves the clean splat into out/, then the viewer copy. A failure between the
-   two moves, Ctrl+C included, removes what had moved, so out/ again holds neither.
-
-The viewer copy is removed first and moved last, so out/ never holds one without the clean
-splat it was made from. `work` does nothing after the moves, so no failure of its own comes once
-both outputs are in out/. A hard stop between the two moves, like a killed process, can leave
-this run's whole clean splat alone in out/, with no done report, and the next run removes it
-first.
-
-The other modules do the work: settings.py checks the settings, ply_read.py reads the trained
-splat, unseen.py reads the cameras and holds the Unseen_Filter, filters.py runs the four
-filters in order, limits.py holds the Requirement 3 limits,
-ply_write.py writes the clean splat and export.py runs splat-transform.
-
-From splatpipe, the package imports only splatpipe.step, splatpipe.errors, splatpipe.config
-and the training step's Model_Reader and its helpers in splatpipe.train.colmap, .files and
-.scene, and this file only splatpipe.step, splatpipe.errors, splatpipe.train.files and the
-package's own modules. Outside the
-standard library the package imports only numpy and scipy.spatial, and nothing from cloud/,
-boto3, torch or gsplat (Req 8.5).
-"""
+"""Clean the downloadable PLY and publish a verified PlayCanvas viewer copy."""
 
 from __future__ import annotations
 
 import gc
 import os
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from splatpipe.clean.budget import select_splats, viewer_eligible
 from splatpipe.clean.export import export_sog
 from splatpipe.clean.filters import run_filters
+from splatpipe.clean.floor import count_below
 from splatpipe.clean.limits import check_limits, check_source_count
-from splatpipe.clean.ply_read import read_header, read_splat
+from splatpipe.clean.ply_read import read_column, read_header, read_splat
 from splatpipe.clean.ply_write import write_splat
+from splatpipe.clean.report import add_opacity_histogram
 from splatpipe.clean.settings import CleanSettings, check_settings
+from splatpipe.clean.sog import verify_sog
 from splatpipe.clean.unseen import read_views
 from splatpipe.errors import ExpectedFailure
 # Config comes through splatpipe.step, as in the Fake_Step.
 from splatpipe.step import Config, StepContext, run_step
+from splatpipe.train.deadline import read_cap_deadline, utc_now
 from splatpipe.train.files import CAMERAS, SPARSE
 
 
 @dataclass(frozen=True)
 class Written:
-    """What clean_and_write leaves for the export: the Clean_Splat's path in work/clean/ and the
-    trained splat's SH_Bands. It holds only a path and a number, so no array outlives the clean
-    phase."""
+    """Staged PLY paths and the expected number of encoded viewer splats."""
 
     ply: Path
+    viewer_input: Path
+    viewer_count: int
     sh_bands: int
 
 
@@ -91,50 +51,141 @@ def run(job_id: str, preset: str | None = None, *,
 
 
 def work(step: StepContext) -> None:
-    """The clean step's own code, in its four phases. The Step_Runner turns anything it raises
-    into a failed report."""
-    s = check_settings(step.settings)  # Req 6.6 to 6.10, before anything is touched
+    """Prepare the two outputs and move them into out/ after validation."""
+    s = check_settings(step.settings)
+    deadline = read_cap_deadline(os.environ)
+    _require_time(deadline)
     ply_out, sog_out = step.out_folder / s.clean_ply, step.out_folder / s.clean_sog
-    remove_outputs(sog_out, ply_out)  # Req 4.8: the viewer copy first
-    written = clean_and_write(step, s)  # every array it made is freed when it returns
-    gc.collect()  # before node starts, for any array held in a reference cycle (Req 8.9)
-    bands = viewer_bands(step, s, written.sh_bands)
-    sog, log_file = step.work_folder / s.clean_sog, step.work_folder / "splat-transform.log"
+    remove_outputs(sog_out, ply_out)
+    written = clean_and_write(step, s)
+    gc.collect()  # Free the Python arrays before starting splat-transform.
+
     with step.timed("export_sog"):
-        sog_bytes = export_sog(written.ply, sog, bands, s, log_file)
-    step.add_count("clean_sog_bytes", sog_bytes)
-    move_outputs([(written.ply, ply_out), (sog, sog_out)])  # the last thing work does
+        sog = encode_viewer(step, s, written, deadline)
+    _require_time(deadline)
+    move_outputs([(written.ply, ply_out), (sog, sog_out)])
 
 
 def clean_and_write(step: StepContext, s: CleanSettings) -> Written:
-    """Read the training frames' cameras and the trained splat, run the filters and the limits,
-    and write the Clean_Splat into work/clean/. Only its path and the trained splat's SH_Bands
-    come back, so every array made here is freed when this returns (Req 8.9).
-
-    The cameras come first, from work/cameras/sparse/, so a job with no camera solve fails before
-    the trained splat's rows are read. The source count is checked before the rows are read
-    (Req 3.1), and the limits before anything is written (Req 3.7). Each count is added as soon
-    as it's known, and the timing of each stage, read_cameras, read_ply, clean and write_ply,
-    only once that stage is done. So a failure leaves exactly the counts and timings worked out
-    before it in the Clean_Report (Req 7.2).
-    """
+    """Filter the source and stage the cleaned PLY and optional budgeted viewer subset."""
     with step.timed("read_cameras"):
         views = read_views(step.job.folder / "work" / CAMERAS / SPARSE)
     with step.timed("read_ply"):
-        header = read_header(step.out_folder / s.train_ply)  # Req 1.1
+        header = read_header(step.out_folder / s.train_ply)
         step.add_count("source_splats", header.count)
-        check_source_count(header.count, s)  # Req 3.1, before the rows are read
+        check_source_count(header.count, s)
         data = read_splat(header)
+        add_opacity_histogram(step.add_count, "source", data["opacity"], logits=True)
+
     with step.timed("clean"):
-        kept = run_filters(data, s, step.add_count, views=views)
-    warning = check_limits(header.count, kept, s)  # Req 3.2 to 3.7, before anything is written
+        kept = run_filters(data, s, step.add_count, views=views, add_warning=step.add_warning)
+    warning = check_limits(header.count, kept, s)
     if warning is not None:
         step.add_warning(warning)
+
+    with step.timed("viewer_budget"):
+        eligible = viewer_eligible(data, kept.rows, s.sog_min_opacity)
+        step.add_count("dropped_sog_opacity", len(kept.rows) - len(eligible))
+        if not len(eligible):
+            raise ExpectedFailure("No clean splats meet sog_min_opacity in [clean]. "
+                                  "Check the opacity histogram in the clean report.")
+        selected = select_splats(data, eligible, views, s)
+        if s.sog_max_splats and len(selected) > s.sog_max_splats:  # select_splats's own promise
+            raise ExpectedFailure(f"The viewer budget chose {len(selected)} splats, more than "
+                                  f"sog_max_splats ({s.sog_max_splats}). This is a bug.")
+        step.add_count("dropped_sog_budget", len(eligible) - len(selected))
     ply = step.work_folder / s.clean_ply
+    viewer_input = ply
     with step.timed("write_ply"):
-        size = write_splat(ply, header, data, kept.rows)
-    step.add_count("clean_ply_bytes", size)
-    return Written(ply=ply, sh_bands=header.sh_bands)
+        step.add_count("clean_ply_bytes", write_splat(ply, header, data, kept.rows))
+        step.add_count("clean_ply_splats", len(kept.rows))
+        check_written_ply(step, ply, len(kept.rows), s.ply_min_opacity)
+        if len(selected) < len(eligible):
+            # Isolate the name from configurable output names and remove the file after export.
+            viewer_dir = step.work_folder / "viewer-input"
+            viewer_dir.mkdir()
+            viewer_input = viewer_dir / "selection.ply"
+            write_splat(viewer_input, header, data, selected)
+    return Written(ply, viewer_input, len(selected), header.sh_bands)
+
+
+def check_written_ply(step: StepContext, path: Path, count: int, floor: float) -> None:
+    """Read the staged clean.ply's opacity column back from the file, count its histogram into
+    the report, and fail if the file holds the wrong count or any Gaussian below `floor`.
+
+    This checks the file that will be published, not the array it was written from.
+    """
+    written = read_header(path)
+    if written.count != count:
+        raise ExpectedFailure(f"The clean splat {path} holds {written.count} Gaussians, but the "
+                              f"step wrote {count}. Run the clean step again.")
+    opacity = read_column(written, "opacity")
+    add_opacity_histogram(step.add_count, "ply", opacity, logits=True)
+    below = count_below(opacity, floor)
+    step.add_count("ply_opacity_below_floor", below)
+    if below:
+        raise ExpectedFailure(f"The clean splat {path} holds {below} Gaussians below "
+                              f"ply_min_opacity ({floor:g}). This is a bug in the clean step.")
+
+
+def encode_viewer(step: StepContext, s: CleanSettings, written: Written,
+                  deadline: datetime | None) -> Path:
+    """Encode and verify the viewer copy, dropping higher SH bands if the size calls for it."""
+    bands = viewer_bands(step, s, written.sh_bands)
+    target = step.work_folder / s.clean_sog
+    log = step.work_folder / "splat-transform.log"
+    started = time.monotonic()
+
+    def encode(path: Path, log_file: Path, sh_bands: int) -> tuple[int, np.ndarray]:
+        seconds = s.splat_transform_timeout_seconds - (time.monotonic() - started)
+        timeout = min(seconds, _require_time(deadline) if deadline is not None else seconds)
+        if timeout <= 0:
+            raise ExpectedFailure("The time allowed for SOG export has elapsed.")
+        cfg = replace(s, splat_transform_timeout_seconds=timeout)
+        size = export_sog(written.viewer_input, path, sh_bands, cfg, log_file)
+        return size, verify_sog(path, written.viewer_count, s.sog_min_opacity)
+
+    try:
+        size, opacity = encode(target, log, bands)
+        if bands and s.sog_max_bytes and size > s.sog_max_bytes:
+            # Keep the checked primary until a smaller SH0 copy is verified.
+            retry = step.work_folder / "sh0-retry"
+            retry.mkdir()
+            low_sh = retry / target.name
+            try:
+                smaller, low_sh_opacity = encode(low_sh, step.work_folder / "splat-transform-sh0.log", 0)
+            except ExpectedFailure as error:
+                step.add_warning(f"The SH0 size retry failed. {error}")
+            else:
+                if smaller < size:
+                    os.replace(low_sh, target)
+                    size, opacity, bands = smaller, low_sh_opacity, 0
+                    step.add_warning("The viewer copy uses SH0 to reduce its compressed size.")
+    finally:
+        if written.viewer_input != written.ply:
+            written.viewer_input.unlink(missing_ok=True)
+
+    if s.sog_max_bytes and size > s.sog_max_bytes:
+        step.add_warning(f"The viewer copy is {size:,} bytes, above the {s.sog_max_bytes:,}-byte target.")
+    step.add_count("clean_sog_bytes", size)
+    step.add_count("clean_sog_splats", len(opacity))
+    # SH0 keeps only base colour: view-dependent colour (shine, glare) is in the PLY only.
+    step.add_count("source_sh_bands", written.sh_bands)
+    step.add_count("clean_sog_sh_bands", bands)
+    step.add_count("sog_opacity_below_floor", int(np.count_nonzero(opacity < s.sog_min_opacity)))
+    step.add_count("sog_opacity_below_floor_after_tolerance", 0)  # Verified before publication.
+    add_opacity_histogram(step.add_count, "sog", opacity)
+    return target
+
+
+def _require_time(deadline: datetime | None) -> float:
+    """Return the seconds available before the reserved upload window."""
+    if deadline is None:
+        return float("inf")
+    seconds = (deadline - utc_now()).total_seconds()
+    if seconds <= 0:
+        raise ExpectedFailure("The cleanup deadline has passed. The remaining job time is reserved for upload.")
+    return seconds
 
 
 def viewer_bands(step: StepContext, s: CleanSettings, sh_bands: int) -> int:

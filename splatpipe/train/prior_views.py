@@ -36,6 +36,7 @@ splatpipe.train.priors and splatpipe.train.settings for their types. It imports 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 import cv2
@@ -48,6 +49,52 @@ from splatpipe.train.settings import TrainSettings
 Array = Any
 
 _GREY_RANGE = 255  # Fixed_Constant: an 8-bit grey value runs from 0 to 255 (Req 11.1, A12)
+_LUMA = (0.299, 0.587, 0.114)
+
+
+def luma(pixels: Array, xp: Any = np) -> Array:
+    """Luma of floating-point RGB pixels in [0, 1]."""
+    return pixels @ xp.asarray(_LUMA, dtype=pixels.dtype, device=pixels.device)
+
+
+def central_gradients(grey: Array, xp: Any = np) -> tuple[Array, Array]:
+    """Across and down central differences of a grey image, zero on its border columns/rows.
+
+    The across difference at column c is (g[c + 1] − g[c − 1]) / 2, 0 in the first and last
+    column, and the down difference likewise along rows. Both keep `grey`'s shape and dtype.
+    """
+    across = xp.zeros_like(grey)
+    down = xp.zeros_like(grey)
+    across[:, 1:-1] = (grey[:, 2:] - grey[:, :-2]) / 2
+    down[1:-1, :] = (grey[2:, :] - grey[:-2, :]) / 2
+    return across, down
+
+
+def edge_weights(pixels: Array, scale: float, xp: Any = np) -> Array:
+    """Per-pixel depth-loss weights that fall off with the image's brightness gradient.
+
+    exp(−scale · (|gx| + |gy|)) of the luma's central gradients, an L1 gradient, so a plain
+    pixel weighs 1 and an edge less. `pixels` are RGB floats in [0, 1], (H, W, 3).
+    """
+    across, down = central_gradients(luma(pixels, xp), xp)
+    return xp.exp(-scale * (xp.abs(across) + xp.abs(down)))
+
+
+def site_depth_loss(rendered: Array, inverse: Array, mask: Array, weights: Array,
+                    schedule: float, floor: float, xp: Any = np) -> Array:
+    """The weighted mean absolute inverse-depth error of a render against a site prior.
+
+    The render's inverse depth is 1 / max(z, 1e−8) where it covers the pixel, else 0, so a
+    prior pixel the render misses counts its whole prior inverse depth. Each prior pixel's
+    error |rendered − prior| × its weight is multiplied by max(floor × weight, schedule), and
+    the sum is divided by the prior pixels' total weight, at least 1. COLMAP inverse units.
+    """
+    covered = rendered > 0
+    rendered_inverse = xp.where(covered, 1 / rendered.clip(min=1e-8), 0.0)
+    selected = weights * mask
+    error = xp.abs(rendered_inverse - inverse) * selected
+    multiplier = (floor * weights).clip(min=schedule)
+    return (multiplier * error).sum() / selected.sum().clip(min=1)
 
 
 def brightness(pixels: np.ndarray) -> np.ndarray:
@@ -183,13 +230,22 @@ def prior_pixel_mask(mask: Array, keep: Array | None, taps: PriorTaps) -> Array:
 
 @dataclass(frozen=True)
 class ViewPrior:
-    """A Prior_View's Prior and Brightness_Gradient, kept in its View_Record (Req 10.8)."""
+    """A Prior_View's Prior, kept in its View_Record (Req 10.8), and its training pixels.
+
+    The Brightness_Gradient, which only the legacy prior losses read, is worked out from the
+    pixels the first time it's asked for, so a run with the site-prior losses never holds one.
+    """
 
     prior: Prior  # at the Prior_Size, as read
-    gradient: np.ndarray  # (H, W) float32, the Brightness_Gradient at the Training_Size
+    pixels: np.ndarray  # (H, W, 3) uint8 RGB at the Training_Size, shared with the view
+
+    @cached_property
+    def gradient(self) -> np.ndarray:
+        """The legacy Brightness_Gradient at the Training_Size, (H, W) float32."""
+        return brightness_gradient(brightness(self.pixels))
 
 
 def view_prior(pixels: np.ndarray, prior: Prior) -> ViewPrior:
     """The ViewPrior of a Prior_View whose (H, W, 3) uint8 RGB pixels at the Training_Size are
-    `pixels`: its Prior as read and its Brightness_Gradient."""
-    return ViewPrior(prior, brightness_gradient(brightness(pixels)))
+    `pixels`: its Prior as read, and its Brightness_Gradient when that's asked for."""
+    return ViewPrior(prior, pixels)

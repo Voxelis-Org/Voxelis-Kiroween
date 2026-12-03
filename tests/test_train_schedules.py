@@ -14,6 +14,7 @@ compares active_terms with no Prior_Set against the splat-training rule written 
 """
 
 from dataclasses import replace
+from math import floor
 from itertools import islice, pairwise
 
 import pytest
@@ -28,6 +29,7 @@ from splatpipe.train.schedules import (
     erank_start,
     image_order,
     means_lr_schedule,
+    mcmc_noise_lr,
     normal_on,
     refine_iterations,
     refine_stop,
@@ -163,18 +165,12 @@ ALL_TEN = ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
            "depth", "normal", "flatten", "depth_normal", "normal_consistency")
 
 
-@pytest.mark.parametrize(("iteration", "terms"), [
-    (0, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3000, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),  # a normal Iteration
-    (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3500, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the Erank_Start
-    (3504, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # a normal Iteration
-    (14999, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the last one
-])
-def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
-        iteration: int, terms: tuple[str, ...]) -> None:
-    # With a Prior_Set, a Training_Image with no Prior (Req 13.12, 13.15).
-    assert active_terms(iteration, real_train("default"), True, False) == terms
+@pytest.mark.parametrize("iteration", [0, 3000, 3499, 3500, 3504, 14999])
+def test_views_with_no_prior_get_rgb_and_shape_terms(iteration: int) -> None:
+    train = real_train("default")
+    assert active_terms(iteration, train, True, False) == active_terms(iteration, train, False, False)
+    legacy = replace(train, legacy_prior_losses=True)
+    assert active_terms(iteration, legacy, True, False)[-1] == "flatten"
 
 
 @pytest.mark.parametrize(("iteration", "terms"), [
@@ -185,7 +181,7 @@ def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
     (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "depth", "flatten")),  # 499 % 4 is 3
     (3500, ALL_TEN),  # the Depth_Normal_Start, and 500 % 4 is 0
     (3501, ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
-            "depth", "flatten", "depth_normal", "normal_consistency")),
+            "depth", "flatten", "depth_normal")),
     (3504, ALL_TEN),
 ])
 def test_a_prior_view_gets_depth_from_0_normal_on_its_iterations_and_the_rest_from_their_start(
@@ -215,7 +211,7 @@ def test_depth_normal_and_normal_consistency_start_at_the_depth_normal_start() -
     ("erank_reg", ("l1", "ssim", "opacity_reg", "scale_reg",
                    "depth", "normal", "flatten", "depth_normal", "normal_consistency")),
     ("normal_weight", ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
-                       "depth", "flatten", "depth_normal", "normal_consistency")),
+                       "depth", "flatten", "depth_normal")),
     ("flatten_reg", ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
                      "depth", "normal", "depth_normal", "normal_consistency")),
     ("depth_normal_weight", ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
@@ -286,7 +282,7 @@ def no_prior_cases(draw: st.DrawFn) -> tuple[dict[str, int | float], int]:
         st.sampled_from((0.0, 7 / 30, 1.0)) | st.floats(0, 1))  # 7/30 is the real one
     values["steps"] = planned = draw(st.integers(1, 40_000))  # covers quality's 30,000
     values |= draw(prior_term_settings())
-    start = round(fraction * planned)
+    start = floor(fraction * planned)
     near_start = [i for i in (start - 1, start, start + 1) if 0 <= i < planned]
     return values, draw(st.sampled_from(near_start) | st.integers(0, planned - 1))
 
@@ -294,8 +290,8 @@ def no_prior_cases(draw: st.DrawFn) -> tuple[dict[str, int | float], int]:
 def splat_training_terms(iteration: int, values: dict[str, int | float]) -> tuple[str, ...]:
     """The splat-training spec's rule (its Req 5): each of l1, ssim, opacity_reg and scale_reg
     whose weight isn't 0, then erank when its weight isn't 0 and `iteration` is at or after the
-    Erank_Start, round(erank_start_fraction × Planned_Iterations) with Python's round (its A8)."""
-    start = round(values["erank_start_fraction"] * values["steps"])
+    Erank_Start, floor(erank_start_fraction × Planned_Iterations)."""
+    start = floor(values["erank_start_fraction"] * values["steps"])
     on = [name for name in ("l1", "ssim", "opacity_reg", "scale_reg")
           if values[SPLAT_TRAINING_WEIGHTS[name]] != 0]
     if values[SPLAT_TRAINING_WEIGHTS["erank"]] != 0 and iteration >= start:
@@ -319,3 +315,21 @@ def test_with_no_prior_set_an_iteration_works_out_exactly_the_splat_training_ter
     # The oracle never holds a Prior_Term, so neither may active_terms (Req 13.13).
     assert active_terms(iteration, checked, False, view_has_prior) == (
         splat_training_terms(iteration, values))
+
+def test_mcmc_noise_lr_uses_extent_squared_and_floors_small_extents() -> None:
+    assert mcmc_noise_lr(0.00512, 32.0) == pytest.approx(0.00512 / 1024)
+    assert mcmc_noise_lr(1e-24, 0.0) == pytest.approx(1.0)
+
+
+@given(lr=st.floats(1e-8, 1.0), extent=st.floats(0.01, 1000), factor=st.floats(0.1, 10))
+def test_mcmc_noise_lr_cancels_covariance_scaling(lr: float, extent: float,
+                                                 factor: float) -> None:
+    assert mcmc_noise_lr(lr, extent * factor) == pytest.approx(
+        mcmc_noise_lr(lr, extent) / factor ** 2, rel=1e-12, abs=0)
+
+
+@given(lr=st.floats(1e-8, 1.0), extent=st.floats(1e-3, 1e4))
+def test_mcmc_noise_lr_times_extent_squared_gives_back_the_means_lr(lr: float,
+                                                                   extent: float) -> None:
+    assert mcmc_noise_lr(lr, extent) * extent ** 2 == pytest.approx(lr, rel=1e-12)
+    assert mcmc_noise_lr(lr, -extent) == mcmc_noise_lr(lr, 1e-12)  # floored, never negative

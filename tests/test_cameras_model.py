@@ -306,8 +306,9 @@ UINT32S = unsigned(4)  # a camera_id, an image_id or a track element's field
 UINT64S = unsigned(8)  # a point3D_id, a 2D point's point3d_id, a width or a height
 COLOURS = st.tuples(*[st.integers(0, 255)] * 3)  # a point's r, g and b
 # Each camera model Property 7 draws, by model id, with its number of parameters (F2): PINHOLE
-# (fx, fy, cx, cy), RADIAL and RADIAL_FISHEYE (each f, cx, cy, k1, k2).
-PARAMETER_COUNTS = {1: 4, 3: 5, 9: 5}
+# (fx, fy, cx, cy), RADIAL and RADIAL_FISHEYE (each f, cx, cy, k1, k2), OPENCV (fx, fy, cx, cy,
+# k1, k2, p1, p2) and OPENCV_FISHEYE (fx, fy, cx, cy, k1, k2, k3, k4).
+PARAMETER_COUNTS = {1: 4, 3: 5, 4: 8, 5: 8, 9: 5}
 
 
 def float_of_bits(bits: int) -> float:
@@ -471,10 +472,9 @@ def test_a_file_that_ends_too_soon_fails_naming_it_and_where_it_ends(
     assert_refused(message, tmp_path / name, f"ends too soon, {part}")
 
 
-# 0 is SIMPLE_PINHOLE and 2 SIMPLE_RADIAL, which COLMAP has but the step never reads, 4 is
-# OPENCV and 5 OPENCV_FISHEYE, the first draft's Camera_Models, which D19 dropped, and -1 is no
-# camera model at all.
-@pytest.mark.parametrize("model_id", [0, 2, 4, 5, -1])
+# 0 is SIMPLE_PINHOLE, 2 SIMPLE_RADIAL and 6 FULL_OPENCV, which COLMAP has but the step never
+# reads, and -1 is no camera model at all.
+@pytest.mark.parametrize("model_id", [0, 2, 6, -1])
 def test_an_unknown_camera_model_id_fails_naming_it(tmp_path: Path, model_id: int) -> None:
     data = uint64(1) + camera_bytes(7, model_id, 320, 240, (260.0, 261.5, 160.0, 120.0))
     message = read_model_refusal(tmp_path, "cameras.bin", data)

@@ -9,9 +9,11 @@ the Mask_Files, and this module only works on the arrays and numbers it's given.
 - world_to_camera (Req 3.5): an Image_Pose's world-to-camera matrix, with the quaternion scaled
   to length 1, and camera_centres gives each image's Camera_Centre, −Rᵀt.
 - scene_extent (Req 3.6, 3.7): scene_extent_factor × the largest distance from a Camera_Centre
-  to their mean, refusing cameras that all sit in one place.
-- median_scene_depth (Req 3.8, 3.9): the Median_Scene_Depth, leaving out each camera with no
-  Sparse_Point in front of it, and refusing when no camera has one.
+  to their mean, once stray centres far from the median centre are left out, refusing cameras
+  that all sit in one place.
+- median_scene_depth (Req 3.8, 3.9): the Median_Scene_Depth over evenly spaced samples of the
+  cameras and points, leaving out each camera with no Sparse_Point in front of it, and refusing
+  when no camera has one.
 - keep_mask (Req 3.4): a grey Mask_File scaled to the Training_Size, each training pixel taking
   the mask pixel under its centre, as True where it isn't a Masked_Pixel.
 - build_scene (Req 1.19, 1.20, 5.10): one TrainingView per image of images.bin, in its order,
@@ -26,6 +28,7 @@ priors.py and settings.py for their types.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -36,6 +39,7 @@ from splatpipe.train.colmap import Camera, SparseModel
 from splatpipe.train.prior_views import PriorTaps, ViewPrior, prior_taps, view_prior
 from splatpipe.train.priors import Prior, PriorSet
 from splatpipe.train.settings import TrainSettings
+from splatpipe.train.site_priors import SitePriors
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,10 @@ class Scene:
     median_depth: float  # the Median_Scene_Depth
     near_plane: float  # the Near_Plane
     taps: PriorTaps | None = None  # Prior_Size to Training_Size, None with no Prior_Set
+
+    @property
+    def has_priors(self) -> bool:
+        return any(view.prior is not None for view in self.views)
 
 
 def training_size(width: int, height: int, long_edge: int) -> tuple[int, int]:
@@ -128,45 +136,66 @@ def camera_centres(world_to_cameras: np.ndarray) -> np.ndarray:
     return -np.einsum("vji,vj->vi", rotations, translations)
 
 
-def scene_extent(centres: np.ndarray, factor: float) -> float:
-    """The Scene_Extent (Req 3.6): `factor` × the largest distance from a Camera_Centre to the
-    mean of the `centres`, (V, 3).
+_NO_MOVEMENT = ("The camera didn't move: every image was taken from the same place, so no splat can "
+                "be trained. Film while you move through the place, then make a new job from "
+                "that video.")
+_NOTHING_AHEAD = ("The camera solve put no point in front of any camera, so the splats have "
+                  "nowhere to start. Run the camera solve step on this job again.")
 
-    The centres are first taken relative to the first one, which moves their mean with them and
-    leaves every distance as it is. So centres that all sit in one place give offsets of exactly
-    0 and a largest distance of exactly 0, which a mean taken in place can miss by a rounding:
-    three centres at x = 0.1 have a mean of 0.10000000000000002. A largest distance of 0 is
-    refused with the Req 3.7 message.
+
+def scene_extent(centres: np.ndarray, factor: float, outlier_factor: float = 5.0) -> float:
+    """`factor` × the camera centres' radius about their mean, stray centres left out; refuses
+    cameras that never moved.
+
+    A centre is stray when its distance to the per-axis median centre is above outlier_factor ×
+    the median of those distances (only when that median is finite and above 0, and only when
+    some centre is left). The radius is taken from offsets to the first kept centre, so centres
+    all in one place give exactly 0, which is refused (Req 3.7).
     """
-    offsets = centres - centres[0]
-    largest = float(np.max(np.linalg.norm(offsets - offsets.mean(axis=0), axis=1)))
-    if largest == 0:
-        raise ExpectedFailure("The camera didn't move: every image was taken from the same place, "
-                              "so no splat can be trained. Film while you move through the place, "
-                              "then make a new job from that video.")
-    return factor * largest
+    points = np.asarray(centres, dtype=np.float64).reshape(-1, 3)
+    spreads = np.linalg.norm(points - np.median(points, axis=0), axis=1)
+    typical = float(np.median(spreads))
+    if math.isfinite(typical) and typical > 0:
+        kept = spreads <= outlier_factor * typical
+        if kept.any():
+            points = points[kept]
+    offsets = points - points[0]
+    radius = float(np.max(np.linalg.norm(offsets - offsets.mean(axis=0), axis=1)))
+    extent = factor * radius
+    if not math.isfinite(extent) or extent <= 0:
+        raise ExpectedFailure(_NO_MOVEMENT)
+    return extent
 
 
-def median_scene_depth(world_to_cameras: np.ndarray, points: np.ndarray) -> float:
-    """The Median_Scene_Depth (Req 3.8) of the (P, 3) Sparse_Points seen by the (V, 4, 4) cameras.
+def median_scene_depth(world_to_cameras: np.ndarray, points: np.ndarray,
+                       max_points: int = 20_000, max_cameras: int = 64) -> float:
+    """The median over sampled cameras of their sampled points' median depth in front.
 
-    It goes one camera at a time, so no (V, P) array is made. Each point's camera-space z is
-    (R p + t)_z, and a camera's depth is the median of the z above 0. A camera with no point at a
-    z above 0 is left out, and the Median_Scene_Depth is the median of the cameras' depths. Both
-    medians are numpy.median's: the middle value, or the mean of the two middle values. When no
-    camera has a point in front of it, it's refused with the Req 3.9 message.
+    At most max_points points and max_cameras cameras, spread evenly through them. A camera with
+    no sampled point in front (z > 0) is left out, and with none left it's refused (Req 3.9).
     """
-    depths = []
-    for matrix in world_to_cameras:
-        z = points @ matrix[2, :3] + matrix[2, 3]
-        in_front = z[z > 0]
-        if in_front.size:
-            depths.append(np.median(in_front))
-    if not depths:
-        raise ExpectedFailure("The camera solve put no point in front of any camera, so the "
-                              "splats have nowhere to start. Run the camera solve step on this "
-                              "job again.")
-    return float(np.median(depths))
+    sampled = evenly_spaced(np.asarray(points, dtype=np.float64), max_points)
+    medians = []
+    for matrix in evenly_spaced(np.asarray(world_to_cameras, dtype=np.float64), max_cameras):
+        z = sampled @ matrix[2, :3] + matrix[2, 3]
+        ahead = z[z > 0]
+        if ahead.size:
+            medians.append(np.median(ahead))
+    if not medians:
+        raise ExpectedFailure(_NOTHING_AHEAD)
+    return float(np.median(medians))
+
+
+def evenly_spaced(values: np.ndarray, cap: int) -> np.ndarray:
+    """Up to `cap` entries of `values` spread evenly through them, in order.
+
+    All of them when there are at most `cap`; else the entries at linspace(0, n − 1, cap),
+    truncated to whole indices.
+    """
+    count = len(values)
+    if count <= cap:
+        return values
+    return values[np.linspace(0, count - 1, cap).astype(np.int64)]
 
 
 def keep_mask(grey: np.ndarray, width: int, height: int, threshold: int) -> np.ndarray:
@@ -185,7 +214,7 @@ def keep_mask(grey: np.ndarray, width: int, height: int, threshold: int) -> np.n
 
 
 def build_scene(model: SparseModel, pixels: Sequence[ImagePixels], width: int, height: int,
-                settings: TrainSettings, priors: PriorSet | None = None) -> Scene:
+                settings: TrainSettings, priors: PriorSet | SitePriors | None = None) -> Scene:
     """The Scene at the Training_Size `width` × `height`, from the Sparse_Model and `pixels`,
     each image's ImagePixels in images.bin's order, and the checked Prior_Set `priors`, or None.
 
@@ -205,10 +234,13 @@ def build_scene(model: SparseModel, pixels: Sequence[ImagePixels], width: int, h
                                _view_prior(image_pixels, named.get(image.name)))
                   for image, image_pixels in zip(model.images, pixels, strict=True))
     matrices = np.stack([view.world_to_camera for view in views])
-    extent = scene_extent(camera_centres(matrices), settings.scene_extent_factor)
-    median_depth = median_scene_depth(matrices, model.points)
+    extent = scene_extent(camera_centres(matrices), settings.scene_extent_factor,
+                          settings.scene_extent_outlier_factor)
+    median_depth = median_scene_depth(matrices, model.points, settings.near_plane_max_points,
+                                      settings.near_plane_max_cameras)
     return Scene(views, width, height, extent, median_depth,
-                 settings.near_plane_factor * median_depth, _taps(priors, width, height))
+                 max(settings.near_plane_factor * median_depth, 1e-6),
+                 _taps(priors if isinstance(priors, PriorSet) else None, width, height))
 
 
 def _view_prior(image_pixels: ImagePixels, prior: Prior | None) -> ViewPrior | None:

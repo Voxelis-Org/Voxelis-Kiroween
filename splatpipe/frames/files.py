@@ -50,6 +50,10 @@ GREY = "grey"  # the folder of Grey_Copies, with the Colour_Picks' names
 RECORD = "frames.json"  # the Frames_Record, written last
 MASK = "mask.png"  # the Mask, written only when the step uses it
 
+# The Grey_Copy's weights on red, green and blue, a Fixed_Constant (A9). A BGR frame's channels
+# are reversed before they meet these weights.
+_GREY_WEIGHTS = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+
 
 def pick_name(number: int) -> str:
     """The file name of Pick `number`, counted from 0 in Frame_Time order, like 000123.jpg."""
@@ -57,8 +61,32 @@ def pick_name(number: int) -> str:
 
 
 def grey_copy(bgr: np.ndarray) -> np.ndarray:
-    """The Grey_Copy of a BGR colour frame: the frame turned grey, then histogram-equalised (A9)."""
-    return cv2.equalizeHist(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
+    """The Grey_Copy of a BGR colour frame: grey, whole levels, then histogram-equalised (A9).
+
+    The grey is 0.299 red + 0.587 green + 0.114 blue in float32, truncated toward zero to whole
+    levels.
+    """
+    rgb = np.asarray(bgr)[..., ::-1].astype(np.float32)
+    grey = (rgb @ _GREY_WEIGHTS).astype(np.uint8)  # values lie in [0, 255], so this truncates
+    return equalize(grey)
+
+
+def equalize(grey: np.ndarray) -> np.ndarray:
+    """Global histogram equalisation of a uint8 grey image, stretching its levels to 0–255.
+
+    Level ℓ maps to round((cdf[ℓ] − cdf[lowest]) / (cdf[255] − cdf[lowest]) × 255), rounding half
+    to even, where `lowest` is the lowest level present. An image of a single level comes back as
+    the same object.
+    """
+    counts = np.bincount(grey.ravel(), minlength=256)
+    cumulative = np.cumsum(counts)
+    lowest = int(cumulative[int(np.flatnonzero(counts)[0])]) if cumulative[-1] else 0
+    span = int(cumulative[-1]) - lowest
+    if span == 0:
+        return grey
+    table = np.round((cumulative - lowest) / span * 255.0)
+    table = np.clip(table, 0, 255).astype(np.uint8)
+    return table[grey]
 
 
 def write_jpeg(path: Path, image: np.ndarray, quality: int) -> None:

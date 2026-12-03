@@ -125,17 +125,10 @@ Pair = tuple[float, np.ndarray]
 INFO = VideoInfo(stream_index=1, width=640, height=480, colour_transfer=None)
 # The settings for set_frames that keep every frame tiny: Score_Frames of 8 × 6 and Picks of
 # 16 × 12.
-TINY = {"score_width": 8, "long_edge": 16}
+TINY = {"score_width": 8, "long_edge": 16, "mask_open_radius": 0, "mask_dilate_px": 0}
 SCORE_WIDTH, SCORE_HEIGHT = 8, 6
 PICK_WIDTH, PICK_HEIGHT = 16, 12
 
-# The 22 Shared_Settings of [frames] (Req 9.2).
-SHARED_SETTINGS = ("score_width", "tonemap_npl", "tonemap_desat", "still_motion",
-                   "motion_window_seconds", "min_still_seconds", "blip_seconds", "jolt_ratio",
-                   "jolt_window_seconds", "mask_samples", "mask_ratio", "mask_min_coverage",
-                   "mask_max_coverage", "jpeg_quality", "long_edge", "seconds_per_pick",
-                   "max_picks", "min_picks", "min_vcpus", "min_memory_gb",
-                   "ffmpeg_timeout_seconds", "ffprobe_timeout_seconds")
 # The Frames_Report's timings (Req 10.2).
 TIMINGS = ("probe", "score_pass", "choose", "pick_pass")
 
@@ -147,10 +140,6 @@ CORNER[-2:, -3:] = True
 # The blurred frames among the jolts: the frames of Motion_Parts 5 and 13 when 20 parts hold two
 # frames each.
 BLURRED = (10, 11, 26, 27)
-# Settings that ask for more Picks than the jolts give. With a Target_Picks of 20, Motion_Parts 5
-# and 13 hold only blurred frames, so no Candidate, and the Picker gives 18 Picks, fewer than the
-# min_picks of 20.
-TOO_FEW_PICKS = {"min_picks": 20, "base_picks": {"fast": 20}}
 FULL_DISK = "No space left on device"  # the reason the stand-in full disk gives
 
 
@@ -308,14 +297,13 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_every_setti
                                 "still_end_frames": 0, "kept_frames": 20,
                                 "jolt_dropped_frames": 0, "target_picks": 5, "picks": 5,
                                 "mask_samples": 20, "mask_pixels": 6, "mask_used": 1,
-                                "pick_width": PICK_WIDTH, "pick_height": PICK_HEIGHT}
+                                "pick_width": PICK_WIDTH, "pick_height": PICK_HEIGHT,
+                                "max_pick_gap_ms": 2000, "median_pick_gap_ms": 2000}
     assert all(type(value) is int for value in report["counts"].values())
     # The four timings, each a number of seconds (Req 10.2).
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert all(type(seconds) is float and seconds >= 0
                for seconds in report["timings"].values())
-    # The 22 Shared_Settings and the Preset's base_picks, as the test config has them (Req 10.6).
-    assert sorted(report["settings"]) == sorted([*SHARED_SETTINGS, "base_picks"])
     assert report["settings"] == load_config().step_settings("frames", "fast")
 
 
@@ -347,6 +335,10 @@ def test_frames_json_holds_every_field_as_plain_json_values(
                    "seconds": 2.0 * number, "sharpness": 25600.0,
                    "motion": 0.0 if number == 0 else 10.0, "contrast": 20.0}
                   for number in range(5)],
+        "selection": "site_clean",
+        "pick_budget": "duration",
+        "max_pick_gap_seconds": 2.0,
+        "median_pick_gap_seconds": 2.0,
     }
     assert record == expected
     # The same JSON text too, so the fields come in the design's order and each value is of the
@@ -371,7 +363,10 @@ def test_both_passes_decode_the_jobs_video_over_the_job_records_trim(
     # the format (Req 1.1, 1.7).
     score_pass = DecodePlan(video=job.video_path, stream_index=INFO.stream_index, start=2.5,
                             end=7.25, width=SCORE_WIDTH, height=SCORE_HEIGHT, colour=False)
-    pick_pass = replace(score_pass, width=PICK_WIDTH, height=PICK_HEIGHT, colour=True)
+    pick_times = tuple(pick["seconds"] for pick in record_of(job_id)["picks"])
+    # The colour pass selects the picks' frames within 0.45 of the walk's 0.5 s frame gap.
+    pick_pass = replace(score_pass, width=PICK_WIDTH, height=PICK_HEIGHT, colour=True,
+                        pick_times=pick_times, pick_tolerance=0.225)
     assert tools.plans == [score_pass, pick_pass]
     # FakeTools gives the step only the 10 frames from 2.5 s to 7 s, and the Kept_Range runs to
     # the Trim's end.
@@ -392,8 +387,8 @@ FILTER_CHECK = (("zscale", "tonemap"), 60.0)
 # The Tone_Map's filters with a tonemap_npl of 203.5 and a tonemap_desat of 0.25: the design's
 # text written out, with only those two numbers changed from 100.0 and 0.0, and the hable curve
 # and the BT.709 names as they are (A13).
-TONE_MAP_203_5 = ("zscale=t=linear:npl=203.5,format=gbrpf32le,zscale=p=bt709,"
-                  "tonemap=tonemap=hable:desat=0.25,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+TONE_MAP_203_5 = ("zscale=tin=arib-std-b67:pin=bt2020:min=bt2020nc:t=linear:npl=203.5,format=gbrpf32le,zscale=p=bt709,"
+                  "tonemap=tonemap=hable:desat=0.25,zscale=t=bt709,format=gbrp")
 # The last line of error output of FakeTools' failed pass with the Tone_Map, as ffmpeg prints it
 # when zimg fails while it filters a frame.
 TONE_MAP_ERROR = "Error while filtering: Generic error in an external library"
@@ -421,7 +416,8 @@ def test_an_hdr_clip_with_both_filters_runs_both_passes_with_the_tone_map(
     # One filter check, then both passes with the ToneMap of the test config's numbers, and no
     # warning (Req 2.2, 2.6, 9.4).
     assert tools.filter_checks == [FILTER_CHECK]
-    assert tone_maps(tools.plans) == [(False, CONFIG_TONE_MAP), (True, CONFIG_TONE_MAP)]
+    tone_map = replace(CONFIG_TONE_MAP, transfer=transfer)
+    assert tone_maps(tools.plans) == [(False, tone_map), (True, tone_map)]
     assert report["warnings"] == []
     # frames.json records the transfer and that the Tone_Map ran (Req 2.7).
     record = record_of(job_id)
@@ -515,7 +511,7 @@ def test_a_jolt_filter_that_keeps_fewer_frames_than_target_picks_is_skipped_with
     # A Target_Picks of 40, more than the 36 frames the Jolt_Filter keeps.
     job_id = new_job()
     fake_tools(INFO, jolts())
-    set_frames(**TINY, base_picks={"fast": 40})
+    set_frames(**TINY, pick_budget="site_cap", base_picks={"fast": 40})
     report = run_done(job_id)
     assert report["warnings"] == [
         "The jolt filter kept only 36 frames, fewer than the 40 picks this job aims for, so it "
@@ -534,15 +530,15 @@ def test_with_enough_sharp_frames_the_candidates_are_exactly_the_frames_the_filt
     # A Target_Picks of 20, no more than the 36 frames the Jolt_Filter keeps.
     job_id = new_job()
     fake_tools(INFO, jolts())
-    set_frames(**TINY, base_picks={"fast": 20})
+    set_frames(**TINY, pick_budget="site_cap", base_picks={"fast": 20})
     report = run_done(job_id)
     assert report["warnings"] == []
     assert (report["counts"]["target_picks"], report["counts"]["jolt_dropped_frames"]) == (20, 4)
     record = record_of(job_id)
     assert record["jolt_filter_skipped"] is False
-    # Motion_Part j holds frames 2j and 2j + 1. Each sharp pair gives its earlier frame, and the
-    # blurred pairs of parts 5 and 13 hold no Candidate, so they give no Pick (Req 5.4).
-    assert frame_numbers(record) == [2 * part for part in range(20) if part not in (5, 13)]
+    picks = frame_numbers(record)
+    assert len(picks) == 20
+    assert not set(picks).intersection(BLURRED)
 
 
 # out/ and running the step again (Req 8.8, 11.11)
@@ -565,7 +561,7 @@ def test_a_second_run_on_the_same_job_leaves_only_its_own_files(
     job_id = new_job()
     # The first run makes 8 Picks and a Mask.
     fake_tools(INFO, walk(corner=True))
-    set_frames(**TINY, base_picks={"fast": 8})
+    set_frames(**TINY, pick_budget="site_cap", base_picks={"fast": 8})
     run_done(job_id)
     assert entries(work_folder(job_id)) == layout(8, mask=True)
     # The second makes 5 Picks and no Mask, so the first run's last 3 Picks and its Mask are gone
@@ -584,8 +580,8 @@ def test_too_few_picks_fail_the_step_before_the_pick_pass_and_leave_work_frames_
         new_job: Callable[..., str], fake_tools: Callable[..., Any],
         set_frames: Callable[..., None]) -> None:
     job_id = new_job()
-    tools = fake_tools(INFO, jolts())
-    set_frames(**TINY, **TOO_FEW_PICKS)
+    tools = fake_tools(INFO, jolts()[:18])
+    set_frames(**TINY, min_picks=20, base_picks={"fast": 20})
     # The Readable_Error gives the 18 Picks the video gave and the 20 the step needs, and says
     # what to film differently (Req 6.10).
     report = run_failed(job_id, "18", "20",
@@ -598,9 +594,9 @@ def test_too_few_picks_fail_the_step_before_the_pick_pass_and_leave_work_frames_
     # The counts worked out before the step failed, picks included, and the timings of the parts
     # that finished, so no choose and no pick_pass (Req 10.3).
     assert report["counts"] == {"pick_width": PICK_WIDTH, "pick_height": PICK_HEIGHT,
-                                "decoded_frames": 40, "still_start_frames": 0,
-                                "still_end_frames": 0, "kept_frames": 40,
-                                "target_picks": 20, "jolt_dropped_frames": 4, "picks": 18}
+                                "decoded_frames": 18, "still_start_frames": 0,
+                                "still_end_frames": 0, "kept_frames": 18,
+                                "target_picks": 20, "jolt_dropped_frames": 0, "picks": 18}
     assert sorted(report["timings"]) == ["probe", "score_pass"]
 
 
@@ -621,10 +617,9 @@ def test_a_used_part_with_no_frames_fails_the_step_saying_none_could_be_read(
 def test_a_pick_pass_that_gives_back_fewer_picks_fails_the_step_and_leaves_no_frames_json(
         new_job: Callable[..., str], fake_tools: Callable[..., Any],
         set_frames: Callable[..., None]) -> None:
-    # The walk's Picks are frames 0, 4, 8, 12 and 16, and the Pick_Pass gives only frames 0 to 9,
-    # so ffmpeg gives back 3 of the 5.
+    # Simulate a colour stream that ends after three selected frames.
     job_id = new_job()
-    fake_tools(INFO, walk(), pick_pass_frames=10)
+    fake_tools(INFO, walk(), pick_pass_frames=3)
     set_frames(**TINY)
     run_failed(job_id, "ffmpeg gave back 3 of the 5 picks")  # Req 8.9
     assert not (work_folder(job_id) / "frames.json").exists()  # Req 8.7, 13.8
@@ -724,8 +719,8 @@ def test_the_cli_prints_the_readable_error_on_stderr_and_gives_1_when_the_step_f
         new_job: Callable[..., str], fake_tools: Callable[..., Any],
         set_frames: Callable[..., None], capsys: pytest.CaptureFixture[str]) -> None:
     job_id = new_job()
-    fake_tools(INFO, jolts())
-    set_frames(**TINY, **TOO_FEW_PICKS)
+    fake_tools(INFO, jolts()[:18])
+    set_frames(**TINY, min_picks=20, base_picks={"fast": 20})
     assert frames_main(["--job", job_id]) == 1
     captured = capsys.readouterr()
     report = read_json(folder_of(job_id) / "out" / "reports" / "frames.json")
@@ -807,7 +802,7 @@ def test_a_5000_frame_score_pass_leaves_at_most_8_frames_alive_and_none_at_the_p
     # The stand-in's tools, with the watch around its decode.
     watch = ScorePassWatch(stand_in.decode)
     monkeypatch.setattr(frames, "TOOLS", replace(frames.TOOLS, decode=watch.decode))
-    set_frames(**TINY, mask_samples=LONG_STREAM_MASK_SAMPLES)
+    set_frames(**TINY, mask_samples=LONG_STREAM_MASK_SAMPLES, mask_min_samples=2)
     run_done(job_id)
     # A count after each of the 5,000 frames, none above the frame before, the current frame and
     # the buffer's 6 (Req 1.12, 13.7).
@@ -830,7 +825,8 @@ def test_run_job_with_the_step_list_but_cameras_fails_at_train_once_the_frames_s
     # Every entry but the Cameras_Step's, in the Step_List's order, so no COLMAP runs.
     summary = run_job(job_id, steps=[entry for entry in STEP_LIST if entry.name != "cameras"])
     assert [(step["step"], step["outcome"]) for step in summary["steps"]] == [
-        ("frames", "done"), ("depth", "failed"), ("train", "failed"), ("clean", "not_run")]
+        ("frames", "done"), ("depth", "failed"), ("refine", "done"), ("train", "failed"),
+        ("clean", "not_run")]
     assert (summary["status"], summary["failed_step"]) == ("failed", "train")
     # No camera solve has run, so the Depth_Step finds no work/cameras/images/ and fails with
     # the Req 2.2 message, and the Job goes on to the Train_Step (depth-priors spec, Req 1.10).
@@ -962,3 +958,40 @@ def test_run_job_with_the_real_ffmpeg_is_done_and_each_colour_pick_shows_the_fra
         mean_grey = float(cv2.cvtColor(colour, cv2.COLOR_BGR2GRAY).mean())
         brightness = ramp_brightness(entry["frame_number"])
         assert abs(mean_grey - brightness) <= BRIGHTNESS_TOLERANCE, (entry, mean_grey)
+
+
+def test_long_pick_gaps_are_reported_and_warned(
+        new_job: Callable[..., str], fake_tools: Callable[..., Any],
+        set_frames: Callable[..., None]) -> None:
+    job_id = new_job()
+    fake_tools(INFO, walk())
+    set_frames(**TINY, pick_budget="site_cap", base_picks={"fast": 2})
+    report = run_done(job_id)
+    record = record_of(job_id)
+    gap = record["picks"][1]["seconds"] - record["picks"][0]["seconds"]
+    assert gap > 2.5
+    assert record["max_pick_gap_seconds"] == record["median_pick_gap_seconds"] == gap
+    assert report["counts"]["max_pick_gap_ms"] == round(gap * 1000)
+    assert any("Long gaps can reduce camera overlap" in warning for warning in report["warnings"])
+
+
+def test_an_hdr_colour_pass_with_missing_picks_retries_both_passes(
+        new_job: Callable[..., str], fake_tools: Callable[..., Any],
+        set_frames: Callable[..., None], monkeypatch: pytest.MonkeyPatch) -> None:
+    job_id = new_job()
+    tools = fake_tools(with_transfer(HLG), walk())
+    set_frames(**TINY)
+
+    def decode_some(plan: DecodePlan, timeout: float, on_frame: Callable[..., None]) -> None:
+        if plan.colour and plan.tone_map is not None:
+            tools.decode(replace(plan, pick_times=plan.pick_times[:1]), timeout, on_frame)
+        else:
+            tools.decode(plan, timeout, on_frame)
+
+    monkeypatch.setattr(frames, "TOOLS", replace(frames.TOOLS, decode=decode_some))
+    report = run_done(job_id)
+    assert tone_maps(tools.plans) == [
+        (False, CONFIG_TONE_MAP), (True, CONFIG_TONE_MAP), (False, None), (True, None)]
+    assert not record_of(job_id)["tone_mapped"]
+    assert entries(work_folder(job_id)) == layout(5, mask=False)
+    assert any("without tone mapping" in warning for warning in report["warnings"])

@@ -30,6 +30,7 @@ from typing import Any, NoReturn
 
 import cv2
 import numpy as np
+from PIL import Image
 import pytest
 
 from splatpipe.depth.files import check_inputs, read_frame, write_prior_file, write_prior_index
@@ -139,21 +140,18 @@ def test_read_frame_scales_a_frame_wider_than_512_pixels_to_the_prior_size_in_rg
         tmp_path: Path) -> None:
     """A Frame of the 640 x 480 camera comes back at its Prior_Size, 512 x 384, as uint8 in RGB
     order, so its first channel is IMAGE_BGR's red, 220, and its last the blue, 40, and it's
-    cv2's INTER_AREA scaling of the decoded JPEG (Req 4.1, 4.2)."""
+    Pillow's bilinear scaling of the decoded JPEG (Req 4.1, 4.2)."""
     cameras = plane_output(tmp_path, WIDE_CAMERA)
     width, height = WIDE_PRIOR_SIZE
     frame = read_frame(cameras, SECOND, shared_camera(cameras), width, height)
     assert (frame.shape, frame.dtype) == ((height, width, 3), np.uint8)
     assert np.abs(frame.astype(int) - RGB).max() <= JPEG_ERROR
-    area = cv2.resize(decoded(cameras / IMAGES_FOLDER / SECOND), WIDE_PRIOR_SIZE,
-                      interpolation=cv2.INTER_AREA)
-    assert np.array_equal(frame, area[..., ::-1])
+    with Image.open(cameras / IMAGES_FOLDER / SECOND) as image:
+        assert np.array_equal(frame, image.convert("RGB").resize(WIDE_PRIOR_SIZE, Image.Resampling.BILINEAR))
 
 
-def test_read_frame_scales_down_with_inter_area(tmp_path: Path) -> None:
-    """A Frame of seeded noise of the 640 x 480 camera comes back as cv2's INTER_AREA scaling of
-    its decoded pixels to 512 x 384, in RGB order, which the noise tells from INTER_LINEAR,
-    cv2.resize's default (Req 4.2)."""
+def test_read_frame_scales_down_with_pillow_bilinear(tmp_path: Path) -> None:
+    """Seeded noise can distinguish Pillow's bilinear resize from OpenCV area sampling."""
     cameras = plane_output(tmp_path, WIDE_CAMERA)
     noise = np.random.default_rng(5).integers(0, 256, size=(WIDE_CAMERA.height,
                                                             WIDE_CAMERA.width, 3), dtype=np.uint8)
@@ -161,12 +159,12 @@ def test_read_frame_scales_down_with_inter_area(tmp_path: Path) -> None:
     assert ok
     path = cameras / IMAGES_FOLDER / SECOND
     path.write_bytes(data.tobytes())
-    pixels = decoded(path)
-    area = cv2.resize(pixels, WIDE_PRIOR_SIZE, interpolation=cv2.INTER_AREA)
-    assert not np.array_equal(area, cv2.resize(pixels, WIDE_PRIOR_SIZE,
-                                               interpolation=cv2.INTER_LINEAR))
+    with Image.open(path) as image:
+        expected = np.asarray(image.convert("RGB").resize(WIDE_PRIOR_SIZE, Image.Resampling.BILINEAR))
     frame = read_frame(cameras, SECOND, shared_camera(cameras), *WIDE_PRIOR_SIZE)
-    assert np.array_equal(frame, area[..., ::-1])
+    assert np.array_equal(frame, expected)
+    area = cv2.resize(decoded(path), WIDE_PRIOR_SIZE, interpolation=cv2.INTER_AREA)
+    assert not np.array_equal(frame, area[..., ::-1])
 
 
 def test_read_frame_keeps_a_camera_smaller_than_512_pixels_at_its_size(tmp_path: Path) -> None:

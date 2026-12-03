@@ -53,7 +53,7 @@ import os
 import shutil
 import tomllib
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn
@@ -96,12 +96,13 @@ FIT_ERROR = 1e-6
 # error and the value's rounding to float32.
 PRIOR_ERROR = 1e-5
 
-# The Depth_Report's counts, timings and 8 settings (Req 9.1, 9.2, 9.6, 8.2).
+# The Depth_Report's counts, timings and settings (Req 9.1, 9.2, 9.6, 8.2).
 COUNTS = ("images", "prior_width", "prior_height", "fitted_images", "few_points_images",
-          "flat_images", "poor_fit_images", "peak_gpu_memory_bytes")
-TIMINGS = ("load_model", "infer", "fit", "write")
+          "flat_images", "poor_fit_images", "peak_gpu_memory_bytes", "site_fitted_images")
+TIMINGS = ("load_model", "infer", "fit", "write", "write_site_priors")
 SETTINGS = ("long_edge", "moge_weights", "resolution_level", "use_fp16", "fit_min_points",
-            "fit_miss_ratio", "fit_max_median_error", "min_gpu_memory_gb")
+            "fit_miss_ratio", "fit_max_median_error", "min_gpu_memory_gb",
+            "site_baseline_error", "site_baseline_ratio")
 # The Prior_Index's fields and each entry's (Req 7.3), and a Prior_File's arrays (Req 7.1).
 INDEX_FIELDS = ("format", "camera", "prior_width", "prior_height", "metres_per_unit", "priors")
 ENTRY_FIELDS = ("name", "quaternion", "translation", "scale", "offset", "fit_points",
@@ -109,9 +110,9 @@ ENTRY_FIELDS = ("name", "quaternion", "translation", "scale", "offset", "fit_poi
 PRIOR_ARRAYS = ("inverse_depth", "normal", "mask")
 
 # The Req 7.9 warning, worded as the design gives it.
-LEFT_OUT_WARNING = ("Depth priors were made for {fitted} of {frames} frames. Of the others, "
+LEFT_OUT_WARNING = ("Native depth priors were made for {fitted} of {frames} frames. Of the others, "
                     "{few} had too few of the camera solve's points, {flat} were flat and "
-                    "{poor} fitted poorly, so they train without a depth prior.")
+                    "{poor} fitted poorly.")
 
 # Files that images.bin doesn't name, in images/ and masks/, each holding JUNK, which OpenCV
 # can't decode, so a step that read one as a Frame or a Mask_File would fail.
@@ -172,6 +173,11 @@ def cameras_of(job_id: str) -> Path:
 def priors_of(job_id: str) -> Path:
     """The Depth_Step's Work_Folder, work/depth/, in the Job's folder."""
     return folder_of(job_id) / "work" / "depth"
+
+
+def site_files(names: Sequence[str]) -> list[str]:
+    return ["site_priors", "site_priors/priors.json",
+            *(f"site_priors/{Path(name).stem}.npz" for name in names)]
 
 
 def entries(folder: Path) -> list[str]:
@@ -240,7 +246,7 @@ def test_a_done_run_leaves_one_prior_file_per_frame_and_a_prior_index_of_the_pla
     run_done(job_id)
     folder = priors_of(job_id)
     # One Prior_File per Frame, named after its stem, and the Prior_Index (Req 7.1, 7.3).
-    assert entries(folder) == sorted([*prior_files(FRAMES), "depth.json"])
+    assert entries(folder) == sorted([*prior_files(FRAMES), "depth.json", *site_files(FRAMES)])
     # Each is numpy's uncompressed .npz, holding exactly the three arrays (Req 7.1).
     for name in prior_files(FRAMES):
         with zipfile.ZipFile(folder / name) as archive:
@@ -300,7 +306,7 @@ def test_read_prior_set_reads_the_done_runs_priors_back_against_the_model_as_the
 
 # The Depth_Report (Req 9.1, 9.2, 9.4, 9.6)
 
-def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_8_settings(
+def test_the_report_holds_every_count_as_an_int_the_timings_and_settings(
         new_job: Callable[..., str], fake_depth_gpu: Callable[..., Any]) -> None:
     job_id = plane_job(new_job)
     fake_depth_gpu(peak_bytes=PEAK_BYTES)
@@ -313,13 +319,13 @@ def test_the_report_holds_every_count_as_an_int_the_four_timings_and_the_8_setti
     assert report["counts"] == {
         "images": len(FRAMES), "prior_width": PRIOR_WIDTH, "prior_height": PRIOR_HEIGHT,
         "fitted_images": len(FRAMES), "few_points_images": 0, "flat_images": 0,
-        "poor_fit_images": 0, "peak_gpu_memory_bytes": PEAK_BYTES}
+        "poor_fit_images": 0, "peak_gpu_memory_bytes": PEAK_BYTES, "site_fitted_images": len(FRAMES)}
     assert all(type(value) is int for value in report["counts"].values())
-    # The four timings, each a number of seconds (Req 9.2, 9.4).
+    # The timings, each a number of seconds (Req 9.2, 9.4).
     assert sorted(report["timings"]) == sorted(TIMINGS)
     assert all(type(seconds) is float and seconds >= 0
                for seconds in report["timings"].values())
-    # The 8 settings of [depth], as the test config has them (Req 9.6).
+    # The settings of [depth], as the test config has them (Req 9.6).
     assert sorted(report["settings"]) == sorted(SETTINGS)
     assert report["settings"] == load_config().step_settings("depth", "fast")
 
@@ -379,7 +385,7 @@ def test_a_second_run_after_junk_is_put_in_work_depth_leaves_only_its_own_files(
     run_done(job_id)
     # The Step_Runner emptied work/depth/, so only the second run's files are there, and the
     # Train_Step's reader reads them (Req 1.11).
-    assert entries(folder) == sorted([*prior_files(FRAMES), "depth.json"])
+    assert entries(folder) == sorted([*prior_files(FRAMES), "depth.json", *site_files(FRAMES)])
     assert read_prior_set(folder, read_model(cameras_of(job_id) / SPARSE_FOLDER)) is not None
 
 
@@ -407,7 +413,7 @@ def test_a_frame_left_with_too_few_fit_points_is_left_out_with_the_warning_and_t
     # others' Prior_Index reads back (Req 4.5, 7.1, 7.3).
     assert [frame for *_, frame in infer_calls(gpu)] == list(FRAMES)
     folder = priors_of(job_id)
-    assert entries(folder) == sorted([*prior_files(fitted), "depth.json"])
+    assert entries(folder) == sorted([*prior_files(fitted), "depth.json", *site_files(FRAMES)])
     index = read_json(folder / "depth.json")
     assert [entry["name"] for entry in index["priors"]] == fitted
     assert index["metres_per_unit"] == pytest.approx(FAKE_METRES_PER_UNIT, rel=FIT_ERROR)
@@ -426,7 +432,7 @@ def test_a_done_run_adds_only_work_depth_files_and_its_report_to_the_job_folder(
     run_done(job_id)
     # Nothing is gone, and the only new files are the Prior_Files, the Prior_Index and the
     # Depth_Report. work/depth/ and out/reports/ are the folders the Step_Runner makes for them.
-    written = [f"work/depth/{name}" for name in [*prior_files(FRAMES), "depth.json"]]
+    written = [f"work/depth/{name}" for name in [*prior_files(FRAMES), "depth.json", *site_files(FRAMES)]]
     assert entries(folder) == sorted([*before, "work/depth", *written, "out/reports",
                                       "out/reports/depth.json"])
 
@@ -571,7 +577,8 @@ def test_the_prior_index_is_written_last_after_every_prior_file_and_the_release(
     real_write = depth.write_prior_index
 
     def recorded_write(folder: Path, index: Any) -> None:
-        seen.append((entries(folder), call_names(gpu)))
+        seen.append(([path for path in entries(folder) if not path.startswith(".site-priors-")],
+                     call_names(gpu)))
         real_write(folder, index)
 
     monkeypatch.setattr(depth, "write_prior_index", recorded_write)
@@ -854,7 +861,7 @@ def off_output(model: SparseModel, record: ImageRecord) -> MoGeOutput:
     return MoGeOutput(depth=depth_map, normal=plane.normal, mask=plane.mask)
 
 
-def test_no_frame_fitting_fails_with_the_counts_of_each_reason_and_leaves_work_depth_empty(
+def test_no_frame_fitting_fails_and_keeps_raw_predictions(
         new_job: Callable[..., str], fake_depth_gpu: Callable[..., Any],
         depth_settings: Callable[..., None]) -> None:
     job_id = plane_job(new_job)
@@ -877,9 +884,20 @@ def test_no_frame_fitting_fails_with_the_counts_of_each_reason_and_leaves_work_d
         "images": len(FRAMES), "prior_width": PRIOR_WIDTH, "prior_height": PRIOR_HEIGHT,
         "fitted_images": 0, "few_points_images": 2, "flat_images": 1, "poor_fit_images": 1}
     assert report["warnings"] == []
-    # MoGe-2 ran on every Frame, and nothing was written in work/depth/ (Req 7.7).
     assert call_names(gpu) == DONE_CALLS
-    assert entries(priors_of(job_id)) == []
+    assert entries(priors_of(job_id)) == sorted(site_files(FRAMES))
+    site = priors_of(job_id) / "site_priors"
+    index = read_json(site / "priors.json")
+    assert index["format"] == 1
+    assert index["summary"]["usable"] == 0
+    assert {row["name"]: row["weight"] for row in index["images"]} == dict.fromkeys(FRAMES, 0.0)
+    with np.load(site / FRAMES[0].replace(".jpg", ".npz")) as no_geometry:
+        assert not no_geometry["depth"].any()
+    with np.load(site / FRAMES[2].replace(".jpg", ".npz")) as rejected:
+        assert rejected["depth"].dtype == np.float16
+        assert np.all(rejected["depth"] == FLAT_DEPTH)
+        assert rejected["normal"].dtype == np.int8
+        assert (rejected["normal"][..., 2] <= 0).all()
 
 
 # Out of GPU memory on a Frame (Req 3.13, 7.8, 9.3)
@@ -891,6 +909,9 @@ class Clock:
 
     def __init__(self) -> None:
         self.seconds = 0.0
+
+    def monotonic(self) -> float:
+        return self.seconds
 
     def perf_counter(self) -> float:
         """One second more than the last call gave."""
@@ -917,7 +938,7 @@ def test_running_out_of_gpu_memory_on_the_third_frame_keeps_the_first_twos_count
     timings = report["timings"]
     assert sorted(timings) == sorted(TIMINGS)
     assert {name: timings[name] for name in TIMINGS[1:]} == {"infer": 2.0, "fit": 2.0,
-                                                            "write": 2.0}
+                                                            "write": 2.0, "write_site_priors": 2.0}
     # The first two Prior_Files and no index, so the Train_Step trains without priors (Req 7.8).
     assert entries(priors_of(job_id)) == sorted(prior_files(FRAMES[:2]))
     assert call_names(gpu)[-2:] == ["release", "peak_memory_bytes"]

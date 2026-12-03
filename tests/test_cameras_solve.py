@@ -88,11 +88,11 @@ from splatpipe.jobs import open_job
 from splatpipe.step import StepContext
 
 # The runs of the solve flow, by their names, which are also their timings' names.
-EXTRACT, NEAR, FAR = "feature_extractor", "sequential_matcher_near", "sequential_matcher_far"
+EXTRACT, MATCH = "feature_extractor", "sequential_matcher"
 CALIBRATE, GLOBAL, INCREMENTAL = "view_graph_calibrator", "global_mapper", "mapper"
-MATCHED = (EXTRACT, NEAR, FAR)  # the runs before the mapping stage, in order
-RADIAL_RUNS = (*MATCHED, CALIBRATE, GLOBAL)  # every run for RADIAL when the Global_Run passes
-ALL_RUNS = (*RADIAL_RUNS, INCREMENTAL)  # every run for RADIAL when the Global_Run gives up
+MATCHED = (EXTRACT, MATCH)  # the runs before the mapping stage, in order
+PERSPECTIVE_RUNS = (*MATCHED, CALIBRATE, GLOBAL)  # every run for RADIAL when the Global_Run passes
+ALL_RUNS = (*PERSPECTIVE_RUNS, INCREMENTAL)  # every run for RADIAL when the Global_Run gives up
 
 # A cameras_job Job's Picks, and the Placed_Frames they need with the test config:
 # max(1, 0.5 × 8).
@@ -137,6 +137,23 @@ def short_reason(placed: int, picks: int, needed: int) -> str:
     Picks, under the `needed` that the Placed_Check needs."""
     return (f"placed only {placed} of the {picks} picks in its best model, fewer than the "
             f"{needed} the step needs")
+
+
+def first_placed_counts(job: "SolveJob", placed: int) -> dict[str, int]:
+    """The registration counts a failed solve reports when FakeColmap placed the first `placed`
+    picks of `job` and none of the rest: one unregistered run from pick `placed` to the last, with
+    the capture-time gaps from the last placed pick (if any) through that run."""
+    seconds = [pick.seconds for pick in sorted(job.frames.picks, key=lambda pick: pick.number)]
+    total = len(seconds)
+    counts = {"registered_share_basis_points": round(placed / total * 10_000),
+              "unregistered_runs": int(placed < total),
+              "max_unregistered_run_picks": total - placed}
+    context = seconds[max(placed - 1, 0):]
+    gaps = [later - earlier for earlier, later in zip(context, context[1:])]
+    if placed < total and gaps:
+        counts["max_unregistered_pick_gap_ms"] = round(max(gaps) * 1000)
+        counts["median_unregistered_pick_gap_ms"] = round(float(np.median(gaps)) * 1000)
+    return counts
 
 
 def placed_failure(placed: int, picks: int, needed: int) -> str:
@@ -297,7 +314,7 @@ def dump(path: Path) -> list[str]:
 
 # The order of the runs (Req 2.11, 2.12, 5.1, 5.2, 5.3, 6.1, 6.2)
 
-def test_for_radial_the_runs_go_one_at_a_time_and_the_copy_appears_after_the_far_match(
+def test_opencv_runs_go_one_at_a_time_and_calibration_copies_the_matched_database(
         solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap]) -> None:
     job = solve_job()
     fake = fake_colmap()
@@ -310,17 +327,16 @@ def test_for_radial_the_runs_go_one_at_a_time_and_the_copy_appears_after_the_far
         return result
 
     solved = job.solve(watched)
-    assert run_names(fake) == list(RADIAL_RUNS)
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)
     # Each run starts after the one before has returned, and the Calibration_Copy is made between
     # the Far_Match_Run's return and the Calibration's start (Req 2.11, 5.1).
     assert events == [("starts", EXTRACT, False), ("returns", EXTRACT, False),
-                      ("starts", NEAR, False), ("returns", NEAR, False),
-                      ("starts", FAR, False), ("returns", FAR, False),
+                      ("starts", MATCH, False), ("returns", MATCH, False),
                       ("starts", CALIBRATE, True), ("returns", CALIBRATE, True),
                       ("starts", GLOBAL, True), ("returns", GLOBAL, True)]
     assert (solved.calibration_ran, solved.calibration_failure) == (True, None)
     assert (solved.mapper, solved.fallback_reason) == ("global", None)
-    assert set(job.step.timings) == {*RADIAL_RUNS, "matching", "mapping"}
+    assert set(job.step.timings) == {*PERSPECTIVE_RUNS, "matching", "mapping"}
     assert job.step.warnings == []
 
 
@@ -336,7 +352,7 @@ def test_the_calibration_reads_the_copy_and_leaves_the_databases_camera_row_unch
         return fake.run(colmap_run)
 
     job.solve(watched)
-    assert run_names(fake) == list(RADIAL_RUNS)
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)
     assert ran(fake, CALIBRATE).value("--database_path") == str(job.paths.calibrated)
     ((database, copy),) = started
     assert copy == database
@@ -367,7 +383,7 @@ def test_a_global_run_that_passes_gives_the_final_model_from_its_kept_model(
     job = solve_job()
     fake = fake_colmap(global_models=(2, 6))
     solved = job.solve(fake.run)
-    assert run_names(fake) == list(RADIAL_RUNS)
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)
     assert_final_model(job, solved, from_global=True, models=(ModelCount(0, 2), ModelCount(1, 6)),
                        final=ModelCount(1, 6), names=pick_names(range(2, 8)))
 
@@ -439,10 +455,8 @@ def test_each_way_the_global_mapper_gives_up_runs_the_mapper_once_on_the_databas
 TIMEOUTS = [
     pytest.param(EXTRACT, "feature_extractor", "feature_extractor_timeout_seconds", {}, [],
                  id=EXTRACT),
-    pytest.param(NEAR, "sequential_matcher", "sequential_matcher_timeout_seconds", {}, [],
-                 id=NEAR),
-    pytest.param(FAR, "sequential_matcher", "sequential_matcher_timeout_seconds", {}, [],
-                 id=FAR),
+    pytest.param(MATCH, "sequential_matcher", "sequential_matcher_timeout_seconds", {}, [],
+                 id=MATCH),
     pytest.param(CALIBRATE, "view_graph_calibrator", "view_graph_calibrator_timeout_seconds",
                  {}, [], id=CALIBRATE),
     pytest.param(GLOBAL, "global_mapper", "global_mapper_timeout_seconds", {}, [], id=GLOBAL),
@@ -483,8 +497,7 @@ EXITS = [
 @pytest.mark.parametrize(("code", "words", "line"), EXITS)
 @pytest.mark.parametrize(("name", "command"), [
     pytest.param(EXTRACT, "feature_extractor", id=EXTRACT),
-    pytest.param(NEAR, "sequential_matcher", id=NEAR),
-    pytest.param(FAR, "sequential_matcher", id=FAR),
+    pytest.param(MATCH, "sequential_matcher", id=MATCH),
 ])
 def test_a_non_zero_exit_of_the_extractor_or_a_match_run_fails_with_its_code_and_last_line(
         solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap], name: str,
@@ -525,7 +538,7 @@ def test_the_mappers_exit_0_with_no_model_is_the_placed_failure_with_0_placed(
     assert run_names(fake) == list(ALL_RUNS)
     assert set(job.step.timings) == {*ALL_RUNS, "matching"}
     assert job.step.counts == {"fallback_ran": 1, "kept_from_global": 0, "models_found": 0,
-                               "placed_frames": 0}
+                               "placed_frames": 0, **first_placed_counts(job, 0)}
     assert job.step.warnings == [global_warning("wrote no model")]
 
 
@@ -576,12 +589,11 @@ def test_with_a_cap_deadline_each_run_gets_the_smaller_of_its_keys_value_and_the
     fake = fake_colmap()
     clock = RunClock(step=20.0)
     solved = job.solve(clock.moving(fake.run), clock.deadline())
-    assert run_names(fake) == list(RADIAL_RUNS)
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)
     # The runs start with 99.6, 79.6, 59.6, 39.6 and 19.6 seconds left. The first two keep their
     # key's 60 s, with no capped_at, and the last three get the seconds left and the Cap_Deadline.
-    assert limits(fake) == [(EXTRACT, KEY_LIMIT, None), (NEAR, KEY_LIMIT, None),
-                            (FAR, 59.6, DEADLINE), (CALIBRATE, 39.6, DEADLINE),
-                            (GLOBAL, 19.6, DEADLINE)]
+    assert limits(fake) == [(EXTRACT, KEY_LIMIT, None), (MATCH, KEY_LIMIT, None),
+                            (CALIBRATE, 59.6, DEADLINE), (GLOBAL, 39.6, DEADLINE)]
     assert (solved.mapper, solved.fallback_reason) == ("global", None)
 
 
@@ -589,17 +601,17 @@ def test_a_timeout_under_a_limit_the_cap_deadline_set_fails_with_no_fallback_and
         solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap]) -> None:
     job = solve_job()
     fake = fake_colmap(timeouts=(GLOBAL,))
-    clock = RunClock(step=20.0)  # the Global_Run starts with 19.6 seconds left
+    clock = RunClock(step=20.0)  # the Global_Run starts with 39.6 seconds left
     message = job.failure(clock.moving(fake.run), clock.deadline())
     assert message == (
         f"COLMAP's global_mapper was still running at the job's cap deadline, {DEADLINE_TEXT}, "
-        "after the 20 seconds that were left, so the step stopped it. Give the job more time "
+        "after the 40 seconds that were left, so the step stopped it. Give the job more time "
         "with a larger cap_minutes for its preset under [cloud.presets] in config.toml, then run "
         "the job again.")
     assert "[cameras]" not in message and "global_mapper_timeout_seconds" not in message
-    assert run_names(fake) == list(RADIAL_RUNS)  # no Fallback, though the Global_Run failed
-    assert set(job.step.timings) == {*RADIAL_RUNS, "matching"}
-    assert job.step.timings[GLOBAL] == 19.6  # FakeColmap's Timeout lasts the Time_Limit
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)  # no Fallback, though the Global_Run failed
+    assert set(job.step.timings) == {*PERSPECTIVE_RUNS, "matching"}
+    assert job.step.timings[GLOBAL] == 39.6  # FakeColmap's Timeout lasts the Time_Limit
     assert job.step.counts == {}
     assert job.step.warnings == []
 
@@ -622,7 +634,7 @@ def test_a_clock_past_the_cap_deadline_before_the_global_mapper_runs_nothing_mor
         solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap]) -> None:
     job = solve_job()
     fake = fake_colmap()
-    clock = RunClock(step=25.0)  # the Global_Run would start 100 s in, 0.4 s past the deadline
+    clock = RunClock(step=34.0)  # Global mapping would start after the deadline
     assert job.failure(clock.moving(fake.run), clock.deadline()) == (
         f"The job's cap deadline, {DEADLINE_TEXT}, had passed before COLMAP's global_mapper "
         "could start, so the step stopped. Give the job more time with a larger cap_minutes for "
@@ -639,7 +651,7 @@ def test_with_no_deadline_every_run_gets_its_keys_value(
     job = solve_job()
     fake = fake_colmap()
     job.solve(fake.run)
-    assert limits(fake) == [(name, KEY_LIMIT, None) for name in RADIAL_RUNS]
+    assert limits(fake) == [(name, KEY_LIMIT, None) for name in PERSPECTIVE_RUNS]
 
 
 # The Placed_Check at the edges (Req 7.1 to 7.3, C7)
@@ -669,7 +681,7 @@ def test_a_global_kept_model_with_exactly_the_placed_frames_needed_passes_the_pl
     job = solve_job(picks=picks)
     fake = fake_colmap(global_models=(needed,))
     solved = job.solve(fake.run)
-    assert run_names(fake) == list(RADIAL_RUNS)  # no Fallback
+    assert run_names(fake) == list(PERSPECTIVE_RUNS)  # no Fallback
     assert (solved.mapper, solved.final) == ("global", ModelCount(0, needed))
     assert job.step.warnings == []
 
@@ -699,7 +711,8 @@ def test_a_final_model_one_short_of_the_placed_frames_needed_is_the_placed_failu
     assert job.failure(fake.run) == placed_failure(needed - 1, picks, needed)
     assert run_names(fake) == list(ALL_RUNS)
     assert job.step.counts == {"fallback_ran": 1, "kept_from_global": 0, "models_found": 1,
-                               "placed_frames": needed - 1}
+                               "placed_frames": needed - 1,
+                               **first_placed_counts(job, needed - 1)}
 
 
 # model_counts (C11)

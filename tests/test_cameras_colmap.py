@@ -110,7 +110,7 @@ REAL_CONFIG = REPO_ROOT / "config.toml"
 REAL = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["cameras"]
 # The three Presets and the two Camera_Models, written out here rather than taken from the code.
 PRESET_NAMES = ("fast", "default", "quality")
-CAMERA_MODELS = ("RADIAL", "RADIAL_FISHEYE")  # D5, D19
+CAMERA_MODELS = ("OPENCV", "OPENCV_FISHEYE", "RADIAL", "RADIAL_FISHEYE")  # D5, D19
 # The Pick_Size the command lines are built for: a landscape Pick at the Frames_Step's long edge
 # of 1600 pixels, the size of the design's Fisheye_Start example.
 PICK_WIDTH, PICK_HEIGHT = 1600, 900
@@ -119,15 +119,14 @@ PICK_WIDTH, PICK_HEIGHT = 1600, 900
 # command line follows.
 RUN_COMMANDS = {
     "feature_extractor": "feature_extractor",
-    "sequential_matcher_near": "sequential_matcher",
-    "sequential_matcher_far": "sequential_matcher",
+    "sequential_matcher": "sequential_matcher",
     "view_graph_calibrator": "view_graph_calibrator",
     "global_mapper": "global_mapper",
     "mapper": "mapper",
     "image_undistorter": "image_undistorter",
     "image_undistorter_standalone": "image_undistorter_standalone",
 }
-NEAR, FAR = "sequential_matcher_near", "sequential_matcher_far"
+MATCH = "sequential_matcher"
 
 # The two options that come and go: --ImageReader.camera_params, which options.md's block leaves
 # out, only for RADIAL_FISHEYE, and --ImageReader.camera_mask_path, which the block has, only
@@ -178,7 +177,7 @@ def built_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str, cam
     names for them, $FRAMES and $OUT.
 
     The Job's folders are given to Paths.of relative to tmp_path, made the working folder, so only
-    Paths.of can make the paths absolute (Req 2.2). eight_runs builds the runs.
+    Paths.of can make the paths absolute (Req 2.2). build_runs builds the runs.
     """
     monkeypatch.chdir(tmp_path)
     paths = Paths.of(Path("job/work/cameras"), Path("job/work/frames"), Path("job/out"))
@@ -189,10 +188,10 @@ def built_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preset: str, cam
                          pick_height=PICK_HEIGHT, mask_used=mask_used,
                          picks=(Pick(number=0, file="000000.jpg"),))
     env = colmap_env(folders["$OUT"] / "tmp", {"PATH": "/usr/bin:/bin"})
-    return eight_runs(cfg, frames, paths, env), folders
+    return build_runs(cfg, frames, paths, env), folders
 
 
-def eight_runs(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
+def build_runs(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
                env: Mapping[str, str]) -> dict[str, ColmapRun]:
     """The eight runs the builders give for `cfg`, `frames`, `paths` and `env`, by the runs'
     names.
@@ -200,10 +199,9 @@ def eight_runs(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
     The Global_Run is given the Calibration_Copy for RADIAL and the Database for RADIAL_FISHEYE,
     as the solve flow gives it (Req 6.1, 6.2, O9), and the Undistortion the Global_Run's Model 0.
     """
-    database = paths.database if cfg.camera_model == "RADIAL_FISHEYE" else paths.calibrated
+    database = paths.database if cfg.camera_model in ("OPENCV_FISHEYE", "RADIAL_FISHEYE") else paths.calibrated
     runs = (commands.feature_extractor(cfg, frames, paths, env),
-            commands.sequential_matcher(cfg, paths, env, far=False),
-            commands.sequential_matcher(cfg, paths, env, far=True),
+            commands.sequential_matcher(cfg, paths, env),
             commands.view_graph_calibrator(cfg, paths, env),
             commands.global_mapper(cfg, paths, env, database),
             commands.mapper(cfg, paths, env),
@@ -224,13 +222,12 @@ def designed_paths(camera_model: str) -> dict[str, dict[str, str]]:
     Database (Req 6.6). The Undistortion reads the Model that built_runs gives it, and writes
     inside the COLMAP_Folder (Req 8.1). "." is the folder itself.
     """
-    global_database = ("database.db" if camera_model == "RADIAL_FISHEYE"
+    global_database = ("database.db" if camera_model in ("OPENCV_FISHEYE", "RADIAL_FISHEYE")
                        else "database_calibrated.db")
     return {
         "feature_extractor": {"--database_path": "database.db", "--image_path": "grey",
                               CAMERA_MASK: "mask.png"},
-        NEAR: {"--database_path": "database.db"},
-        FAR: {"--database_path": "database.db"},
+        MATCH: {"--database_path": "database.db"},
         "view_graph_calibrator": {"--database_path": "database_calibrated.db"},
         "global_mapper": {"--database_path": global_database, "--image_path": "images",
                           "--output_path": "global"},
@@ -287,11 +284,9 @@ def designed_line(block: Sequence[ColmapOption], name: str, folders: Mapping[str
         if option.sort == "path":
             value = folders[option.text.partition("/")[0]] / paths[option.option]
         elif option.sort == "overlap":
-            value = REAL[preset]["near_overlap"] if name == NEAR else REAL["far_overlap"]
+            value = REAL[preset]["near_overlap"]
         elif option.key == "camera_model":
             value = camera_model
-        elif option.option == "--SequentialMatching.quadratic_overlap":
-            value = "1" if name == FAR else "0"
         else:
             value = line_value(option, option.text)
         line.append((option.option, value))
@@ -318,9 +313,14 @@ def test_each_command_line_holds_its_blocks_options_in_order_with_only_the_desig
         # Only RADIAL_FISHEYE's Feature_Extraction has the Fisheye_Start, whose five numbers read
         # back as the same floats (Req 2.4, 3.3, 3.4).
         starts = [tuple(float(number) for number in str(text).split(",")) for text in params]
-        fisheye = name == "feature_extractor" and camera_model == "RADIAL_FISHEYE"
-        assert starts == ([fisheye_start(PICK_WIDTH, PICK_HEIGHT, REAL["fisheye_fov_degrees"])]
-                          if fisheye else []), name
+        if name == "feature_extractor" and camera_model == "OPENCV_FISHEYE":
+            f = PICK_WIDTH * REAL["fisheye_focal_width_ratio"]
+            assert starts == [(f, f, PICK_WIDTH / 2, PICK_HEIGHT / 2, 0, 0, 0, 0)]
+        elif name == "feature_extractor" and camera_model == "RADIAL_FISHEYE":
+            assert starts == [fisheye_start(PICK_WIDTH, PICK_HEIGHT, REAL["fisheye_fov_degrees"])]
+        else:
+            assert starts == []
+
 
 
 # Property 1: Command lines hold the Fixed_Constants and every option once (Req 2.3 to 2.6,
@@ -383,6 +383,7 @@ DEGREES_0_TO_180 = number(0, 180)
 ZERO_BELOW_1 = number(0, 1, below=True)
 ABOVE_0_AT_MOST_360 = number(0, 360, above=True)
 ABOVE_0_BELOW_90 = number(0, 90, above=True, below=True)
+ZERO_TO_50 = number(0, 50)
 
 # The design's table of the Option_Keys, row by row: each Range with its keys. The bools are the
 # keys whose value in the design's [cameras] block is true or false, but the two
@@ -505,9 +506,13 @@ OPTION_RANGES = {key: strategy for strategy, keys in OPTION_ROWS for key in keys
 # The design's table of the other settings (Req 12.10), near_overlap included.
 OWN_ROWS: tuple[tuple[st.SearchStrategy[Any], tuple[str, ...]], ...] = (
     (ABOVE_0_AT_MOST_360, ("fisheye_fov_degrees",)),
-    (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames", "min_vcpus",
-                     "min_memory_gb")),
-    (ZERO_TO_1, ("min_placed_share", "axis_point_min_front_share")),
+    (ABOVE_0, ("fisheye_focal_width_ratio", "max_focal_aspect_deviation")),
+    (WHOLE_ABOVE_0, ("near_overlap", "min_placed_frames", "min_vcpus",
+                     "min_memory_gb", "covisibility_min_shared_points",
+                     "axis_point_min_points")),
+    (ZERO_TO_1, ("min_placed_share", "axis_point_min_front_share",
+                 "axis_point_extent_margin")),
+    (ZERO_TO_50, ("axis_point_extent_trim_percent",)),
     (ABOVE_0_AT_MOST_1, ("up_agreement", "axis_point_min_eigen_share")),
     (ABOVE_0_BELOW_90, ("heading_min_degrees",)),
     (DEGREES_0_TO_180, ("min_highest_ray_degrees",)),
@@ -595,7 +600,7 @@ def wanted_options(block: Sequence[ColmapOption], name: str, camera_model: str,
     and --ImageReader.camera_params too in RADIAL_FISHEYE's Feature_Extraction, though the block
     leaves it out, and never for RADIAL (Req 3.3, 3.4)."""
     wanted = {option.option for option in block if mask_used or option.option != CAMERA_MASK}
-    if name == "feature_extractor" and camera_model == "RADIAL_FISHEYE":
+    if name == "feature_extractor" and camera_model in ("OPENCV_FISHEYE", "RADIAL_FISHEYE"):
         wanted.add(CAMERA_PARAMS)
     return wanted
 
@@ -636,9 +641,9 @@ def wanted_value(option: ColmapOption, name: str, values: Mapping[str, Any]) -> 
     drawn value (Req 2.3, 2.5).
     """
     if option.sort == "fixed":
-        return "0" if option.option == QUADRATIC_OVERLAP and name == NEAR else option.text
+        return option.text
     if option.sort == "overlap":
-        return values["near_overlap"] if name == NEAR else values["far_overlap"]
+        return values["near_overlap"]
     return values[option.key]
 
 
@@ -689,13 +694,23 @@ def test_command_lines_hold_the_fixed_constants_and_every_option_once(
     frames = FramesInput(folder=job_paths.frames, pick_width=width, pick_height=height,
                          mask_used=mask_used, picks=(Pick(number=0, file="000000.jpg"),))
     env = colmap_env(job_paths.tmp, {"PATH": "/usr/bin:/bin"})
-    runs = eight_runs(cfg, frames, job_paths, env)
+    runs = build_runs(cfg, frames, job_paths, env)
     assert {name: run.command for name, run in runs.items()} == RUN_COMMANDS
     lines = {name: checked_line(run, name, colmap_options[run.command], values, mask_used)
              for name, run in runs.items()}
     # checked_line kept --ImageReader.camera_params to RADIAL_FISHEYE's Feature_Extraction. There
     # its five numbers read back as the oracle's Fisheye_Start: cx, cy, k1 and k2 bit for bit, and
     # f within F_TOLERANCE (Req 2.4, 3.3, 3.4).
+    # OPENCV_FISHEYE's eight read back as fx = fy = width × fisheye_focal_width_ratio, within
+    # F_TOLERANCE, then the centre and four zero coefficients bit for bit.
+    if values["camera_model"] == "OPENCV_FISHEYE":
+        text = lines["feature_extractor"][CAMERA_PARAMS]
+        numbers = [read_back(number, float) for number in text.split(",")]
+        f = Fraction(width) * Fraction(values["fisheye_focal_width_ratio"])
+        assert len(numbers) == 8, text
+        assert near_f(numbers[0], f) and same(numbers[1], numbers[0]), (text, f)
+        assert all(same(back, float(value)) for back, value in
+                   zip(numbers[2:], (Fraction(width, 2), Fraction(height, 2), 0, 0, 0, 0))), text
     if values["camera_model"] == "RADIAL_FISHEYE":
         text = lines["feature_extractor"][CAMERA_PARAMS]
         numbers = [read_back(number, float) for number in text.split(",")]
@@ -1095,3 +1110,52 @@ def test_colmap_help_lists_every_option_the_builders_pass_each_command(tmp_path:
     # 60 s, and lists every option the builders pass that command for the real config, for each
     # Preset, both Camera_Models and with and without the Mask. Any failure raises.
     smoke.check_options(load_config(REAL_CONFIG), real_smoke_sizes(), tmp_path / smoke.HELP)
+
+
+# sequential_matcher and the OPENCV_FISHEYE start, looked at word by word
+
+def words_after(args: Sequence[str], option: str, count: int) -> list[str]:
+    """The `count` words that follow `option`'s value on a command line."""
+    place = list(args).index(option)
+    return list(args[place + 2:place + 2 + count])
+
+
+@pytest.mark.parametrize("preset", PRESET_NAMES)
+def test_the_matcher_puts_each_fixed_word_right_after_its_anchor_option(
+        tmp_path: Path, preset: str) -> None:
+    cfg = real_settings(preset)
+    paths = Paths.of(tmp_path / "work" / "cameras", tmp_path / "work" / "frames", tmp_path / "out")
+    run = commands.sequential_matcher(cfg, paths, {"PATH": "/usr/bin"})
+    assert (run.name, run.command) == (MATCH, MATCH)
+    assert run.args[:4] == ("colmap", MATCH, "--database_path", str(paths.database))
+    assert words_after(run.args, "--default_random_seed", 2) == list(commands.MATCHING_TYPE)
+    assert words_after(run.args, "--FeatureMatching.num_threads", 2) == list(commands.MATCHING_GPU)
+    assert words_after(run.args, "--TwoViewGeometry.random_seed", 4) == [
+        "--SequentialMatching.overlap", str(REAL[preset]["near_overlap"]),
+        *commands.QUADRATIC_PAIRING]
+    assert words_after(run.args, "--SequentialMatching.expand_rig_images", 2) == list(
+        commands.LOOP_DETECTION)
+    # One pass: the overlap appears once, and no GPU is ever asked for.
+    assert run.args.count("--SequentialMatching.overlap") == 1
+    gpu = [run.args[i + 1] for i, word in enumerate(run.args) if word.endswith("use_gpu")]
+    assert gpu == ["0"]
+    assert run.log == paths.logs / f"{MATCH}.log" and run.cwd == paths.colmap
+
+
+@given(width=st.integers(1, 8000), height=st.integers(1, 8000),
+       ratio=st.floats(1e-3, 10, allow_nan=False))
+def test_the_opencv_fisheye_start_follows_the_existing_camera_id_with_eight_exact_numbers(
+        tmp_path_factory: pytest.TempPathFactory, width: int, height: int, ratio: float) -> None:
+    cfg = replace(real_settings("default", camera_model="OPENCV_FISHEYE"),
+                  fisheye_focal_width_ratio=ratio)
+    job = tmp_path_factory.getbasetemp() / "fisheye-job"
+    paths = Paths.of(job / "work" / "cameras", job / "work" / "frames", job / "out")
+    frames = FramesInput(folder=paths.frames, pick_width=width, pick_height=height,
+                         mask_used=False, picks=(Pick(number=0, file="000000.jpg"),))
+    run = commands.feature_extractor(cfg, frames, paths, {"PATH": "/usr/bin"})
+    after = words_after(run.args, "--ImageReader.existing_camera_id", 2)
+    assert after[0] == CAMERA_PARAMS
+    numbers = [float(text) for text in after[1].split(",")]
+    focal = width * ratio
+    assert numbers == [focal, focal, width / 2, height / 2, 0.0, 0.0, 0.0, 0.0]
+    assert after[1].split(",")[0] == repr(focal)

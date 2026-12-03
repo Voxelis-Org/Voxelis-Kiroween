@@ -22,6 +22,8 @@ colour is 0.5 + SH_C0 · sh0 plus the higher bands, before the clamp at 0.
   frame's exposure.
 - drop_non_finite (Req 8.9, D6): leaves out every splat with a NaN or an infinity in any of its
   59 values, judging each value as the float32 that the PLY_Writer writes for it.
+- drop_faint: after a Final_Prune, leaves out the splats whose opacity fell below the prune's
+  threshold in the iterations after it, unless that would leave none.
 
 From splatpipe, this module imports only splatpipe.errors and splatpipe.train.settings.
 """
@@ -34,6 +36,7 @@ from dataclasses import dataclass, fields, replace
 import numpy as np
 
 from splatpipe.errors import ExpectedFailure
+from splatpipe.train.prune import opacities
 from splatpipe.train.settings import TrainSettings
 
 SH_C0 = 0.28209479177387814  # Fixed_Constant: 1 / (2√π), the band-0 basis value
@@ -195,4 +198,17 @@ def drop_non_finite(splats: Splats) -> tuple[Splats, int]:
     dropped = int(np.count_nonzero(~keep))
     if dropped == 0:
         return splats, 0
+    return Splats(**{name: array[keep] for name, array in arrays.items()}), dropped
+
+
+def drop_faint(splats: Splats, threshold: float) -> tuple[Splats, int]:
+    """The splats whose opacity, the sigmoid of the logit as the PLY_Writer's float32, is at least
+    `threshold`, in their order, and the number dropped. When every splat is fainter, none is
+    dropped, so the PLY never holds no splat because of this; the clean step decides then."""
+    logits = np.asarray(splats.opacity_logits, dtype=np.float32)
+    keep = opacities(logits) >= threshold
+    dropped = int(np.count_nonzero(~keep))
+    if dropped == 0 or dropped == len(splats):
+        return splats, 0
+    arrays = {field.name: getattr(splats, field.name) for field in fields(splats)}
     return Splats(**{name: array[keep] for name, array in arrays.items()}), dropped

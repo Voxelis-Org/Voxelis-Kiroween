@@ -45,7 +45,6 @@ from splatpipe.errors import ExpectedFailure, PipelineError
 
 from conftest import CLEAN_PRESETS, CLEAN_SHARED
 from splats import PRESET, clean_settings, names, splats, three_names, valid_settings
-from test_clean_filters import can_be_drawn
 
 # The three Presets, written out here rather than taken from the code under test.
 PRESET_NAMES = ("fast", "default", "quality")
@@ -303,15 +302,6 @@ def test_the_file_name_checks_accept_exactly_the_plain_distinct_names(
 
 # The limits, in limits.py (Req 3)
 
-# The settings in [clean] that make the faint and isolated filters drop fewer Gaussians, which
-# both of check_limits' failures name (Req 3.3, 3.5), written out here rather than taken from the
-# code under test.
-FILTER_SETTINGS = ("min_opacity", "faint_min_per_cube", "faint_min_paint_share",
-                   "faint_cube_divisions", "isolation_ratio")
-# A filter's name and the first number after it, which is how many it dropped.
-DROPS = re.compile(r"\b(broken|faint|isolated) filter\b\D*(\d+)")
-
-
 def limits(source: int, *, broken: int = 0, faint: int = 0, isolated: int = 0,
            **values: object) -> str | None:
     """What check_limits gives for a trained splat of `source` Gaussians when the broken, faint
@@ -355,11 +345,6 @@ def numbers_in(message: str) -> set[str]:
     return set(re.findall(r"\d+(?:\.\d+)?%?", message))
 
 
-def drops_in(message: str) -> dict[str, int]:
-    """How many each filter dropped, as `message` gives it after the filter's name."""
-    return {name: int(count) for name, count in DROPS.findall(message)}
-
-
 def test_a_count_one_over_max_source_splats_is_refused_with_both_numbers() -> None:
     message = stopped(source_count, 101, max_source_splats=100)
     assert {"101", "100"} <= numbers_in(message)
@@ -371,16 +356,11 @@ def test_a_count_equal_to_max_source_splats_passes() -> None:
     assert source_count(100, max_source_splats=100) is None
 
 
-def test_over_the_cap_fails_with_the_counts_the_share_the_cap_and_what_to_change() -> None:
-    # The faint and isolated filters drop 750 of 1000, 75%, over a cap of 70%. With the 100
-    # broken ones it would be 85%, but they don't count toward the cap.
+def test_over_the_cap_fails_with_the_total_count_share_and_cap() -> None:
     message = stopped(limits, 1000, broken=100, faint=500, isolated=250,
                       max_removed_fraction=0.7)
-    assert {"1000", "75.0%", "70.0%"} <= numbers_in(message)
-    assert drops_in(message) == {"broken": 100, "faint": 500, "isolated": 250}
-    assert "broken gaussians" in message.lower() and "don't count toward the cap" in message
-    for words in (*FILTER_SETTINGS, "max_removed_fraction", "[clean]"):
-        assert words in message
+    assert {"1000", "850", "85.0%", "70.0%"} <= numbers_in(message)
+    assert "max_removed_fraction" in message and "[clean]" in message
 
 
 def test_a_removed_fraction_exactly_at_the_cap_passes() -> None:
@@ -389,9 +369,28 @@ def test_a_removed_fraction_exactly_at_the_cap_passes() -> None:
                   warn_kept_fraction=0) is None
 
 
-def test_a_splat_90_percent_broken_with_nothing_else_dropped_passes_a_cap_of_0_7() -> None:
-    # Broken Gaussians don't count toward the cap, so the Removed_Fraction is 0 (A4).
-    assert limits(10, broken=9, max_removed_fraction=0.7, warn_kept_fraction=0) is None
+def test_broken_splats_count_toward_the_removal_cap() -> None:
+    assert "max_removed_fraction" in stopped(limits, 10, broken=9, max_removed_fraction=0.7)
+
+
+def test_the_unseen_filter_and_the_ply_floor_dont_count_toward_the_cap() -> None:
+    # 80 of 100 removed, but only 20 by the capped filters, so only min_kept_splats can stop it.
+    kept = Kept(np.arange(20), dropped_broken=5, dropped_faint=10, dropped_isolated=5,
+                dropped_unseen=30, dropped_crop=0, dropped_ply_opacity=30)
+    warning = check_limits(100, kept, clean_settings(max_removed_fraction=0.7))
+    assert warning is not None and "20.0%" in warning
+    assert "PLY opacity floor 30" in warning and "unseen filter 30" in warning
+    message = stopped(lambda count, **values: check_limits(count, kept, clean_settings(**values)),
+                      100, min_kept_splats=21)
+    assert "min_kept_splats" in first_sentence(message)
+
+
+def test_the_crop_counts_toward_the_cap() -> None:
+    kept = Kept(np.arange(20), dropped_broken=0, dropped_faint=40, dropped_isolated=0,
+                dropped_crop=40)
+    message = stopped(lambda count, **values: check_limits(count, kept, clean_settings(**values)),
+                      100, max_removed_fraction=0.7)
+    assert {"80", "80.0%"} <= numbers_in(message) and "crop 40" in message
 
 
 def test_one_under_min_kept_splats_left_fails_with_the_counts_and_what_to_change() -> None:
@@ -399,8 +398,7 @@ def test_one_under_min_kept_splats_left_fails_with_the_counts_and_what_to_change
     # 151, under the cap.
     message = stopped(limits, 1000, broken=250, faint=100, isolated=51, min_kept_splats=600)
     assert {"1000", "599"} <= numbers_in(message)
-    assert drops_in(message) == {"broken": 250, "faint": 100, "isolated": 51}
-    for words in (*FILTER_SETTINGS, "min_kept_splats", "[clean]"):
+    for words in ("min_kept_splats", "[clean]", "clean report"):
         assert words in message
 
 
@@ -411,12 +409,12 @@ def test_exactly_min_kept_splats_left_or_one_over_passes(left: int) -> None:
     assert limits(1000, broken=250, faint=100, isolated=650 - left, min_kept_splats=600) is None
 
 
-def test_one_under_warn_kept_fraction_warns_with_both_counts_and_the_removed_fraction() -> None:
+def test_one_under_warn_kept_fraction_warns_with_both_counts_and_kept_fraction() -> None:
     # 49 of 100 kept, one under a warn_kept_fraction of 0.5. The faint and isolated filters drop
     # 41, 41%, under the cap.
     warning = limits(100, broken=10, faint=20, isolated=21, warn_kept_fraction=0.5)
     assert warning is not None
-    assert {"49", "100", "41.0%"} <= numbers_in(warning)
+    assert {"49", "100", "49.0%"} <= numbers_in(warning)
 
 
 # Exactly warn_kept_fraction's 50 of 100 kept, and one over, the isolated filter dropping one
@@ -444,20 +442,14 @@ def first_sentence(message: str) -> str:
 
 @settings(deadline=None)
 @given(splats(), valid_settings)
-def test_the_removal_cap_holds_and_broken_gaussians_dont_count_toward_it(
+def test_the_removal_cap_counts_only_the_broken_faint_isolated_and_crop_removals(
         data: np.ndarray, values: dict[str, object]) -> None:
-    """Feature: clean, Property 7: The Removal_Cap holds, and broken Gaussians don't count toward it
-
-    **Validates: Requirements 2.23, 3.2, 3.4**
-    """
+    """The cap counts every removal but the unseen filter's and the PLY opacity floor's."""
     s = clean_settings(**values)
     source = len(data)
-    with np.errstate(all="raise"):  # as in every filter test (Req 2.11)
-        kept = run_filters(data, s, add_count=lambda name, value: None)  # outside a Step
-    # The test's own count of the Capped_Removals: the Gaussians that pass the Broken_Filter, by
-    # Property 2's oracle, but aren't kept. So no broken Gaussian is among them.
-    drawable = {row for row, gaussian in enumerate(data) if can_be_drawn(gaussian)}
-    capped = len(drawable - set(kept.rows.tolist()))
+    with np.errstate(all="raise"):
+        kept = run_filters(data, s, add_count=lambda name, value: None)
+    capped = source - len(kept.rows) - kept.dropped_unseen - kept.dropped_ply_opacity
     try:
         check_limits(source, kept, s)
     except ExpectedFailure as failure:
@@ -474,3 +466,37 @@ def test_the_removal_cap_holds_and_broken_gaussians_dont_count_toward_it(
     else:
         # Whatever else check_limits refused or warned about.
         assert capped / source <= s.max_removed_fraction
+
+
+# check_limits on any counts: which of its three outcomes comes, in its order
+
+@given(source=st.integers(1, 2000), shares=st.lists(st.integers(0, 100), min_size=6, max_size=6),
+       cap=st.sampled_from([0.0, 0.3, 0.7, 1.0]), least=st.integers(1, 1500),
+       warn=st.sampled_from([0.0, 0.5, 0.9]))
+def test_check_limits_refuses_at_the_cap_then_at_min_kept_then_warns_in_that_order(
+        source: int, shares: list[int], cap: float, least: int, warn: float) -> None:
+    # Split the source among the six filters and the kept rows by the drawn weights.
+    weights = [*shares, 1]
+    total = sum(weights)
+    parts = [source * w // total for w in weights]
+    parts[-1] += source - sum(parts)
+    broken, faint, isolated, unseen, crop, floor, left = parts
+    kept = Kept(np.arange(left), broken, faint, isolated, dropped_unseen=unseen,
+                dropped_crop=crop, dropped_ply_opacity=floor)
+    s = clean_settings(max_removed_fraction=cap, min_kept_splats=least, warn_kept_fraction=warn)
+    capped = broken + faint + isolated + crop
+    try:
+        warning = check_limits(source, kept, s)
+    except ExpectedFailure as failure:
+        first = first_sentence(str(failure))
+        if capped / source > cap:
+            assert "max_removed_fraction" in first
+        else:
+            assert left < least and "min_kept_splats" in first
+        return
+    assert capped / source <= cap and left >= least
+    if left / source < warn:
+        assert warning is not None and f"{left / source:.1%}" in warning
+        assert str(left) in warning and str(source) in warning
+    else:
+        assert warning is None

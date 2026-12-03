@@ -37,7 +37,6 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from fractions import Fraction
 from typing import Literal
 
 import numpy as np
@@ -78,6 +77,9 @@ class LevelSettings:
     heading_min_degrees: float  # a camera within this of straight up or down has no Heading
     axis_point_min_eigen_share: float  # the smallest eigenvalue share of a usable Axis_Point
     axis_point_min_front_share: float  # the share of cameras a usable Axis_Point is in front of
+    axis_point_min_points: int
+    axis_point_extent_trim_percent: float
+    axis_point_extent_margin: float
 
 
 @dataclass(frozen=True)
@@ -219,7 +221,7 @@ def axis_point(views: np.ndarray, centres: np.ndarray, *, min_eigen_share: float
         return None
     point = np.linalg.solve(a, b)
     front = int(np.count_nonzero(np.einsum("ni,ni->n", point - centres, views) > 0))
-    return point if front >= Fraction(min_front_share) * len(views) else None
+    return point if front / len(views) >= min_front_share else None
 
 
 def point_median(points: np.ndarray, rotation: np.ndarray) -> np.ndarray:
@@ -381,16 +383,29 @@ def _heading_camera(turned: np.ndarray, degrees: float) -> int | None:
 
 def _scene_centre(scene: Scene, views: np.ndarray, rotation: np.ndarray,
                   settings: LevelSettings) -> tuple[_Kind, np.ndarray] | None:
-    """The Scene_Centre after `rotation`, with its kind: the Axis_Point, rotated, when it's well
-    defined, else the Point_Median along the levelled axes (A6), else None, when the scene has no
-    points (Req 9.8 to 9.10)."""
-    point = axis_point(views, scene.centres, min_eigen_share=settings.axis_point_min_eigen_share,
-                       min_front_share=settings.axis_point_min_front_share)
-    if point is not None:
-        return "axis_point", rotation @ point
-    if len(scene.points):
+    """Recenter on the optical axes when they meet inside the scene's robust bounds."""
+    points = scene.points @ rotation.T
+    if len(points) >= settings.axis_point_min_points:
+        point = axis_point(views, scene.centres,
+                           min_eigen_share=settings.axis_point_min_eigen_share,
+                           min_front_share=settings.axis_point_min_front_share)
+        if point is not None and _inside_extent(rotation @ point, points, settings):
+            return "axis_point", rotation @ point
+    if len(points):
         return "point_median", point_median(scene.points, rotation)
     return None
+
+
+def _inside_extent(point: np.ndarray, points: np.ndarray, settings: LevelSettings) -> bool:
+    """Whether `point` lies in the points' trimmed, padded per-axis bounds.
+
+    Per axis, the bounds are the trim and 100 − trim percentiles of the points (numpy's linear
+    interpolation), each pushed out by margin × their gap. The ends count as inside.
+    """
+    trim = settings.axis_point_extent_trim_percent
+    low, high = np.percentile(points, [trim, 100.0 - trim], axis=0)
+    pad = (high - low) * settings.axis_point_extent_margin
+    return bool(np.all((low - pad <= point) & (point <= high + pad)))
 
 
 def _towards(a: np.ndarray, g: np.ndarray) -> np.ndarray:

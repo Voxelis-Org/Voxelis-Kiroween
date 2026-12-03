@@ -26,11 +26,13 @@ from typing import Any, NoReturn
 import cv2
 import numpy as np
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from splatpipe.errors import ExpectedFailure
 from splatpipe.frames.choose import Kept
-from splatpipe.frames.files import (frames_record, grey_copy, pick_name, write_jpeg, write_png,
-                                    write_record)
+from splatpipe.frames.files import (equalize, frames_record, grey_copy, pick_name, write_jpeg,
+                                    write_png, write_record)
 from splatpipe.frames.mask import MaskChoice
 from splatpipe.frames.scores import Scores
 from splatpipe.jsonio import check_json_value
@@ -76,7 +78,29 @@ def test_the_grey_copy_is_the_colour_frames_grey_histogram_equalised_at_its_size
     frame = colour_frame()
     grey = grey_copy(frame)
     assert (grey.shape, grey.dtype) == ((6, 8), np.uint8)
-    assert np.array_equal(grey, cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)))
+    # The grey copy: BT.601 float weights 0.299, 0.587, 0.114 on red, green and blue, truncated,
+    # then equalised. The frame is BGR, so its channels go in reversed.
+    rgb = frame[..., ::-1].astype(np.float32)
+    assert np.array_equal(grey, equalize((rgb @ np.float32([0.299, 0.587, 0.114])).astype(np.uint8)))
+
+
+def test_equalize_spreads_the_levels_present_from_0_to_255_and_keeps_a_flat_frame() -> None:
+    grey = np.array([[10, 10, 20, 30]], dtype=np.uint8)
+    # The cumulative counts are 2, 3 and 4 over the 2 of the lowest level: 0, 1/2 and 1.
+    assert equalize(grey).tolist() == [[0, 0, 128, 255]]
+    flat = np.full((3, 4), 77, dtype=np.uint8)
+    assert equalize(flat) is flat
+
+
+@given(st.lists(st.integers(0, 255), min_size=1, max_size=200))
+def test_equalize_keeps_the_order_of_levels_and_reaches_both_ends(levels: list[int]) -> None:
+    grey = np.array(levels, dtype=np.uint8).reshape(1, -1)
+    out = equalize(grey)
+    assert out.dtype == np.uint8 and out.shape == grey.shape
+    order = np.argsort(grey.ravel(), kind="stable")
+    assert np.all(np.diff(out.ravel()[order].astype(int)) >= 0)  # never reorders two levels
+    if len(set(levels)) > 1:
+        assert (int(out.min()), int(out.max())) == (0, 255)
 
 
 # The JPEGs (Req 8.3) and the Mask's PNG (Req 7.8)
@@ -236,3 +260,59 @@ def test_a_failed_encode_names_the_file_and_the_reason(
         write(path)
     assert_names_the_file_and_the_reason(caught.value, path,
                                          f"couldn't encode the image as a {kind}")
+
+
+# More coverage of grey_copy and equalize
+
+def oracle_equalize(levels: list[int]) -> list[int]:
+    """Global histogram equalisation worked out in plain Python with exact fractions."""
+    from fractions import Fraction
+
+    counts = [0] * 256
+    for level in levels:
+        counts[level] += 1
+    running, cdf = 0, []
+    for count in counts:
+        running += count
+        cdf.append(running)
+    lowest = cdf[min(levels)]
+    if cdf[255] == lowest:
+        return list(levels)
+    return [round(Fraction(cdf[level] - lowest, cdf[255] - lowest) * 255) for level in levels]
+
+
+@given(st.lists(st.integers(0, 255), min_size=1, max_size=300))
+def test_equalize_matches_the_exact_rule(levels: list[int]) -> None:
+    grey = np.array(levels, dtype=np.uint8).reshape(1, -1)
+    assert equalize(grey).ravel().tolist() == oracle_equalize(levels)
+
+
+def test_equalize_rounds_half_to_even_and_keeps_the_shape() -> None:
+    # Cumulative counts 1, 2, 3 over a span of 2: 0, 127.5 and 255, and 127.5 rounds to 128.
+    grey = np.array([[5], [6], [7]], dtype=np.uint8)
+    out = equalize(grey)
+    assert out.shape == (3, 1) and out.ravel().tolist() == [0, 128, 255]
+    # Cumulative 1, 3, 4, 5 over a span of 4: 127.5 rounds to 128, 191.25 to 191.
+    grey = np.array([[0, 9, 9, 50, 70]], dtype=np.uint8)
+    assert equalize(grey).tolist() == [[0, 128, 128, 191, 255]]
+
+
+def test_the_grey_weights_truncate_rather_than_round() -> None:
+    # Pure blue 255 is 0.114 × 255 = 29.07, pure red 0.299 × 255 = 76.245 and pure green
+    # 149.685: truncated to 29, 76 and 149, three levels, so equalised to 0, 128 and 255.
+    bgr = np.array([[[255, 0, 0], [0, 0, 255], [0, 255, 0]]], dtype=np.uint8)
+    rgb = bgr[..., ::-1].astype(np.float32)
+    grey = (rgb @ np.float32([0.299, 0.587, 0.114])).astype(np.uint8)
+    assert grey.tolist() == [[29, 76, 149]]
+    assert grey_copy(bgr).tolist() == [[0, 128, 255]]
+
+
+@given(st.integers(1, 6), st.integers(1, 6), st.integers(0, 2**32 - 1))
+def test_the_grey_copy_is_the_truncated_grey_equalised_for_any_frame(
+        height: int, width: int, seed: int) -> None:
+    bgr = np.random.default_rng(seed).integers(0, 256, (height, width, 3), dtype=np.uint8)
+    grey = grey_copy(bgr)
+    assert grey.shape == (height, width) and grey.dtype == np.uint8
+    rgb = bgr[..., ::-1].astype(np.float32)
+    plain = (rgb @ np.float32([0.299, 0.587, 0.114])).astype(np.uint8)
+    assert grey.ravel().tolist() == oracle_equalize(plain.ravel().tolist())

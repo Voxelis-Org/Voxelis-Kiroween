@@ -241,23 +241,26 @@ def test_the_prior_smoke_scenes_images_have_plain_lower_halves(tmp_path: Path) -
 
 def test_with_the_real_config_every_prior_term_comes_on_in_the_30_iterations() -> None:
     """Every image has a Prior, so every Iteration is on a Prior_View. The Depth_Normal_Start is
-    round(7/30 × 30) = 7, and the Normal_Start 8 with normal_every 4."""
+    ⌊7/30 × 30⌋ = 7, and the Normal_Start 8 with normal_every 4. normal_consistency reads the
+    Normal_Render, so it's on only on the normal-render Iterations from the Depth_Normal_Start."""
     settings = depth_settings()
     on = {name: [i for i in range(settings.steps)
                  if name in active_terms(i, settings, True, True)] for name in PRIOR_TERMS}
     every = list(range(30))
     from_7 = list(range(7, 30))
-    assert on == {"depth": every, "normal": [8, 12, 16, 20, 24, 28], "flatten": every,
-                  "depth_normal": from_7, "normal_consistency": from_7}
+    normal_renders = [8, 12, 16, 20, 24, 28]
+    assert on == {"depth": every, "normal": normal_renders, "flatten": every,
+                  "depth_normal": from_7, "normal_consistency": normal_renders}
 
 
-def test_with_the_real_config_133_back_projected_splats_start_with_all_200_sparse_points(
+def test_with_the_real_config_21_confirmed_back_projected_splats_start_with_all_200_sparse_points(
         tmp_path: Path) -> None:
-    """The Back_Project_Budget is ⌊400 / 3⌋ = 133, far below the Candidate_Pixels, so 133 start,
-    and the 200 Sparse_Points all fit in the 267 places left."""
+    """The Back_Project_Budget is ⌊400 / 3⌋ = 133, but only 21 of the 392 candidate pixels are
+    confirmed by a neighbouring view's prior, and voxel thinning keeps all 21, so 21 start, and
+    the 200 Sparse_Points all fit in the 379 places left."""
     model, _, _, scene, settings = scene_with_priors(tmp_path / PRIOR_FOLDER)
     start = start_points(model, scene, settings)
-    assert (start.back_projected, start.sparse, len(start.points)) == (133, 200, 333)
+    assert (start.back_projected, start.sparse, len(start.points)) == (21, 200, 221)
 
 
 # The check's run with the two stand-ins (Req 16.8, 16.9)
@@ -268,11 +271,11 @@ def test_the_check_writes_and_checks_train_ply_in_the_scratch_folder_and_gives_i
     gpu = FakeGpu()
     line = run_smoke_depth(real_config(weights), depth_sizes(), scratch, depth_gpu, gpu)
     assert line == ("MoGe-2 found geometry at 4,092 of 4,096 pixels; trained 30 iterations with "
-                    "depth priors, from 133 back-projected and 200 sparse splats, to 333 splats, "
+                    "depth priors, from 21 back-projected and 200 sparse splats, to 221 splats, "
                     "and the PLY check passed")
-    # Every splat the stand-in gave back, the 333 Start_Splats, is in the checked file.
+    # Every splat the stand-in gave back, the 221 Start_Splats, is in the checked file.
     assert gpu.start is not None
-    assert check_ply(scratch / "train.ply") == len(gpu.start) == 333
+    assert check_ply(scratch / "train.ply") == len(gpu.start) == 221
     assert (scratch / PRIOR_FOLDER / PRIOR_INDEX).is_file()
     # MoGe's part: the step's own calls, on the made-up image with W = fx = 64, then released.
     data = real_toml()

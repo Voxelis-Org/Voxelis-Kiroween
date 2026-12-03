@@ -55,6 +55,15 @@ splat-training spec's loss. A Prior_View renders in "RGB+ED". A Prior is scaled 
 Training_Size on each Iteration with prior_views' own functions, run on tensors, so the rule the
 Test_Suite checks on numpy is the rule the Trainer runs (Req 10.6, 10.7, 11.7).
 
+With final_prune on, the Final_Prune (prune.py) runs once at the start of prune_step's Iteration,
+after MCMC's last refine: every splat below final_prune_opacity goes, with its Adam moments, through
+gsplat's strategy ops.remove, and the survivors train on. Right before and after it, and once more
+at the end, the Trainer scores prune_check_views views (evaluate.py), so the train record shows
+what the prune cost and what the recovery won back. With holdout_every above 1, the held-out views
+never train and are scored at the end. The Trainer also collects the TrainDiagnostics the
+Train_Record holds: the splat count and each Loss_Term's mean every diagnostics_every Iterations,
+the wall time of each phase and the Final_Prune's opacity counts.
+
 Both GPU calls turn torch.cuda.OutOfMemoryError into gpu_api.GpuOutOfMemory, with the Iteration
 being run, or None before the first, so the CPU side catches it with no torch (Req 2.12). A loss
 that isn't finite raises gpu_api.NonFiniteLoss before any optimiser steps, with every Loss_Term
@@ -71,6 +80,7 @@ From splatpipe, this module imports only the CPU modules of splatpipe.train.
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -81,14 +91,18 @@ import numpy as np
 import torch
 from fused_ssim import FusedSSIMMap
 from gsplat import MCMCStrategy, rasterization
+from gsplat.strategy.ops import remove
 
 from splatpipe.train.deadline import should_stop, utc_now
+from splatpipe.train.evaluate import (check_views, holdout_indices, scores, summarise,
+                                      training_indices)
 from splatpipe.train.gpu_api import (GpuInfo, GpuOutOfMemory, NonFiniteLoss, TrainResult,
                                      non_finite_message)
-from splatpipe.train.prior_views import (PriorTaps, ViewPrior, depth_weight, prior_pixel_mask,
-                                         upscale)
+from splatpipe.train.prior_views import (PriorTaps, ViewPrior, depth_weight, edge_weights,
+                                         prior_pixel_mask, prior_taps, site_depth_loss, upscale)
+from splatpipe.train.prune import TrainDiagnostics, opacity_summary, prune_faint, prune_step
 from splatpipe.train.scene import Scene, TrainingView
-from splatpipe.train.schedules import (active_terms, depth_schedule, image_order,
+from splatpipe.train.schedules import (active_terms, depth_schedule, image_order, mcmc_noise_lr,
                                        means_lr_schedule, refine_stop, sh_degree)
 from splatpipe.train.settings import TrainSettings
 from splatpipe.train.splats import Splats
@@ -163,14 +177,14 @@ def peak_memory_bytes() -> int:
 
 @dataclass(frozen=True)
 class _ViewPrior:
-    """One Prior_View's Prior on the GPU, kept at the Prior_Size h × w and scaled up on each
-    Iteration, with its Brightness_Gradient at the Training_Size H × W (depth-priors spec,
-    Req 10.5, D1)."""
+    """One view's prior on the GPU at its native size."""
 
     inverse_depth: torch.Tensor  # [h, w] float32
     normal: torch.Tensor  # [h, w, 3] float32, in the view's camera frame
     mask: torch.Tensor  # [h, w] bool
-    gradient: torch.Tensor  # [H, W] float32, the Brightness_Gradient
+    trust: float
+    gradient: torch.Tensor | None  # legacy brightness gradient at training size
+    taps: PriorTaps | None  # legacy bilinear resizing
 
 
 @dataclass(frozen=True)
@@ -213,9 +227,11 @@ class _Training:
     rates: tuple[float, ...]  # the Means_LR of each Iteration from 0 to steps
     table: tuple[_Row, ...]  # the Loss_Table: _TERMS, or _TERMS + _PRIOR_TERMS with a Prior_Set
     has_priors: bool  # whether the Train_Step has a Prior_Set
-    taps: _Taps | None  # the Prior_Size to the Training_Size, None with no Prior_Set
     rays: torch.Tensor | None  # [H, W, 3]: ((x + 0.5 − cx) / fx, (y + 0.5 − cy) / fy, 1)
     depth_rates: tuple[float, ...]  # the Depth_Schedule of Iterations 0 to steps, () with none
+    training: tuple[int, ...]  # the views that train, every view but the held-out ones
+    held_out: tuple[int, ...]  # the held-out views (evaluate.holdout_indices)
+    checked: tuple[int, ...]  # the views the prune check scores (evaluate.check_views)
 
 
 @dataclass(frozen=True)
@@ -224,10 +240,13 @@ class _PriorInputs:
     every normal in the view's camera frame (depth-priors spec, Req 13)."""
 
     depth: torch.Tensor  # [H, W] the Rendered_Depth
-    inverse_depth: torch.Tensor  # [H, W] the scaled-up prior, 1 outside the Prior_Pixels
+    inverse_depth: torch.Tensor  # [H, W] the scaled-up prior; outside the Prior_Pixels 1
+    # with the legacy losses and 0 with the site-prior losses
     normal: torch.Tensor  # [H, W, 3] the scaled-up prior normal, unit length
     pixels: torch.Tensor  # [H, W] bool, the Prior_Pixels
     weights: torch.Tensor  # [H, W] the Depth_Weight
+    schedule: float
+    trust: float
     rendered: torch.Tensor | None  # [H, W, 3] the Normal_Render, unit length
     rendered_ok: torch.Tensor | None  # [H, W] bool, the Normal_Render's length above 0
     surface: torch.Tensor | None  # [H, W, 3] the Depth_Normal
@@ -261,17 +280,92 @@ def train(scene: Scene, start: Splats, settings: TrainSettings,
     """
     iteration: int | None = None  # the Iteration being run, None before the first
     try:
+        began = time.monotonic()
         run = _set_up(scene, start, settings)
+        diagnostics = TrainDiagnostics(
+            every=settings.diagnostics_every, names=[row[0] for row in run.table],
+            stop=refine_stop(settings.steps, settings.refine_stop_step,
+                             settings.refine_stop_fraction),
+            prune_at=prune_step(settings))
+        diagnostics.phase_seconds["setup"] = time.monotonic() - began
         steps_run = 0
-        order = image_order(len(run.views), settings.seed)  # Req 4.11
+        order = image_order(len(run.training), settings.seed)  # Req 4.11
+        clock = time.monotonic()
+        prune_check: dict[str, Any] = {}
         for iteration, index in zip(range(settings.steps), order):
             if should_stop(utc_now(), stop):  # before anything else (Req 7.6)
                 break
-            _iterate(run, iteration, run.views[index])
+            if iteration == diagnostics.prune_at:
+                if run.checked:
+                    prune_check["before"] = _evaluate(run, run.checked, iteration)
+                diagnostics.prune = _final_prune(run, iteration)
+                if run.checked:
+                    prune_check["after"] = _evaluate(run, run.checked, iteration)
+                clock = time.monotonic()
+            on, values = _iterate(run, iteration, run.views[run.training[index]])
+            now = time.monotonic()
+            diagnostics.add(iteration, values, on, now - clock)
+            clock = now
             steps_run = iteration + 1
-        return _result(run, steps_run)
+            if diagnostics.due(steps_run, settings.steps):
+                diagnostics.checkpoint(steps_run, len(run.params["means"]))
+        diagnostics.checkpoint(steps_run, len(run.params["means"]))  # an early stop's last window
+        if diagnostics.prune is None and diagnostics.prune_at is not None:
+            diagnostics.prune = {"ran": False, "step": diagnostics.prune_at,
+                                 "reason": "training stopped before this iteration"}
+        last = max(steps_run - 1, 0)
+        report = diagnostics.report()
+        if prune_check:
+            prune_check["end"] = _evaluate(run, run.checked, last)
+            report["prune_check"] = prune_check
+        if run.held_out:
+            report["holdout"] = {**_evaluate(run, run.held_out, last),
+                                 "every": settings.holdout_every,
+                                 "note": "held out of training and dense seeds; the camera "
+                                         "solve and the depth step still used these frames"}
+        return _result(run, steps_run, report)
     except torch.cuda.OutOfMemoryError as error:
         raise GpuOutOfMemory(iteration) from error
+
+
+@torch.no_grad()
+def _evaluate(run: _Training, indices: tuple[int, ...], iteration: int) -> dict[str, Any]:
+    """Score the views `indices` as Iteration `iteration` would render them (evaluate.py): each
+    render through its own Exposure_Fix, or a held-out view's through the training views' mean
+    fix, then PSNR as rendered and after a colour fit, over its kept pixels. Report-only."""
+    started = time.monotonic()
+    mean_fix = run.exposure[list(run.training)].mean(dim=0)
+    held = set(run.held_out)
+    values = []
+    for index in indices:
+        view = run.views[index]
+        rgb, _depth, _info = _render(run, iteration, view, with_depth=False)
+        fix = mean_fix if index in held else run.exposure[view.index]
+        corrected = (rgb @ fix[:, :3].T + fix[:, 3]).clamp(0, 1)
+        keep = None if view.keep is None else view.keep.cpu().numpy()
+        values.append(scores(_on_cpu(corrected), view.pixels.cpu().numpy() / 255.0, keep))
+    summary = summarise([run.scene.views[i].name for i in indices], values)
+    return {**summary, "step": iteration, "splats": int(len(run.params["means"])),
+            "seconds": round(time.monotonic() - started, 3)}
+
+
+def _final_prune(run: _Training, iteration: int) -> dict[str, Any]:
+    """The Final_Prune at the start of Iteration `iteration` (prune.py): every splat below
+    final_prune_opacity goes, with its Adam moments, through gsplat's strategy ops.remove, which
+    gets a state of its own so the MCMC strategy's binomial table is never sliced. MCMC's refine
+    window has closed by then, so the survivors train on with no relocation or growth, and the
+    strategy's position noise, which spares opaque splats, goes on as before."""
+    started = time.monotonic()
+    threshold = run.settings.final_prune_opacity
+    before = opacity_summary(_on_cpu(run.params["opacities"]))
+    outcome = prune_faint(run.params, run.optimizers, threshold,
+                          opacity=lambda params: torch.sigmoid(params["opacities"].detach()),
+                          remove=remove)
+    after = opacity_summary(_on_cpu(run.params["opacities"]))
+    torch.cuda.empty_cache()
+    return {"ran": True, "step": iteration, "threshold": threshold,
+            "removed": outcome.removed, "skipped": outcome.skipped, "before": before,
+            "after": after, "seconds": round(time.monotonic() - started, 3)}
 
 
 def _set_up(scene: Scene, start: Splats, settings: TrainSettings) -> _Training:
@@ -284,9 +378,13 @@ def _set_up(scene: Scene, start: Splats, settings: TrainSettings) -> _Training:
     Req 13.1, 13.13).
     """
     torch.manual_seed(settings.seed)  # every device, for MCMC's sampling and noise (Req 4.12)
-    views = tuple(_view(view, index) for index, view in enumerate(scene.views))
-    has_priors = scene.taps is not None
-    taps, rays, depth_rates = _prior_set_up(scene, settings)
+    views = tuple(_view(view, index, settings.legacy_prior_losses)
+                  for index, view in enumerate(scene.views))
+    has_priors = scene.has_priors
+    rays = _rays(scene) if has_priors else None
+    depth_steps = settings.steps if settings.legacy_prior_losses else max(settings.steps - 1, 1)
+    depth_rates = depth_schedule(settings.depth_weight_start, settings.depth_weight_end,
+                                 depth_steps) if has_priors else ()
     params = _parameters(start)
     rates = means_lr_schedule(settings.means_lr * scene.extent, settings.means_lr_final,
                               settings.steps)  # Req 4.4
@@ -297,17 +395,22 @@ def _set_up(scene: Scene, start: Splats, settings: TrainSettings) -> _Training:
                                           eps=settings.adam_eps)
     strategy = _strategy(settings)
     strategy.check_sanity(params, optimizers)
+    names = [view.name for view in scene.views]
+    training = training_indices(names, settings.holdout_every)
+    held_out = holdout_indices(names, settings.holdout_every)
     return _Training(scene=scene, settings=settings, views=views, params=params,
                      optimizers=optimizers, exposure=exposure,
                      exposure_optimizer=exposure_optimizer, strategy=strategy,
                      state=strategy.initialize_state(), rates=rates,
                      table=_TERMS + _PRIOR_TERMS if has_priors else _TERMS,
-                     has_priors=has_priors, taps=taps, rays=rays, depth_rates=depth_rates)
+                     has_priors=has_priors, rays=rays, depth_rates=depth_rates,
+                     training=training, held_out=held_out,
+                     checked=check_views(training, held_out, settings.prune_check_views))
 
 
-def _view(view: TrainingView, index: int) -> _View:
+def _view(view: TrainingView, index: int, legacy: bool) -> _View:
     """The TrainingView `view` on the GPU, at place `index` in the Exposure_Fix tensor, with its
-    Prior when it has one."""
+    Prior when it has one, and the legacy losses' gradient and taps only for `legacy`."""
     if view.keep is None:
         keep, keep_count = None, view.pixels.shape[0] * view.pixels.shape[1]
     else:
@@ -315,32 +418,26 @@ def _view(view: TrainingView, index: int) -> _View:
     return _View(pixels=_on_gpu(view.pixels, torch.uint8), keep=keep, keep_count=keep_count,
                  viewmat=_on_gpu(view.world_to_camera[np.newaxis], torch.float32),
                  intrinsics=_on_gpu(view.intrinsics[np.newaxis], torch.float32), index=index,
-                 prior=_prior_on_gpu(view.prior))
+                 prior=_prior_on_gpu(view.prior, view.pixels.shape[:2], legacy))
 
 
-def _prior_on_gpu(prior: ViewPrior | None) -> _ViewPrior | None:
-    """A Prior_View's Prior on the GPU at the Prior_Size, as read, and its Brightness_Gradient
-    as float32, or None for an empty prior (depth-priors spec, Req 10.5, D1)."""
+def _prior_on_gpu(prior: ViewPrior | None, size: tuple[int, int],
+                  legacy: bool) -> _ViewPrior | None:
+    """Upload native-size maps, with the legacy losses' gradient and bilinear taps for `legacy`.
+    The default losses scale the maps nearest-neighbour each time, so each view keeps its own
+    prior size (512 or 640 refined)."""
     if prior is None:
         return None
     stored = prior.prior
+    gradient, taps = None, None
+    if legacy:
+        height, width = stored.mask.shape
+        gradient = _on_gpu(prior.gradient, torch.float32)
+        taps = _taps_on_gpu(prior_taps(width, height, size[1], size[0]))
     return _ViewPrior(inverse_depth=_on_gpu(stored.inverse_depth, torch.float32),
                       normal=_on_gpu(stored.normal, torch.float32),
                       mask=_on_gpu(stored.mask, torch.bool),
-                      gradient=_on_gpu(prior.gradient, torch.float32))
-
-
-def _prior_set_up(scene: Scene, settings: TrainSettings
-                  ) -> tuple[_Taps | None, torch.Tensor | None, tuple[float, ...]]:
-    """With a Prior_Set, which the scene's taps mark: the taps on the GPU, the rays and
-    depth_schedule(depth_weight_start, depth_weight_end, steps), planned from the
-    Planned_Iterations whether or not the Trainer stops early (depth-priors spec, Req 11.6).
-    With none: None, None and no Depth_Schedule."""
-    if scene.taps is None:
-        return None, None, ()
-    rates = depth_schedule(settings.depth_weight_start, settings.depth_weight_end,
-                           settings.steps)
-    return _taps_on_gpu(scene.taps), _rays(scene), rates
+                      trust=stored.weight, gradient=gradient, taps=taps)
 
 
 def _taps_on_gpu(taps: PriorTaps) -> _Taps:
@@ -407,16 +504,18 @@ def _strategy(settings: TrainSettings) -> MCMCStrategy:
                                                      settings.refine_stop_fraction))
 
 
-def _iterate(run: _Training, i: int, view: _View) -> None:
+def _iterate(run: _Training, i: int, view: _View) -> tuple[tuple[str, ...], list[float]]:
     """Iteration i, on `view`, working out the Loss_Terms that active_terms turns on, the
-    Erank_Start's rule included (Req 5.7; depth-priors spec, Req 13.14, 13.15)."""
+    Erank_Start's rule included (Req 5.7; depth-priors spec, Req 13.14, 13.15). Gives back the
+    names of the terms worked out and every term's value with the total last, for the
+    diagnostics."""
     on = active_terms(i, run.settings, run.has_priors, view.prior is not None)
     rgb, depth, info = _render(run, i, view, with_depth=view.prior is not None)
     fix = run.exposure[view.index]
-    corrected = rgb @ fix[:, :3].T + fix[:, 3]  # A·c + b at every pixel (Req 6.2)
+    corrected = (rgb @ fix[:, :3].T + fix[:, 3]).clamp(0, 1)
     target = view.pixels.float() / 255
     # The render gives a Rendered_Depth exactly on a Prior_View.
-    prior = None if depth is None else _prior_inputs(run, i, view, depth, on)
+    prior = None if depth is None else _prior_inputs(run, i, view, target, depth, on)
     inputs = _Inputs(corrected, target, view, run.params, run.settings, run.scene.extent, prior)
     terms, loss = _loss(run.table, inputs, on)
     # The loss has no gradient when no term was worked out, as when every weight is 0. Then the
@@ -424,14 +523,15 @@ def _iterate(run: _Training, i: int, view: _View) -> None:
     # splats as they are.
     if loss.requires_grad:
         loss.backward()
-    _check_finite(i, terms, loss)
+    values = _check_finite(i, terms, loss)
     for optimizer in (*run.optimizers.values(), run.exposure_optimizer):
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
     run.optimizers["means"].param_groups[0]["lr"] = run.rates[i + 1]  # Req 4.4
     run.strategy.step_post_backward(params=run.params, optimizers=run.optimizers,
                                     state=run.state, step=i, info=info,
-                                    lr=run.rates[i + 1])  # Req 4.10
+                                    lr=mcmc_noise_lr(run.rates[i + 1], run.scene.extent))
+    return on, values
 
 
 def _render(run: _Training, i: int, view: _View,
@@ -439,7 +539,7 @@ def _render(run: _Training, i: int, view: _View,
     """The render of `view` at Iteration i's SH_Degree, [H, W, 3], its Rendered_Depth, [H, W],
     when `with_depth` and else None, and the info the strategy gets (Req 4.1).
 
-    The classic mode, unpacked, at the Near_Plane and with no background, so a pixel no splat
+    The classic packed mode at the Near_Plane and with no background, so a pixel no splat
     covers renders black. With `with_depth`, on a Prior_View, it renders in gsplat's "RGB+ED"
     mode, whose last channel is the expected camera-space z: the accumulated depth over the
     pixel's alpha, which gsplat clamps below, so a pixel no splat covers has a depth of 0.
@@ -459,7 +559,7 @@ def _render(run: _Training, i: int, view: _View,
         height=run.scene.height,
         near_plane=run.scene.near_plane,
         sh_degree=sh_degree(i, run.settings.sh_degree_interval),
-        packed=False,
+        packed=True,
         rasterize_mode="classic",
         render_mode="RGB+ED" if with_depth else "RGB",
     )
@@ -468,34 +568,50 @@ def _render(run: _Training, i: int, view: _View,
     return colors[0, ..., :3], colors[0, ..., 3], info
 
 
-def _prior_inputs(run: _Training, i: int, view: _View, depth: torch.Tensor,
-                  on: tuple[str, ...]) -> _PriorInputs:
-    """The Prior_View `view`'s inputs to the Prior_Terms at Iteration i, from its Rendered_Depth
-    `depth` and the names `on` of the Loss_Terms that are on (depth-priors spec, Req 10.6, 10.7,
-    11.5, 11.7, 13.10).
-
-    prior_views' own functions run on the GPU's tensors: upscale scales the Prior up to the
-    Training_Size, its inverse_depth set to 1 outside the Prior_Pixels so no division there can
-    give an infinity, and its normal set to unit length with the safe step; prior_pixel_mask
-    gives the Prior_Pixels with the view's keep mask; and depth_weight gives the Depth_Weight at
-    Iteration i's Depth_Schedule value. The Normal_Render is made only when normal or
-    normal_consistency is on, and the Depth_Normals only when depth_normal or
-    normal_consistency is on.
-    """
-    prior = cast(_ViewPrior, view.prior)  # a Prior_View's record holds its Prior
-    taps = cast(_Taps, run.taps)  # a Prior_View means a Prior_Set, which has taps
-    pixels = prior_pixel_mask(prior.mask, view.keep, taps)
-    inverse_depth = torch.where(pixels, upscale(prior.inverse_depth, taps), 1.0)
-    normal, _long = _unit(upscale(prior.normal, taps))
-    weights = depth_weight(run.depth_rates[i], prior.gradient, run.settings, torch)
+def _prior_inputs(run: _Training, i: int, view: _View, target: torch.Tensor,
+                  depth: torch.Tensor, on: tuple[str, ...]) -> _PriorInputs:
+    """Prepare the sampled view's maps and rasterize normals on the requested cadence."""
+    prior = cast(_ViewPrior, view.prior)
+    schedule = run.depth_rates[i]
+    if prior.taps is None:
+        inverse_depth, normal, pixels = _site_maps(prior, view.keep, depth.shape)
+        weights = edge_weights(target, run.settings.depth_gradient_falloff, torch)
+    else:
+        pixels = prior_pixel_mask(prior.mask, view.keep, prior.taps)
+        inverse_depth = torch.where(pixels, upscale(prior.inverse_depth, prior.taps), 1.0)
+        normal, _ = _unit(upscale(prior.normal, prior.taps))
+        weights = depth_weight(schedule, prior.gradient, run.settings, torch)
     needed = frozenset(on)
     rendered, rendered_ok = (_normal_render(run, view) if needed & _READ_NORMAL_RENDER
                              else (None, None))
-    surface, surface_ok = (_depth_normals(depth, cast(torch.Tensor, run.rays))
+    surface, surface_ok = (_depth_normals(depth, cast(torch.Tensor, run.rays),
+                                          run.settings.legacy_prior_losses)
                            if needed & _READ_DEPTH_NORMALS else (None, None))
     return _PriorInputs(depth=depth, inverse_depth=inverse_depth, normal=normal, pixels=pixels,
-                        weights=weights, rendered=rendered, rendered_ok=rendered_ok,
+                        weights=weights, schedule=schedule, trust=prior.trust,
+                        rendered=rendered, rendered_ok=rendered_ok,
                         surface=surface, surface_ok=surface_ok)
+
+
+def _site_maps(prior: _ViewPrior, keep: torch.Tensor | None, size: torch.Size
+               ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """A site prior's inverse depth [H, W], unit normals [H, W, 3] and prior pixels [H, W] bool
+    at the render size `size`, (H, W).
+
+    The inverse depth, the three normal components and the mask go through one nearest-neighbour
+    resize together, so they stay aligned. torch's nearest rule takes input index
+    floor(x · in / out). A prior pixel has the scaled mask above 0.5, an inverse depth above 0 and,
+    when the view has a mask, isn't masked; the inverse depth is 0 everywhere else.
+    """
+    channels = torch.cat([prior.inverse_depth[None], prior.normal.permute(2, 0, 1),
+                          prior.mask[None].to(prior.inverse_depth.dtype)])
+    scaled = torch.nn.functional.interpolate(channels[None], size=tuple(size), mode="nearest")[0]
+    inverse = scaled[0]
+    normal, _ = _unit(scaled[1:4].permute(1, 2, 0))
+    pixels = (scaled[4] > 0.5) & (inverse > 0)
+    if keep is not None:
+        pixels = pixels & keep
+    return torch.where(pixels, inverse, 0.0), normal, pixels
 
 
 def _unit(vectors: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -547,7 +663,7 @@ def _normal_render(run: _Training, view: _View) -> tuple[torch.Tensor, torch.Ten
     safe unit step leaves at 0 and marks as having no length.
     """
     params = run.params
-    colors, _alphas, _info = rasterization(
+    colors, alphas, _info = rasterization(
         means=params["means"],
         quats=params["quats"],
         scales=torch.exp(params["scales"]),
@@ -559,15 +675,17 @@ def _normal_render(run: _Training, view: _View) -> tuple[torch.Tensor, torch.Ten
         height=run.scene.height,
         near_plane=run.scene.near_plane,
         sh_degree=None,
-        packed=False,
+        packed=True,
         rasterize_mode="classic",
         render_mode="RGB",
     )
-    return _unit(colors[0])
+    normals, nonzero = _unit(colors[0])
+    covered = alphas[0, ..., 0] > run.settings.normal_min_alpha
+    return normals, nonzero if run.settings.legacy_prior_losses else covered
 
 
-def _depth_normals(depth: torch.Tensor,
-                   rays: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _depth_normals(depth: torch.Tensor, rays: torch.Tensor,
+                   legacy: bool) -> tuple[torch.Tensor, torch.Tensor]:
     """The Depth_Normals of the Rendered_Depth `depth`, [H, W, 3] at unit length, and where
     there is one, [H, W] bool (depth-priors spec, Req 13.8).
 
@@ -590,8 +708,9 @@ def _depth_normals(depth: torch.Tensor,
     surface = torch.zeros_like(points)
     surface[1:-1, 1:-1] = unit
     found = torch.zeros_like(covered)
-    found[1:-1, 1:-1] = (long & covered[1:-1, 2:] & covered[1:-1, :-2] & covered[2:, 1:-1]
-                         & covered[:-2, 1:-1])
+    neighbours = (covered[1:-1, 2:] & covered[1:-1, :-2] & covered[2:, 1:-1]
+                  & covered[:-2, 1:-1])
+    found[1:-1, 1:-1] = neighbours & (long if legacy else covered[1:-1, 1:-1])
     return surface, found
 
 
@@ -619,7 +738,7 @@ def _loss(table: tuple[_Row, ...], inputs: _Inputs,
     return terms, loss
 
 
-def _check_finite(i: int, terms: Mapping[str, torch.Tensor], loss: torch.Tensor) -> None:
+def _check_finite(i: int, terms: Mapping[str, torch.Tensor], loss: torch.Tensor) -> list[float]:
     """Raise NonFiniteLoss when Iteration i's loss isn't finite, with the value of every term of
     the run's Loss_Table, the Prior_Terms included with a Prior_Set, and the total in its
     message (Req 4.16, A7; depth-priors spec, Req 13.16).
@@ -631,9 +750,10 @@ def _check_finite(i: int, terms: Mapping[str, torch.Tensor], loss: torch.Tensor)
     values = torch.stack([*terms.values(), loss]).tolist()
     if not math.isfinite(values[-1]):
         raise NonFiniteLoss(non_finite_message(i, dict(zip([*terms, "total"], values))))
+    return values
 
 
-def _result(run: _Training, steps_run: int) -> TrainResult:
+def _result(run: _Training, steps_run: int, diagnostics: dict[str, Any]) -> TrainResult:
     """The trained splats as float32 numpy arrays, read through params[...] because the strategy
     swaps the tensors, each view's Exposure_Fix as a (V, 3, 4) array, the Iterations run and the
     last one's SH_Degree, 0 when none ran (Req 4.17)."""
@@ -643,7 +763,7 @@ def _result(run: _Training, steps_run: int) -> TrainResult:
                     sh0=_on_cpu(params["sh0"]).reshape(-1, 3), sh_rest=_on_cpu(params["shN"]))
     last = sh_degree(steps_run - 1, run.settings.sh_degree_interval) if steps_run else 0
     return TrainResult(splats=splats, exposures=_on_cpu(run.exposure), steps_run=steps_run,
-                       sh_degree=last)
+                       sh_degree=last, diagnostics=diagnostics)
 
 
 # The Loss_Terms. Each takes the Iteration's _Inputs, whose Corrected_Render and Training_Image
@@ -655,13 +775,17 @@ def _l1(inputs: _Inputs) -> torch.Tensor:
 
 
 def _ssim(inputs: _Inputs) -> torch.Tensor:
-    """1 − the mean of fused-ssim's SSIM map, with "same" padding, over the kept pixels' 3
-    channels, once every Masked_Pixel is 0 in both images (Req 5.3, 5.4). Only img1, the
-    render, gets a gradient."""
-    img1 = _masked_channels_first(inputs.corrected, inputs.view)
-    img2 = _masked_channels_first(inputs.target, inputs.view)
-    ssim_map = FusedSSIMMap.apply(_C1, _C2, img1.contiguous(), img2.contiguous(), "same", True)
-    return 1 - _kept_mean(ssim_map[0].permute(1, 2, 0), inputs.view)
+    """The D-SSIM loss term of the corrected render against the training image.
+
+    Both images go channels-first, [1, 3, H, W], with the view's masked pixels 0 in both, so a
+    masked pixel matches itself. fused-ssim's map (11 × 11 Gaussian window, σ 1.5) with
+    C1 = 0.01² and C2 = 0.03², "same" padding and training mode on; the term is 1 − its mean
+    over every pixel.
+    """
+    render = _masked_channels_first(inputs.corrected, inputs.view).contiguous()
+    target = _masked_channels_first(inputs.target, inputs.view).contiguous()
+    similarity = FusedSSIMMap.apply(_C1, _C2, render, target, "same", True)
+    return 1 - similarity.mean()
 
 
 def _opacity_reg(inputs: _Inputs) -> torch.Tensor:
@@ -670,9 +794,9 @@ def _opacity_reg(inputs: _Inputs) -> torch.Tensor:
 
 
 def _scale_reg(inputs: _Inputs) -> torch.Tensor:
-    """The mean of every splat's three scales, the exponentials of its log scales, each divided by
-    the Scene_Extent (Req 5.5, D7)."""
-    return (torch.exp(inputs.params["scales"]) / inputs.extent).mean()
+    """Mean splat axis length in the configured units."""
+    scale = torch.exp(inputs.params["scales"]).mean()
+    return scale / inputs.extent if inputs.settings.normalize_scale_reg else scale
 
 
 def _erank(inputs: _Inputs) -> torch.Tensor:
@@ -681,15 +805,13 @@ def _erank(inputs: _Inputs) -> torch.Tensor:
     With s the splat's three scales, q = s² / Σ s², and log q is log_softmax(2 · log s), which is
     finite for any finite log scale. So q · log q is 0 where q underflows to 0, and so is its
     gradient. erank = exp(−Σ q log q) is at least 1, so erank − 1 + erank_epsilon is at least
-    erank_epsilon and its log is finite. The term is the mean over splats of
-    max(−log(erank − 1 + erank_epsilon), 0) + the splat's smallest scale divided by the
-    Scene_Extent (D7).
+    erank_epsilon and its log is finite.
     """
     log_scales = inputs.params["scales"]
     log_q = torch.log_softmax(2 * log_scales, dim=-1)
     erank = torch.exp(-(log_q.exp() * log_q).sum(dim=-1))
     penalty = torch.clamp(-torch.log(erank - 1 + inputs.settings.erank_epsilon), min=0)
-    return (penalty + torch.exp(log_scales).min(dim=-1).values / inputs.extent).mean()
+    return penalty.mean()
 
 
 # The Prior_Terms, written fresh from the depth-priors spec's Requirement 13 (Req 13.17). Each is
@@ -699,56 +821,58 @@ def _erank(inputs: _Inputs) -> torch.Tensor:
 # is on.
 
 def _depth(inputs: _Inputs) -> torch.Tensor:
-    """The mean over the Prior_Pixels of w · min(|1/z − ι| / ι, depth_error_cap), with w the
-    Depth_Weight, z the Rendered_Depth and ι the scaled-up inverse_depth, and the error counted
-    as depth_error_cap where z isn't above 0 (depth-priors spec, Req 13.5).
-
-    z is first made safe as 1 where it isn't above 0, and ι is 1 outside the Prior_Pixels, so no
-    division can give an infinity. The cap means a splat right in front of the camera adds at
-    most depth_error_cap and no gradient beyond it. The Depth_Weight is inside the term, so the
-    term goes into the loss as it is.
-    """
+    """Use absolute inverse-depth residuals or the legacy capped relative loss."""
     prior = _prior(inputs)
+    if not inputs.settings.legacy_prior_losses:
+        return prior.trust * site_depth_loss(
+            prior.depth, prior.inverse_depth, prior.pixels, prior.weights,
+            prior.schedule, inputs.settings.depth_weight_floor, torch)
     cap = inputs.settings.depth_error_cap
     covered = prior.depth > 0
     safe_depth = torch.where(covered, prior.depth, 1.0)
     error = (1 / safe_depth - prior.inverse_depth).abs() / prior.inverse_depth
     capped = torch.where(covered, torch.clamp(error, max=cap), cap)
-    return _pixel_mean(prior.weights * capped, prior.pixels)
+    return prior.trust * _pixel_mean(prior.weights * capped, prior.pixels)
 
 
 def _normal(inputs: _Inputs) -> torch.Tensor:
-    """The mean of 1 − n_r · n_p, the Normal_Render's dot product with the scaled-up prior
-    normal, over the Prior_Pixels where the Normal_Render's length is above 0 (depth-priors
-    spec, Req 13.4, 13.6)."""
+    """Mean angular error over prior pixels covered by the normal raster."""
     prior = _prior(inputs)
     rendered, rendered_ok = _made(prior.rendered), _made(prior.rendered_ok)
-    return _pixel_mean(1 - _dot(rendered, prior.normal), prior.pixels & rendered_ok)
+    return prior.trust * _pixel_mean(1 - _dot(rendered, prior.normal),
+                                     prior.pixels & rendered_ok)
 
 
 def _flatten(inputs: _Inputs) -> torch.Tensor:
-    """The mean over splats of the splat's smallest scale, the exponential of its log scale,
-    divided by the Scene_Extent, in units of the Scene_Extent like scale_reg (depth-priors spec,
-    Req 13.7, A6). It reads no prior, so with a Prior_Set it's on for every Training_Image."""
+    """Mean smallest axis divided by scene extent."""
     return (torch.exp(inputs.params["scales"]).min(dim=-1).values / inputs.extent).mean()
 
 
 def _depth_normal(inputs: _Inputs) -> torch.Tensor:
-    """The mean of 1 − n_d · n_p, the Depth_Normal's dot product with the scaled-up prior
-    normal, over the Prior_Pixels with a Depth_Normal (depth-priors spec, Req 13.9)."""
+    """Edge-weighted angular error between the depth surface and prior normals."""
     prior = _prior(inputs)
     surface, surface_ok = _made(prior.surface), _made(prior.surface_ok)
-    return _pixel_mean(1 - _dot(surface, prior.normal), prior.pixels & surface_ok)
+    selected = prior.pixels & surface_ok
+    error = 1 - _dot(surface, prior.normal)
+    if inputs.settings.legacy_prior_losses:
+        return prior.trust * _pixel_mean(error, selected)
+    return prior.trust * _weighted_mean(error, prior.weights * selected)
 
 
 def _normal_consistency(inputs: _Inputs) -> torch.Tensor:
-    """The mean of 1 − n_r · n_d, the Normal_Render's dot product with the Depth_Normal, over
-    the Prior_Pixels with a Depth_Normal where the Normal_Render's length is above 0
-    (depth-priors spec, Req 13.4, 13.10)."""
+    """Edge-weighted error between the splat normals and the rendered depth surface."""
     prior = _prior(inputs)
     rendered, rendered_ok = _made(prior.rendered), _made(prior.rendered_ok)
     surface, surface_ok = _made(prior.surface), _made(prior.surface_ok)
-    return _pixel_mean(1 - _dot(rendered, surface), prior.pixels & surface_ok & rendered_ok)
+    error = 1 - _dot(rendered, surface)
+    selected = surface_ok & rendered_ok
+    if inputs.settings.legacy_prior_losses:
+        return _pixel_mean(error, prior.pixels & selected)
+    return _weighted_mean(error, prior.weights * selected)
+
+
+def _weighted_mean(values: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    return (values * weights).sum() / weights.sum().clamp_min(1)
 
 
 _Term = Callable[[_Inputs], torch.Tensor]

@@ -19,7 +19,7 @@ Cameras_Step, the Depth_Step or the Train_Step without a Config of its own gets 
 spec, Req 9.11; cameras spec, Req 12.15; depth-priors spec, Req 8.8; training spec, Req 9.15).
 Its [cameras] is the real config's, read once, with min_placed_frames at 1 and every
 *_timeout_seconds at 60 on top (cameras spec, C5). set_cameras changes any of its keys, or leaves
-one out when given MISSING. [depth] holds DEPTH, the 8 real settings, and depth_text writes it
+one out when given MISSING. [depth] holds DEPTH, the 10 real settings, and depth_text writes it
 with its three empty Preset tables. It has [clean] and its three Preset tables too, from
 CLEAN_SHARED and CLEAN_PRESETS.
 
@@ -159,35 +159,11 @@ files = 2
 files = 3
 """
 
-# The test config's [frames] Shared_Settings: the real values, except that min_picks is 1 and both
-# timeouts are 60 s, so tiny clips pass. Each value has the TOML type it has in the real config.
-FRAMES = {
-    "score_width": 320,
-    "tonemap_npl": 100,
-    "tonemap_desat": 0.0,
-    "still_motion": 1.0,
-    "motion_window_seconds": 1,
-    "min_still_seconds": 2,
-    "blip_seconds": 0.5,
-    "jolt_ratio": 0.6,
-    "jolt_window_seconds": 1,
-    "mask_samples": 240,
-    "mask_ratio": 0.2,
-    "mask_min_coverage": 0.002,
-    "mask_max_coverage": 0.25,
-    "jpeg_quality": 95,
-    "long_edge": 1600,
-    "seconds_per_pick": 2,
-    "max_picks": 400,
-    "min_picks": 1,
-    "min_vcpus": 16,
-    "min_memory_gb": 16,
-    "ffmpeg_timeout_seconds": 60,
-    "ffprobe_timeout_seconds": 60,
-}
-
-# The test config's base_picks, the one Preset_Setting of [frames], for each Preset. They're tiny
-# for the same reason as min_picks.
+# Use the production frames settings with smaller budgets and timeouts for tiny clips.
+REAL_FRAMES = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["frames"]
+FRAMES = {**{key: value for key, value in REAL_FRAMES.items() if key not in PRESETS},
+          "min_picks": 1, "seconds_per_pick": 2, "ffmpeg_timeout_seconds": 60,
+          "ffprobe_timeout_seconds": 60}
 BASE_PICKS = {"fast": 2, "default": 3, "quality": 4}
 
 # The real config's [cameras] with its Preset tables, read once by path, because temp_config
@@ -227,18 +203,23 @@ DEPTH = {
     "fit_min_points": 10,
     "fit_miss_ratio": 3,
     "fit_max_median_error": 0.15,
+    "site_baseline_error": 0.05,
+    "site_baseline_ratio": 0.5,
     "min_gpu_memory_gb": 16,
 }
 
-# The test config's 50 [train] Shared_Settings: the real values (training spec, Req 9.2, and
+# The test config's [train] Shared_Settings: the real values (training spec, Req 9.2, and
 # depth-priors spec, Req 14.1 and 14.10). Each value has the TOML type it has in the real config.
 TRAIN = {
     "long_edge": 1600,
     "mask_threshold": 128,
-    "seed": 42,
+    "seed": 0,
     "sh_degree_interval": 1000,
     "scene_extent_factor": 1.1,
+    "scene_extent_outlier_factor": 5.0,
     "near_plane_factor": 0.03,
+    "near_plane_max_points": 20000,
+    "near_plane_max_cameras": 64,
     "start_opacity": 0.5,
     "start_scale_factor": 0.1,
     "start_scale_neighbours": 3,
@@ -256,6 +237,7 @@ TRAIN = {
     "ssim_weight": 0.2,
     "opacity_reg": 0.01,
     "scale_reg": 0.01,
+    "normalize_scale_reg": False,
     "erank_reg": 0.01,
     "erank_epsilon": 1e-5,
     "erank_start_fraction": 0.23333333333333334,
@@ -267,6 +249,7 @@ TRAIN = {
     "save_margin_minutes": 5,
     "gpu_memory_slack": 0.9,
     "plain_gradient": 0.02,
+    "legacy_prior_losses": False,
     "depth_gradient_falloff": 10,
     "depth_weight_start": 1.0,
     "depth_weight_end": 0.01,
@@ -275,12 +258,31 @@ TRAIN = {
     "normal_weight": 0.05,
     "normal_start_step": 3000,
     "normal_every": 4,
+    "normal_min_alpha": 0.5,
     "flatten_reg": 1.0,
     "depth_normal_weight": 0.05,
     "normal_consistency_weight": 0.015,
     "depth_normal_start_fraction": 0.23333333333333334,
-    "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
+    "dense_budget_divisor": 3,
+    "dense_use_camera_mask": True,
+    "dense_max_views": 96,
+    "dense_stride": 4,
+    "dense_sfm_radius": 20.0,
+    "dense_texture_radius": 3,
+    "dense_texture_norm": 0.04,
+    "dense_texture_below": 0.5,
+    "dense_agreement": 0.03,
+    "dense_neighbours": 2,
+    "dense_voxels_per_extent": 1000,
+    "dense_min_baseline": 0.0,
+    "final_prune": True,
+    "final_prune_fraction": 0.92,
+    "final_prune_opacity": 0.05,
+    "final_prune_export": True,
+    "diagnostics_every": 1000,
+    "holdout_every": 0,
+    "prune_check_views": 8,
     "min_vcpus": 4,
     "min_memory_gb": 32,
 }
@@ -301,8 +303,20 @@ CLEAN_SHARED: dict[str, object] = {
     "train_ply": "train.ply",
     "clean_ply": "clean.ply",
     "clean_sog": "clean.sog",
+    "frustum_filter": True,
+    "mask_threshold": 128,
     "min_seen_frames": 2,
-    "min_opacity": 0.005,  # real: 0, which turns the faint filter off. So its tests have faint ones.
+    "min_opacity": 0.005,
+    "ply_min_opacity": 0.0,  # keep legacy test input explicit
+    "crop_enabled": False,
+    "crop_min_cameras": 8,
+    "crop_stray_camera_factor": 5.0,
+    "crop_max_axis_miss": 0.35,
+    "crop_min_ahead_share": 0.9,
+    "crop_max_axis_condition": 100_000_000,
+    "crop_radius_factor": 3.0,
+    "crop_camera_margin": 1.2,
+    "crop_max_removed_fraction": 0.4,
     "faint_cube_divisions": 128,
     "faint_min_per_cube": 8,
     "faint_min_paint_share": 0.10,
@@ -314,17 +328,20 @@ CLEAN_SHARED: dict[str, object] = {
     "warn_kept_fraction": 0.5,
     "max_source_splats": 8_000_000,
     "max_workers": 1,  # real: 4. So the tests start no extra threads.
-    # real: 3600. So the real splat-transform run has a timeout, like every other subprocess in
+    # real: 300. So the real splat-transform run has a timeout, like every other subprocess in
     # the suite (Req 10.7).
     "splat_transform_timeout_seconds": 60,
+    "sog_min_opacity": 0.05,
+    "sog_budget_cube_divisions": 32,
+    "sog_projection_batch_splats": 131072,
 }
 # real: 3 bands in each Preset, and 10, 10 and 20 iterations. With 0, 1 and 3 bands, the
 # argument-list test sees a different band count for each Preset, and a test can reach the
 # Req 5.5 warning with a splat of fewer bands. 1 iteration keeps the real run quick.
 CLEAN_PRESETS: dict[str, dict[str, object]] = {
-    "fast": {"sog_sh_bands": 0, "sh_iterations": 1},
-    "default": {"sog_sh_bands": 1, "sh_iterations": 1},
-    "quality": {"sog_sh_bands": 3, "sh_iterations": 1},
+    "fast": {"sog_sh_bands": 0, "sh_iterations": 1, "sog_max_splats": 0, "sog_max_bytes": 0},
+    "default": {"sog_sh_bands": 1, "sh_iterations": 1, "sog_max_splats": 0, "sog_max_bytes": 0},
+    "quality": {"sog_sh_bands": 3, "sh_iterations": 1, "sog_max_splats": 0, "sog_max_bytes": 0},
 }
 
 
@@ -349,10 +366,11 @@ def frames_text(frames: Mapping[str, Any]) -> str:
     """
     shared = {**FRAMES, **{key: value for key, value in frames.items() if key != "base_picks"}}
     base_picks = {**BASE_PICKS, **frames.get("base_picks", {})}
-    return ("\n[frames]\n"
-            + "".join(f"{key} = {toml_value(value)}\n" for key, value in shared.items())
-            + "".join(f"\n[frames.{preset}]\nbase_picks = {toml_value(value)}\n"
-                      for preset, value in base_picks.items()))
+    return table_text("frames", shared) + "".join(
+        table_text(f"frames.{preset}", {
+            "base_picks": base_picks[preset],
+            "max_picks": REAL_FRAMES[preset]["max_picks"],
+        }) for preset in PRESETS)
 
 
 def table_text(name: str, values: Mapping[str, Any]) -> str:
@@ -389,6 +407,17 @@ def depth_text(depth: Mapping[str, Any]) -> str:
     return ("\n[depth]\n"
             + "".join(f"{key} = {toml_value(value)}\n" for key, value in shared.items())
             + "".join(f"\n[depth.{preset}]\n" for preset in BASE_PICKS))  # the three Presets
+
+
+def refine_text(changes: Mapping[str, Any] | None = None) -> str:
+    """[refine] and its three Preset tables as TOML: the real config's values, with each shared
+    key in `changes` set to its value, like {"enabled": False}."""
+    real = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["refine"]
+    shared = {**{key: value for key, value in real.items() if key not in PRESETS}, **(changes or {})}
+    lines = "".join(f"{key} = {toml_value(value)}\n" for key, value in shared.items())
+    presets = "".join(f"\n[refine.{preset}]\ntrain_reserve_minutes = {real[preset]['train_reserve_minutes']}\n"
+                      for preset in PRESETS)
+    return "\n[refine]\n" + lines + presets
 
 
 def train_text(train: Mapping[str, Any]) -> str:
@@ -447,7 +476,7 @@ def config_text(jobs_folder: Path, fail: Mapping[str, str] | None = None,
     fakes = "".join(STEP_TOML.format(name=name, fail=modes.get(name, "none"))
                     for name in STEP_NAMES)
     return (jobs + fakes + frames_text(frames or {}) + cameras_text(cameras or {})
-            + depth_text(depth or {}) + train_text(train or {}) + clean_toml(clean or {}))
+            + depth_text(depth or {}) + refine_text() + train_text(train or {}) + clean_toml(clean or {}))
 
 
 @pytest.fixture(autouse=True)
@@ -937,6 +966,9 @@ class FakeTools:
             raise self.error
         gate = FrameGate(plan.start, plan.end)
         inside = ((time, picture) for time, picture in self.pairs if gate.accept(time))
+        if plan.pick_times:
+            wanted = set(plan.pick_times)
+            inside = ((time, picture) for time, picture in inside if time in wanted)
         if failure is not None:
             frames, last_line = failure
             for time, picture in islice(inside, frames):
@@ -1005,7 +1037,7 @@ def fake_tools(monkeypatch: pytest.MonkeyPatch) -> type[FakeTools]:
 
 # COLMAP's camera model ids of the two Camera_Models, RADIAL and RADIAL_FISHEYE (cameras design,
 # F2, D19).
-COLMAP_MODEL_IDS = {"RADIAL": 3, "RADIAL_FISHEYE": 9}
+COLMAP_MODEL_IDS = {"RADIAL": 3, "OPENCV": 4, "OPENCV_FISHEYE": 5, "RADIAL_FISHEYE": 9}
 
 # The cameras table of a COLMAP 4.2.1 database, as its scene/database_sqlite.cc makes it (F12).
 # params holds the camera's parameters as little-endian doubles.
@@ -1201,8 +1233,7 @@ class FakeColmap:
     def _writers(self) -> dict[str, Callable[[ColmapRun], None]]:
         """What each run this stand-in knows writes when it exits with 0, by the run's name."""
         return {"feature_extractor": _extract,
-                "sequential_matcher_near": _match,
-                "sequential_matcher_far": _match,
+                "sequential_matcher": _match,
                 "view_graph_calibrator": lambda run: _calibrate(run, self.calibration),
                 "global_mapper": lambda run: _map(run, self.global_models, self.upside_down),
                 "mapper": lambda run: _map(run, self.incremental_models, self.upside_down),
@@ -1248,6 +1279,7 @@ def _extract(run: ColmapRun) -> None:
     """The fake feature_extractor: a database at --database_path whose cameras table holds one
     camera of --ImageReader.camera_model at the Pick_Size, as FakeColmap says."""
     width, height = _pick_size(Path(run.value("--image_path")))
+    model_id = COLMAP_MODEL_IDS[run.value("--ImageReader.camera_model")]
     if "--ImageReader.camera_params" in run.args:  # the Fisheye_Start, a focal prior (Req 3.4)
         params = tuple(map(float, run.value("--ImageReader.camera_params").split(",")))
         prior = 1
@@ -1255,7 +1287,8 @@ def _extract(run: ColmapRun) -> None:
         focal = float(run.value("--ImageReader.default_focal_length_factor")) * max(width, height)
         params = (focal, width / 2, height / 2, 0.0, 0.0)  # f, cx, cy, k1, k2 (F2)
         prior = 0
-    model_id = COLMAP_MODEL_IDS[run.value("--ImageReader.camera_model")]
+        if model_id == COLMAP_MODEL_IDS["OPENCV"]:
+            params = (focal, *params, 0.0, 0.0)
     with closing(sqlite3.connect(run.value("--database_path"))) as database, database:
         database.execute(CAMERAS_TABLE)
         database.execute("INSERT INTO cameras (model, width, height, params, prior_focal_length) "
@@ -1304,23 +1337,27 @@ def _map(run: ColmapRun, counts: Sequence[int] | None, upside_down: bool) -> Non
         raise ValueError(f"FakeColmap's {run.name} places {sum(counts)} Picks in its Models, but "
                          f"{folder} holds only {len(names)}.")
     width, height = _pick_size(folder)
+    with closing(sqlite3.connect(run.value("--database_path"))) as database:
+        (model_id,) = database.execute("SELECT model FROM cameras").fetchone()
     start = 0
     for number, count in enumerate(counts):
         write_model(output / str(number),
-                    _walk_model(names, range(start, start + count), width, height, upside_down))
+                    _walk_model(names, range(start, start + count), width, height, upside_down, model_id))
         start += count
 
 
 def _walk_model(names: Sequence[str], places: range, width: int, height: int,
-                upside_down: bool) -> Model:
+                upside_down: bool, model_id: int) -> Model:
     """The fake mappers' Model that places the Picks at `places` in `names`, the Picks of
     --image_path by name, at the Pick_Size `width` by `height`, as FakeColmap says. With
     `upside_down`, the camera at each odd place is upside down."""
     from splatpipe.cameras.model import POINT2D, TRACK_ELEMENT, Camera, Image, Model, Points
 
     focal = MAPPED_FOCAL * max(width, height)
-    camera = Camera(camera_id=1, model_id=COLMAP_MODEL_IDS["RADIAL"], width=width, height=height,
-                    params=(focal, width / 2, height / 2, *MAPPED_DISTORTION))
+    params = (focal, width / 2, height / 2, *MAPPED_DISTORTION)
+    if model_id in (COLMAP_MODEL_IDS["OPENCV"], COLMAP_MODEL_IDS["OPENCV_FISHEYE"]):
+        params = (focal, focal * 1.05, *params[1:], 0.0, 0.0)
+    camera = Camera(camera_id=1, model_id=model_id, width=width, height=height, params=params)
     tilt = math.radians(TILT_DEGREES)
     move = _matrix(_turn(TILT_AXIS, tilt))  # the level world into COLMAP's frame
     xyz = WALK_POINTS @ move.T + TILT_SHIFT
@@ -1408,9 +1445,13 @@ def _undistorted_camera(camera: Camera, keep_camera_model: bool) -> Camera:
     if keep_camera_model:
         return camera
     width, height = camera.width - UNDISTORTED_SHRINK, camera.height - UNDISTORTED_SHRINK
-    f, cx, cy = camera.params[:3]  # RADIAL and RADIAL_FISHEYE both start with these three (F2)
+    if camera.model_id in (COLMAP_MODEL_IDS["OPENCV"], COLMAP_MODEL_IDS["OPENCV_FISHEYE"]):
+        fx, fy, cx, cy = camera.params[:4]
+    else:
+        fx, cx, cy = camera.params[:3]
+        fy = fx
     return Camera(camera_id=camera.camera_id, model_id=PINHOLE_ID, width=width, height=height,
-                  params=(f, f, cx * width / camera.width, cy * height / camera.height))
+                  params=(fx, fy, cx * width / camera.width, cy * height / camera.height))
 
 
 def _read_picture(path: Path, flags: int) -> np.ndarray:
@@ -1470,6 +1511,8 @@ A10G_BYTES = 24_146_608_128
 
 # The splats whose opacity FakeGpu's nan_opacity makes NaN: the first one, or every one.
 NAN_SPLATS = {"one": slice(1), "every": slice(None)}
+# The logit FakeGpu's `faint` splats come back with: an opacity of 1%, below the Final_Prune's 5%.
+FAINT_LOGIT = float(np.log(0.01 / 0.99))
 
 
 class FakeGpu:
@@ -1496,14 +1539,17 @@ class FakeGpu:
 
     With `nearest_distances_error` or `train_error` set, that GPU call raises it once the call is
     recorded, like GpuOutOfMemory(812) or NonFiniteLoss(...). With `nan_opacity` set to "one",
-    train gives back the first splat with a NaN opacity, and with "every", every splat.
+    train gives back the first splat with a NaN opacity, and with "every", every splat. With
+    `faint` set to n, the first n splats come back at FAINT_LOGIT, an opacity of 1%, and
+    `diagnostics` is the TrainResult's diagnostics, none by default.
     """
 
     def __init__(self, info: GpuInfo | None = None, *, stop_after: int | None = None,
                  exposure: np.ndarray | None = None, peak_bytes: int = 0,
                  nearest_distances_error: Exception | None = None,
                  train_error: Exception | None = None,
-                 nan_opacity: Literal["one", "every"] | None = None) -> None:
+                 nan_opacity: Literal["one", "every"] | None = None, faint: int = 0,
+                 diagnostics: Mapping[str, Any] | None = None) -> None:
         from splatpipe.train.gpu_api import GpuInfo
 
         if info is None:
@@ -1515,6 +1561,8 @@ class FakeGpu:
         self.nearest_distances_error = nearest_distances_error
         self.train_error = train_error
         self.nan_opacity = nan_opacity
+        self.faint = faint
+        self.diagnostics = {} if diagnostics is None else dict(diagnostics)
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.scene: Scene | None = None
         self.start: Splats | None = None
@@ -1551,7 +1599,7 @@ class FakeGpu:
         steps_run = self._count(settings.steps, stop)
         last = sh_degree(steps_run - 1, settings.sh_degree_interval) if steps_run else 0
         return TrainResult(splats=self._splats(start), exposures=self._exposures(len(scene.views)),
-                           steps_run=steps_run, sh_degree=last)
+                           steps_run=steps_run, sh_degree=last, diagnostics=self.diagnostics)
 
     def peak_memory_bytes(self) -> int:
         """Record the call and give back peak_bytes."""
@@ -1577,6 +1625,7 @@ class FakeGpu:
                                    for item in fields(start)})
         if self.nan_opacity is not None:
             splats.opacity_logits[NAN_SPLATS[self.nan_opacity]] = np.nan
+        splats.opacity_logits[:self.faint] = FAINT_LOGIT
         return splats
 
     def _exposures(self, views: int) -> np.ndarray:

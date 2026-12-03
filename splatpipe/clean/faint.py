@@ -64,7 +64,7 @@ def log_paint(log_alpha: np.ndarray, top_two: np.ndarray) -> np.ndarray:
     return log_alpha
 
 
-def cube_groups(points: np.ndarray, s: CleanSettings) -> tuple[np.ndarray, np.ndarray]:
+def cube_groups(points: np.ndarray, s: CleanSettings, *, divisions: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """The rows of `points` sorted by Cube, and a bool array, True at each Cube's first one.
 
     `points` is the set's centres, an (n, 3) float64 array of finite values with n above 0. The
@@ -77,7 +77,7 @@ def cube_groups(points: np.ndarray, s: CleanSettings) -> tuple[np.ndarray, np.nd
        inside out can't give a negative one.
     3. When the Extent is 0, every Gaussian is in one Cube (Req 2.8, A12).
     4. The Cube_Edge is the Extent divided by faint_cube_divisions.
-    5. Each axis's Cube coordinate is floor((p - low) / edge), so a Cube holds its low face and
+    5. Each axis's Cube coordinate is floor(p / edge), so a Cube holds its low face and
        not its high face, and a centre outside the Trimmed_Box is in a Cube of the same size
        outside it (Req 2.7). When the edge is at most FLOAT32_HALF_STEP, the coordinate is the
        centre itself.
@@ -89,56 +89,38 @@ def cube_groups(points: np.ndarray, s: CleanSettings) -> tuple[np.ndarray, np.nd
         starts = np.zeros(len(points), dtype=bool)
         starts[0] = True
         return np.arange(len(points)), starts
-    return _groups(_cube_cells(points, low, extent, s.faint_cube_divisions))
+    return _groups(_cube_cells(points, extent, s.faint_cube_divisions if divisions is None else divisions))
 
 
 def faint_keep(points: np.ndarray, stored_opacity: np.ndarray, top_two: np.ndarray,
-               s: CleanSettings) -> np.ndarray:
-    """Which Gaussians the Faint_Filter keeps, as a bool array with one per row of `points`.
+               s: CleanSettings, *, min_opacity: float | None = None) -> np.ndarray:
+    """True for each Gaussian the Faint_Filter keeps: every one that isn't faint, and the faint
+    ones of each Cube that holds enough of them painting enough of it.
 
-    `points` is the set the filter was given, as from positions, so every centre is finite.
-    `stored_opacity` is that set's opacity as float64, and `top_two` the sum of each Gaussian's
-    two largest stored scales, in float64. None of the three is changed. Everything comes from
-    the whole set, before any Gaussian is dropped (Req 2.6):
-
-    1. An empty set gives an empty answer, because it has no Trimmed_Box (Req 2.10).
-    2. Each Gaussian's log Real_Opacity says whether it's a Faint_Gaussian. Every Gaussian that
-       isn't one is kept (Req 2.4).
-    3. With no Faint_Gaussian, every Gaussian is kept at once, and no Cubes are made.
-    4. The log Real_Opacity becomes the log Paint, in place, and the Gaussians go in Cubes.
-    5. In Cube order, each row gets its Cube's number, from 0 up.
-    6. Each Cube's Paints are divided by its largest one.
-    7. Each Cube's Cube_Paint, Faint_Paint and count of Faint_Gaussians are summed.
-    8. Each Cube that holds a Faint_Gaussian decides on all of them by the cube rule (Req 2.5,
-       2.9).
-    9. A Gaussian is kept when it isn't a Faint_Gaussian or its Cube keeps its Faint_Gaussians,
-       and the answers go back in the set's order.
-
-    Each array is freed once it's done with. Besides `order`, at most four arrays in Cube order,
-    each of one float64 or int64 a Gaussian, are alive at once.
+    The faint threshold is `min_opacity` when given, else s.min_opacity. None of the inputs is
+    changed.
     """
-    n = len(points)
-    if n == 0:
+    count = len(stored_opacity)
+    if count == 0:
         return np.zeros(0, dtype=bool)
-    la = log_opacity(stored_opacity)
-    faint = _faint_gaussians(la, s.min_opacity)
+    threshold = s.min_opacity if min_opacity is None else min_opacity
+    alpha_log = log_opacity(np.asarray(stored_opacity, dtype=np.float64))
+    faint = _faint_gaussians(alpha_log, threshold)
     if not faint.any():
-        return np.ones(n, dtype=bool)
-    lp = log_paint(la, top_two)  # la's own array, now the log Paint
+        return np.ones(count, dtype=bool)
+    paint_log = log_paint(alpha_log, np.asarray(top_two, dtype=np.float64))
+    del alpha_log  # log_paint worked in it, so it now holds the log Paints
+
     order, starts = cube_groups(points, s)
-    g = np.cumsum(starts)  # each sorted row's Cube, from 0 to m - 1
-    g -= 1
-    bounds = np.flatnonzero(starts)  # each Cube's first sorted row
-    del starts
-    paint = lp[order]
-    del la, lp
-    faint_s = faint[order]
-    del faint
-    _shift_to_paint(paint, g, bounds)
-    cube_keeps = _cube_keeps(paint, g, faint_s, len(bounds), s)
-    del paint, bounds
-    keep = np.empty(n, dtype=bool)
-    keep[order] = ~faint_s | cube_keeps[g]
+    cube_of_sorted = np.cumsum(starts) - 1
+    first_rows = np.flatnonzero(starts)
+    sorted_paint = paint_log[order]
+    _shift_to_paint(sorted_paint, cube_of_sorted, first_rows)
+    sorted_faint = faint[order]
+    cube_keeps = _cube_keeps(sorted_paint, cube_of_sorted, sorted_faint, len(first_rows), s)
+
+    keep = np.empty(count, dtype=bool)
+    keep[order] = ~sorted_faint | cube_keeps[cube_of_sorted]
     return keep
 
 
@@ -162,8 +144,7 @@ def _trimmed_box(points: np.ndarray, t: float) -> tuple[list[float], list[float]
     return low, high
 
 
-def _cube_cells(points: np.ndarray, low: list[float], extent: float,
-                divisions: int) -> np.ndarray:
+def _cube_cells(points: np.ndarray, extent: float, divisions: int) -> np.ndarray:
     """Each Gaussian's Cube coordinates, as a (3, n) float64 array with one row per axis.
 
     The Cube_Edge is extent / divisions. A count of HUGE_DIVISIONS or more skips the division,
@@ -173,8 +154,8 @@ def _cube_cells(points: np.ndarray, low: list[float], extent: float,
     Above FLOAT32_HALF_STEP, each row is made in place as p - low and then floor-divided by the
     edge in place, so no temporary array is made. numpy's floor division takes the exact
     remainder first, as Python's // does. The coordinate stays a float64 and is never cast to an
-    integer: p - low is at most 6.8e38 in size, so the quotient is below 2**279, far inside
-    float64 (Req 2.7, 2.11). A p - low far smaller than the edge can underflow in the division,
+    integer: p is at most 3.4e38 in size, so the quotient is below 2**279, far inside
+    float64 (Req 2.7, 2.11). A p far smaller than the edge can underflow in the division,
     which is right, so it runs inside np.errstate(under="ignore").
 
     At or below FLOAT32_HALF_STEP, the coordinate is the centre itself. Two different float32
@@ -187,10 +168,8 @@ def _cube_cells(points: np.ndarray, low: list[float], extent: float,
     if edge <= FLOAT32_HALF_STEP:
         np.copyto(cells, points.T)
         return cells
-    for axis in range(3):
-        np.subtract(points[:, axis], low[axis], out=cells[axis])
     with np.errstate(under="ignore"):
-        np.floor_divide(cells, edge, out=cells)
+        np.floor_divide(points.T, edge, out=cells)
     return cells
 
 

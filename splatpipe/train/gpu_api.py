@@ -29,9 +29,9 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 
@@ -67,6 +67,9 @@ class TrainResult:
     exposures: np.ndarray  # (V, 3, 4) float32: each Training_Image's Exposure_Fix [A | b]
     steps_run: int  # the Iterations run
     sh_degree: int  # the last Iteration's SH_Degree, 0 when none ran
+    # Plain JSON values for the Train_Record: prune.TrainDiagnostics.report() and the phase
+    # times. A GPU_Stand_In may give none.
+    diagnostics: Mapping[str, Any] = field(default_factory=dict)
 
 
 class Gpu(Protocol):

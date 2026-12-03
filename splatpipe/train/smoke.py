@@ -41,6 +41,7 @@ import numpy as np
 from splatpipe.config import Config, StepSettings
 from splatpipe.errors import PipelineError
 from splatpipe.train.colmap import Camera, ModelImage, SparseModel
+from splatpipe.train.evaluate import training_indices
 from splatpipe.train.files import TRAINED_SPLAT
 from splatpipe.train.gpu_api import (Gpu, GpuOutOfMemory, TrainResult, check_gpu,
                                      out_of_memory_failure)
@@ -150,7 +151,8 @@ def run_smoke_training(config: Config, sizes: SmokeSizes, scratch: Path, gpu: Gp
     scene = build_scene(model, pixels, width, height, settings)
     result = _train(gpu, model, scene, settings, preset)
     path = scratch / TRAINED_SPLAT
-    a, b = mean_exposure(result.exposures)
+    trained = list(training_indices([view.name for view in scene.views], settings.holdout_every))
+    a, b = mean_exposure(result.exposures[trained])
     write_ply(path, bake_exposure(result.splats, a, b))  # every splat, none dropped (Req 12.7)
     return _log_line(result, check_ply(path), settings)
 

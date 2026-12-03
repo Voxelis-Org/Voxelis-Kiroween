@@ -107,6 +107,21 @@ def test_check_undistorted_gives_the_pinhole_camera_of_a_good_model(tmp_path: Pa
     assert check_undistorted(undistorted_model((PINHOLE,), names), PLACED, images) == PINHOLE
 
 
+def test_check_undistorted_keeps_an_opencv_solves_unequal_fx_and_fy(tmp_path: Path) -> None:
+    images = undistorted_images(tmp_path, PLACED)
+    camera = replace(PINHOLE, params=(14.0, 14.7, 8.0, 6.0))
+    assert check_undistorted(undistorted_model((camera,), PLACED), PLACED, images) == camera
+
+
+@pytest.mark.parametrize("params", [(0.0, 14.0, 8.0, 6.0), (14.0, -1.0, 8.0, 6.0),
+                                    (14.0, 14.0, math.nan, 6.0), (math.inf, 14.0, 8.0, 6.0)])
+def test_check_undistorted_refuses_intrinsics_that_arent_finite_or_have_a_focal_of_0_or_less(
+        tmp_path: Path, params: tuple[float, ...]) -> None:
+    images = undistorted_images(tmp_path, PLACED)
+    model = undistorted_model((replace(PINHOLE, params=params),), PLACED)
+    assert "invalid intrinsics" in undistortion_refusal(model, images)
+
+
 def test_check_undistorted_refuses_two_cameras(tmp_path: Path) -> None:
     images = undistorted_images(tmp_path, PLACED)
     model = undistorted_model((PINHOLE, replace(PINHOLE, camera_id=2)), PLACED)

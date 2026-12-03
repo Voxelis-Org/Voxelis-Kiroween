@@ -1,66 +1,4 @@
-"""The Cameras_Step, which solves the cameras for the Picks that the Frames_Step wrote to
-work/frames/: where each Pick was taken from, and the one lens that every Pick shares.
-
-The step runs COLMAP 4.2.1 on the CPU, as the separate program colmap: feature_extractor on the
-Grey_Copies, sequential_matcher twice, view_graph_calibrator, global_mapper, the incremental
-mapper once when the global mapper gives up, and image_undistorter and
-image_undistorter_standalone to one PINHOLE camera. Then it levels and centres the scene with one
-rigid move, writes the levelled cameras and points to its Work_Folder, work/cameras/, for the
-Training_Step, and copies the levelled cameras to out/cameras.json for the Viewer. Its settings
-are in [cameras] in config.toml, and settings.py reads and checks them.
-
-The package is built like the Fake_Step and the Frames_Step. `work(step)` is the step's own code,
-which the Step_Runner calls once it has emptied work/cameras/, so no file of an earlier run is
-left there (Req 11.13). `run(job_id, preset=None, *, config=None)` runs the step through the
-Step_Runner and returns its Step_Report. `__main__.py` is the CLI,
-`uv run python -m splatpipe.cameras --job <id> [--preset <name>]` (Req 14.1, 14.2).
-
-`work` goes in this order:
-
-1. It removes an earlier out/cameras.json, before anything else, so a run that fails in the
-   step's own code leaves none (Req 11.10, A9).
-2. The settings, every one checked before the step reads frames.json (Req 12.8). Then the
-   Cap_Deadline, read once from SPLATPIPE_CAP_DEADLINE with read_cap_deadline, so a bad value
-   fails with that function's own message before frames.json is read or any COLMAP_Command runs
-   (Req 17.1, 17.2, C12). The step caps each COLMAP_Command's Time_Limit at the time left before
-   the Cap_Deadline as the command starts, with no cap when the variable isn't set (Req 17.3,
-   17.4, D17).
-3. The Frames_Contract: frames.json and the files it names, checked before any COLMAP_Command
-   runs (Req 1.1 to 1.4). The count picks goes in.
-4. COLMAP: when colmap isn't on the PATH, the step fails before any COLMAP_Command (Req 2.7).
-5. The folders colmap/, colmap/tmp/ and colmap/logs/, and the COLMAP_Commands' environment, with
-   TMPDIR and TMP in colmap/tmp/ (Req 2.2, C2). Every path is absolute.
-6. The solve, solve.py's state machine, from the Feature_Extraction to the Final_Model, read
-   whole (Req 2 to 7).
-7. The Undistortion of the Final_Model, checked (Req 8.1, 8.2). With mask_used, the Mask_Warp of
-   the Mask with the Final_Model's camera as the Final_Model holds it before the Undistortion,
-   and the Undistorted_Mask (Req 8.3 to 8.5).
-8. The Levelling. When it moves the scene, the whole Level_Move goes to every Pose and point at
-   once. When it keeps the COLMAP_Frame, the Levelled_Model is the Undistorted_Model as it is,
-   bit for bit, and the reason is a warning (Req 9, C10). The count levelled goes in. The highest
-   view ray can add a warning about missing ceiling coverage.
-9. The writes, in this order: the Training_Images, the Training_Masks with mask_used, the
-   Levelled_Model, solve.json, then out/cameras.json, last of all. When out/cameras.json can't
-   be written, solve.json is removed too, so a run that fails leaves neither (Req 11.1 to 11.9,
-   C6).
-
-Parts 7, 8 and 9 are timed as the stages undistortion, levelling and writing, like the solve's
-matching and mapping, and each COLMAP_Command's timing goes in as soon as the command returns, so
-a failed report holds what the step had found before it failed (Req 13.2, 13.3). Each count goes
-in as an int as soon as it's known (Req 13.1, 13.4). The step writes only inside work/cameras/
-and to out/cameras.json, where only the Step_Runner writes the report, and it leaves work/frames/
-as it is: COLMAP only reads from it (Req 1.7, 11.11). Every failure the requirements name is an
-ExpectedFailure (Req 14.10). An OSError while the step makes a folder or writes a file is the
-Req 11.12 failure, which names it and the reason.
-
-`work` reads the module constant TOOLS each time it's called, so a test that replaces the tools
-with monkeypatch reaches the step through run_step and the CLI. TOOLS.now is the clock the
-Cap_Deadline is read against, so a test can move the time (C16).
-
-From splatpipe, this file imports only splatpipe.errors, splatpipe.frames.files, splatpipe.step,
-splatpipe.train.deadline and the step's own modules. Every file in this package imports only the standard library, numpy,
-cv2 and splatpipe.
-"""
+"""Solve, undistort and level one shared camera for the picked video frames."""
 
 from __future__ import annotations
 
@@ -80,15 +18,18 @@ from splatpipe.cameras import commands, level, solve
 from splatpipe.cameras.colmap import (NOT_INSTALLED, PROGRAM, ColmapRun, Deadline, RunResult,
                                       colmap_env, run_colmap)
 from splatpipe.cameras.commands import Paths
+from splatpipe.cameras.diagnostics import (focal_diagnostics, model_diagnostics,
+                                            registration_diagnostics, report_registration)
 from splatpipe.cameras.frames_input import FramesInput, read_frames
 from splatpipe.cameras.level import Levelling, move_model, scene_of
 from splatpipe.cameras.model import Camera, Model, read_model, write_model
-from splatpipe.cameras.outputs import (VIEWER, copy_training_images, mean_reprojection_error,
+from splatpipe.cameras.outputs import (VIEWER, copy_training_images,
                                        solve_record, viewer_cameras, write_record,
                                        write_training_masks)
 from splatpipe.cameras.settings import CamerasSettings, read_settings
 from splatpipe.cameras.solve import Solved, run_or_fail
-from splatpipe.cameras.undistort import check_undistorted, mask_camera_line, read_warped_mask
+from splatpipe.cameras.undistort import (check_undistorted, mask_camera_line, normalize_pinhole,
+                                         read_warped_mask)
 from splatpipe.errors import LOOK_UP_WARNING, ExpectedFailure
 from splatpipe.frames.files import MASK
 # Config comes through splatpipe.step, as for the Fake_Step and the Frames_Step.
@@ -158,9 +99,13 @@ def work(step: StepContext) -> None:
     solved = solve.solve(step, tools.run, cfg, frames, paths, env, deadline=deadline)
     flow = _Flow(step=step, run=tools.run, cfg=cfg, frames=frames, paths=paths, env=env,
                  deadline=deadline)
+    coverage = registration_diagnostics(frames, set(solved.placed_names))
+    report_registration(step, coverage)
     undistorted, mask = _undistort(flow, solved)
+    diagnostics = model_diagnostics(step, solved.model, frames, cfg.covisibility_min_shared_points)
+    diagnostics |= focal_diagnostics(step, undistorted.cameras[0], cfg.max_focal_aspect_deviation)
     levelling, levelled = _levelling(flow, undistorted)
-    _write(flow, solved, levelling, levelled, mask)
+    _write(flow, solved, levelling, levelled, mask, {**coverage, **diagnostics})
 
 
 def _remove_earlier_viewer(path: Path) -> None:
@@ -198,7 +143,7 @@ def _undistort(flow: _Flow, solved: Solved) -> tuple[Model, np.ndarray | None]:
         run_or_fail(step, flow.run,
                     commands.image_undistorter(flow.cfg, paths, flow.env, solved.folder),
                     deadline=flow.deadline)
-        undistorted = read_model(paths.undistorted / _UNDISTORTED_MODEL)
+        undistorted = normalize_pinhole(read_model(paths.undistorted / _UNDISTORTED_MODEL))
         camera = check_undistorted(undistorted, solved.placed_names,
                                    paths.undistorted / _UNDISTORTED_IMAGES)
         mask: np.ndarray | None = None
@@ -263,16 +208,8 @@ def _levelling(flow: _Flow, undistorted: Model) -> tuple[Levelling, Model]:
 
 
 def _write(flow: _Flow, solved: Solved, levelling: Levelling, levelled: Model,
-           mask: np.ndarray | None) -> None:
-    """Write the step's files, timed as writing, in this order: the Training_Images, the
-    Training_Masks, the Levelled_Model, solve.json, then out/cameras.json, last of all (Req 11.2
-    to 11.9, A8).
-
-    The Training_Images and the Training_Masks take the Levelled_Model's image names, in its
-    order. `mask` is the Undistorted_Mask, or None without mask_used, which writes no masks/
-    (Req 11.4). When writing out/cameras.json fails, write_record has removed what it partly
-    wrote, and solve.json is removed too, so the failed run leaves neither (C6).
-    """
+           mask: np.ndarray | None, diagnostics: dict[str, Any]) -> None:
+    """Publish the undistorted scene and viewer cameras, with solve.json written last."""
     paths = flow.paths
     with flow.step.timed("writing"):
         names = [image.name for image in levelled.images]
@@ -280,8 +217,10 @@ def _write(flow: _Flow, solved: Solved, levelling: Levelling, levelled: Model,
         if mask is not None:  # with mask_used
             write_training_masks(paths.masks, mask, names)
         write_model(paths.sparse, levelled)
-        write_record(paths.record, solve_record(solved, levelling, flow.cfg.camera_model,
-                                                mean_reprojection_error(solved.model.points)))
+        record = solve_record(solved, levelling, flow.cfg.camera_model,
+                              diagnostics["mean_reprojection_error"])
+        record.update(diagnostics)
+        write_record(paths.record, record)
         try:
             write_record(paths.viewer, viewer_cameras(levelled, flow.frames.numbers,
                                                       levelling.levelled))

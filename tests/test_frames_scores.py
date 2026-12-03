@@ -25,33 +25,24 @@ def noise(height: int, width: int, seed: int) -> np.ndarray:
 
 
 def oracle_laplacian(frame: np.ndarray) -> np.ndarray:
-    """The 3 × 3 Laplacian of `frame`: each pixel's four neighbours minus 4 times the pixel.
-
-    The border is reflect-101 (dcb|abcd|cba), which is numpy's "reflect" pad.
-    """
-    padded = np.pad(frame.astype(np.int64), 1, mode="reflect")
-    return (padded[:-2, 1:-1] + padded[2:, 1:-1] + padded[1:-1, :-2] + padded[1:-1, 2:]
-            - 4 * padded[1:-1, 1:-1])
+    """A four-neighbour Laplacian where all four neighbours are in the image."""
+    f = frame.astype(np.int64)
+    return f[:-2, 1:-1] + f[2:, 1:-1] + f[1:-1, :-2] + f[1:-1, 2:] - 4 * f[1:-1, 1:-1]
 
 
 def columns(left: int, right: int) -> np.ndarray:
-    """A 2 × 2 frame whose left column is `left` and right column is `right`.
-
-    Its scores are easy to work out by hand. Its Contrast is |left − right| / 2. With reflect-101
-    borders, each pixel's left and right neighbours are both the other column's pixel, and the
-    pixels above and below it match it. So its Laplacian is ±2 × (right − left), and its
-    Sharpness is 4 × (right − left)².
-    """
-    return np.array([[left, right], [left, right]], dtype=np.uint8)
+    """Alternating columns with Laplacian values of ±2 times the level difference."""
+    return np.tile(np.array([left, right, left, right], dtype=np.uint8), (4, 1))
 
 
 # Sharpness (Req 3.2)
 
 @pytest.mark.parametrize(("height", "width"), [(2, 3), (5, 7), (12, 16)])
-def test_sharpness_is_the_variance_of_a_numpy_laplacian_with_reflect_101_borders(
+def test_sharpness_is_the_variance_of_a_numpy_laplacian_on_the_image_interior(
         height: int, width: int) -> None:
     frame = noise(height, width, seed=7)
-    expected = float(np.var(oracle_laplacian(frame)))
+    laplacian = oracle_laplacian(frame)
+    expected = float(laplacian.var()) if laplacian.size else 0
     assert sharpness(frame) == pytest.approx(expected, rel=1e-12)
 
 
@@ -95,8 +86,12 @@ def test_score_shape_is_score_width_wide_and_keeps_the_shape() -> None:
     assert score_shape(1920, 1080, 320) == (320, 180)
 
 
-def test_a_video_narrower_than_score_width_is_scaled_up_for_scoring() -> None:
-    assert score_shape(64, 48, 320) == (320, 240)
+def test_small_videos_arent_scaled_up_and_portrait_videos_are_score_width_wide() -> None:
+    # The score size: at most score_width wide, with an even height.
+    assert score_shape(64, 48, 320) == (64, 48)
+    assert score_shape(1080, 1920, 320) == (320, 568)
+    assert score_shape(3840, 2160, 320) == (320, 180)
+    assert score_shape(1000, 1, 320) == (320, 2)
 
 
 @pytest.mark.parametrize(("width", "height", "size"), [
@@ -180,8 +175,12 @@ def test_frame_sizes_keep_the_shape_and_never_grow_a_pick(
     **Validates: Requirements 3.1, 8.1**
     """
     score_w, score_h = score_shape(width, height, score_width)
-    assert score_w == score_width
-    assert_scaled_edge(score_h, Fraction(height * score_width, width))
+    # The score size: min(score_width, width) wide, and an even height of at least 2
+    # within 1 px of the height at the video's shape.
+    assert score_w == min(score_width, width)
+    assert score_h >= 2 and score_h % 2 == 0
+    exact = Fraction(height * score_w, width)
+    assert abs(score_h - exact) <= 1 or (score_h == 2 and exact < 2)
 
     pick_w, pick_h = pick_size(width, height, long_edge)
     video_long = max(width, height)
@@ -193,3 +192,40 @@ def test_frame_sizes_keep_the_shape_and_never_grow_a_pick(
     assert_scaled_edge(pick_h, Fraction(height * pick_long, video_long))
     if video_long <= long_edge:
         assert (pick_w, pick_h) == (width, height)
+
+
+# More coverage of sharpness and score_shape
+
+@pytest.mark.parametrize("shape", [(1, 1), (2, 9), (9, 2), (2, 2)])
+def test_a_frame_under_3_pixels_on_a_side_has_a_sharpness_of_0(shape: tuple[int, int]) -> None:
+    assert sharpness(noise(*shape, seed=3)) == 0.0
+
+
+def test_a_single_bright_pixel_gives_the_laplacians_variance_by_hand() -> None:
+    # A 3 × 3 interior of a 5 × 5 frame: the bright centre gives −400 and its four edge
+    # neighbours 100 each, the four corners 0. Mean 0, so the variance is (400² + 4·100²) / 9.
+    frame = np.zeros((5, 5), dtype=np.uint8)
+    frame[2, 2] = 100
+    assert sharpness(frame) == pytest.approx((400**2 + 4 * 100**2) / 9, rel=1e-12)
+
+
+def test_the_score_shape_of_a_small_video_and_its_rounding() -> None:
+    assert score_shape(200, 100, 320) == (200, 100)
+    # 320 × 1000 / 1920 / 2 = 83.33…, so the height is 166.
+    assert score_shape(1920, 1000, 320) == (320, 166)
+    # 1080 × 320 / 1920 / 2 = 90 exactly.
+    assert score_shape(1920, 1080, 320) == (320, 180)
+
+
+@given(arrays(np.uint8, st.tuples(st.integers(3, 12), st.integers(3, 16))))
+def test_sharpness_matches_the_oracle_and_ignores_orientation_and_brightness_shifts(
+        frame: np.ndarray) -> None:
+    expected = float(oracle_laplacian(frame).var())
+    assert sharpness(frame) == pytest.approx(expected, rel=1e-12, abs=1e-9)
+    # The Laplacian's kernel is symmetric, so a turned or mirrored frame scores the same.
+    assert sharpness(frame.T.copy()) == pytest.approx(expected, rel=1e-12, abs=1e-9)
+    assert sharpness(frame[::-1].copy()) == pytest.approx(expected, rel=1e-12, abs=1e-9)
+    # A constant shift that doesn't clip changes no Laplacian value.
+    if int(frame.max()) <= 200:
+        shifted = (frame + 55).astype(np.uint8)
+        assert sharpness(shifted) == pytest.approx(expected, rel=1e-12, abs=1e-9)

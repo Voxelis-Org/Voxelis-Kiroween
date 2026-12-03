@@ -402,3 +402,87 @@ def test_every_masked_pixel_is_left_out() -> None:
     found = prior_pixel_mask(edge, keep, taps)
     assert np.array_equal(found, oracle_prior_pixels(edge, keep, 7, 7))
     assert not found[~keep].any()
+
+
+# The site-prior losses' helpers: central gradients, edge weights and the site-prior depth loss.
+
+from hypothesis.extra.numpy import arrays  # noqa: E402
+
+from splatpipe.train.prior_views import (central_gradients, edge_weights,  # noqa: E402
+                                         site_depth_loss)
+
+GREYS = arrays(np.float64, st.tuples(st.integers(1, 6), st.integers(1, 6)),
+               elements=st.floats(0, 1))
+
+
+@given(GREYS)
+def test_central_gradients_match_clamped_differences_inside_and_are_0_on_the_border(grey) -> None:
+    across, down = central_gradients(grey)
+    assert across.shape == down.shape == grey.shape and across.dtype == grey.dtype
+    height, width = grey.shape
+    for row in range(height):
+        for column in range(width):
+            inside_across = 0 < column < width - 1
+            inside_down = 0 < row < height - 1
+            assert across[row, column] == (
+                (grey[row, column + 1] - grey[row, column - 1]) / 2 if inside_across else 0)
+            assert down[row, column] == (
+                (grey[row + 1, column] - grey[row - 1, column]) / 2 if inside_down else 0)
+
+
+def test_central_gradients_of_a_ramp_are_its_slope_inside() -> None:
+    ramp = np.add.outer(0.5 * np.arange(4), 0.25 * np.arange(5)).astype(np.float32)
+    across, down = central_gradients(ramp)
+    assert across.dtype == np.float32
+    np.testing.assert_array_equal(across[:, 1:-1], 0.25)
+    np.testing.assert_array_equal(down[1:-1], 0.5)
+    assert not across[:, [0, -1]].any() and not down[[0, -1]].any()
+
+
+@given(arrays(np.float32, (5, 6, 3), elements=st.floats(0, 1, width=32)),
+       st.floats(0, 50))
+def test_edge_weights_are_in_the_unit_range_and_1_on_the_border_corners(pixels, scale) -> None:
+    weights = edge_weights(pixels, scale)
+    assert weights.shape == (5, 6)
+    assert (weights > 0).all() and (weights <= 1).all()
+    assert weights[0, 0] == weights[-1, -1] == 1  # no gradient either way at a corner
+    np.testing.assert_allclose(edge_weights(np.full((4, 4, 3), 0.3, np.float32), scale), 1)
+
+
+DEPTHS = arrays(np.float64, (4, 5), elements=st.floats(0.05, 30))
+
+
+@given(rendered=DEPTHS, mask=arrays(bool, (4, 5)), weights=arrays(np.float64, (4, 5),
+                                                                   elements=st.floats(0, 1)),
+       schedule=st.floats(0, 1), floor=st.floats(0, 1))
+def test_the_site_depth_loss_is_0_for_a_render_on_the_prior_and_never_negative(
+        rendered, mask, weights, schedule, floor) -> None:
+    inverse = 1 / rendered
+    assert site_depth_loss(rendered, inverse, mask, weights, schedule, floor) == pytest.approx(
+        0, abs=1e-12)
+    farther = site_depth_loss(rendered * 2, inverse, mask, weights, schedule, floor)
+    assert farther >= 0
+    assert site_depth_loss(rendered * 2, inverse, np.zeros_like(mask), weights, schedule,
+                           floor) == 0
+
+
+@given(rendered=DEPTHS, prior=DEPTHS, weights=arrays(np.float64, (4, 5),
+                                                     elements=st.floats(0.01, 1)),
+       schedule=st.floats(0, 1), floor=st.floats(0, 1))
+def test_the_site_depth_loss_matches_its_formula_pixel_by_pixel(rendered, prior, weights,
+                                                                 schedule, floor) -> None:
+    mask = np.ones((4, 5), bool)
+    mask[0] = False
+    rendered = rendered.copy()
+    rendered[1, 1] = 0  # a pixel the render misses counts its whole prior inverse depth
+    total = picked = 0.0
+    for row in range(4):
+        for column in range(5):
+            weight = weights[row, column] * mask[row, column]
+            z = rendered[row, column]
+            mine = 1 / z if z > 0 else 0.0
+            error = abs(mine - 1 / prior[row, column]) * weight
+            total += max(floor * weights[row, column], schedule) * error
+            picked += weight
+    assert site_depth_loss(rendered, 1 / prior, mask, weights, schedule, floor) == pytest.approx(
+        total / max(picked, 1), rel=1e-9)

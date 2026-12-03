@@ -136,6 +136,13 @@ RECORD_FAULTS = [
     # Pick 4 again, whose file matches its number, so only the number given twice is wrong.
     pytest.param(put({"number": 4, "file": "000004.jpg"}, "picks", 5),
                  ("picks[5].number", "picks[4].number"), id="a number given twice"),
+    # A pick's capture time is optional, but when it's there it must be a time in seconds.
+    pytest.param(put(-1.0, "picks", 2, "seconds"), ("picks[2].seconds",),
+                 id="a negative capture time"),
+    pytest.param(put("2.0", "picks", 2, "seconds"), ("picks[2].seconds",),
+                 id="a capture time as text"),
+    pytest.param(put(True, "picks", 2, "seconds"), ("picks[2].seconds",),
+                 id="a bool for a capture time"),
 ]
 
 
@@ -180,6 +187,19 @@ def test_a_missing_mask_passes_when_mask_used_is_false(cameras_job: Callable[...
 
 # A good record (Req 1.6)
 
+def test_a_record_without_capture_times_gives_picks_with_no_seconds(
+        cameras_job: Callable[..., str]) -> None:
+    job_id = cameras_job(picks=3)
+    folder = frames_folder(job_id)
+
+    def forget_times(data: dict[str, Any]) -> None:
+        for entry in data["picks"]:
+            entry.pop("seconds", None)
+
+    change_record(folder, forget_times)
+    assert [pick.seconds for pick in read_frames(folder, job_id).picks] == [None, None, None]
+
+
 def test_a_good_record_gives_its_picks_in_its_order_and_each_files_pick_number(
         cameras_job: Callable[..., str]) -> None:
     job_id = cameras_job(picks=5, mask_used=True, width=20, height=10)
@@ -190,8 +210,11 @@ def test_a_good_record_gives_its_picks_in_its_order_and_each_files_pick_number(
         data["picks"] = [data["picks"][number] for number in order]  # entry k is Pick k
 
     change_record(folder, reorder)
+    seconds = {entry["number"]: entry["seconds"]
+               for entry in json.loads((folder / "frames.json").read_text())["picks"]}
     frames = read_frames(folder, job_id)
     assert frames == FramesInput(
         folder=folder, pick_width=20, pick_height=10, mask_used=True,
-        picks=tuple(Pick(number=number, file=f"{number:06d}.jpg") for number in order))
+        picks=tuple(Pick(number=number, file=f"{number:06d}.jpg", seconds=seconds[number])
+                    for number in order))
     assert frames.numbers == {f"{number:06d}.jpg": number for number in range(5)}

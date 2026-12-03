@@ -22,7 +22,8 @@ tmp_path with the environment that colmap_env gives the step's COLMAP runs, so T
 folder and glog's log files stay in tmp_path, and each gets a timeout of 60 s (Req 16.13). Then
 the test checks, on the SmokeSolve it gets back and the Job_Folder <tmp_path>/job/, that:
 
-- f, fx and fy are each within 2 % of 260 px, both written out here, and fx = fy (F18, D19);
+- f, fx and fy are each within 2 % of 260 px, both written out here. OPENCV solves fx and fy
+  separately, so they may differ a little;
 - the Work_Folder holds exactly colmap/, images/, masks/, sparse/ and solve.json, with a
   Training_Image in images/ for each Placed_Frame (Req 11.1);
 - sparse/ holds exactly the three Model_Files, which our Model_Reader reads as one PINHOLE camera
@@ -36,11 +37,12 @@ the test checks, on the SmokeSolve it gets back and the Job_Folder <tmp_path>/jo
 - masks/ holds one PNG per Placed_Frame at the camera's size, with only 0 and 255, and 0 over the
   painted corner where the Undistortion moved it, since it crops the Picks by a few pixels: at
   each pixel whose centre, taken through the Undistorted_Camera and then the Final_Model's
-  RADIAL camera from the COLMAP_Folder, with its one f and k1 and k2 on the radius, lies inside
-  the painted corner of a Pick (Req 8.4, 11.3, D19);
+  OPENCV camera from the COLMAP_Folder, with its fx, fy, k1, k2, p1 and p2, lies inside the
+  painted corner of a Pick (Req 8.4, 11.3);
 - the levelled cameras' mean up, each camera's Rᵀ(0, −1, 0), points along (0, −1, 0) within
-  1e-9. The true path is level and the cameras have no pitch or roll, so their mean up is the
-  true vertical, and their centres' heights spread by less than 2 % of the path's length, from
+  1e-9. The true path is level and the cameras' small pitch and roll wobble sums to 0, so their
+  mean up is close to the true vertical, and their centres' heights spread by less than 2 % of
+  the path's length, from
   the first Placed_Frame's centre to the last's. The Heading_Camera that solve.json names looks
   along +Z within 1e-9 once its view, Rᵀ(0, 0, 1), is flattened (Req 9.2, 9.4, 9.5);
 - out/cameras.json holds the camera of sparse/, levelled true, and each Placed_Frame in
@@ -147,26 +149,28 @@ def read_png(path: Path) -> np.ndarray:
 def painted_corner(undistorted: Camera, distorted: Camera) -> np.ndarray:
     """Which pixels of a Training_Mask show the corner painted into the Picks: a bool array of
     the height × width of `undistorted`, the Undistorted_Camera, true at each pixel whose centre
-    lies inside the corner in a Pick of `distorted`, the Final_Model's RADIAL camera.
+    lies inside the corner in a Pick of `distorted`, the Final_Model's OPENCV camera.
 
     The pixel centred at (u, v), with the top left pixel's centre at (0.5, 0.5), looks along
-    x = (u − cx) / fx and y = (v − cy) / fy through the PINHOLE camera. RADIAL's distortion, k1
-    and k2 on the radius, takes that to x (1 + k1 r² + k2 r⁴) and y (1 + k1 r² + k2 r⁴), with
-    r² = x² + y², and its one focal length f and its principal point then give the place in the
-    Pick (F2, D19). The corner is the Pick's top PAINTED_HEIGHT rows of its left PAINTED_WIDTH
+    x = (u − cx) / fx and y = (v − cy) / fy through the PINHOLE camera. OPENCV's distortion takes
+    that to x d + 2 p1 x y + p2 (r² + 2 x²) and y d + p1 (r² + 2 y²) + 2 p2 x y, with
+    d = 1 + k1 r² + k2 r⁴ and r² = x² + y², and its fx, fy and principal point then give the
+    place in the Pick (F2). The corner is the Pick's top PAINTED_HEIGHT rows of its left PAINTED_WIDTH
     columns. The Mask_Warp samples mask.png bilinearly at that place, so a pixel inside the
     corner takes at least a quarter of its value from the corner's 0s, and the threshold makes
     it 0. A pixel just outside may go either way.
     """
-    assert CAMERA_MODELS[distorted.model_id][0] == "RADIAL"
+    assert CAMERA_MODELS[distorted.model_id][0] == "OPENCV"
     fx, fy, cx, cy = undistorted.params
     u, v = np.meshgrid(np.arange(undistorted.width) + 0.5, np.arange(undistorted.height) + 0.5)
     x, y = (u - cx) / fx, (v - cy) / fy
-    focal, pick_cx, pick_cy, k1, k2 = distorted.params
+    pick_fx, pick_fy, pick_cx, pick_cy, k1, k2, p1, p2 = distorted.params
     r2 = x * x + y * y
     radial = 1 + k1 * r2 + k2 * r2 * r2
-    return ((focal * x * radial + pick_cx < PAINTED_WIDTH)
-            & (focal * y * radial + pick_cy < PAINTED_HEIGHT))
+    distorted_x = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+    distorted_y = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    return ((pick_fx * distorted_x + pick_cx < PAINTED_WIDTH)
+            & (pick_fy * distorted_y + pick_cy < PAINTED_HEIGHT))
 
 
 def rotation_of(image: Image) -> np.ndarray:
@@ -195,10 +199,10 @@ def test_the_cameras_smoke_check_places_the_smoke_picks_and_reads_back_the_level
     # The Option_Check, then the Smoke_Solve with the step's real TOOLS, so the real colmap, and
     # its checks, which raise a PipelineError when they fail (Req 18.4, 18.5).
     solve = smoke.run_cameras_smoke(config, SIZES, tmp_path, FIXED_ID).solve
-    # f, fx and fy are within FOCAL_SHARE of TRUE_FOCAL once more, and fx = fy (F18, D19).
+    # f, fx and fy are within FOCAL_SHARE of TRUE_FOCAL once more. OPENCV solves fx and fy
+    # separately, so they needn't be equal.
     for name, value in (("f", solve.focal), ("fx", solve.fx), ("fy", solve.fy)):
         assert abs(value - TRUE_FOCAL) <= FOCAL_SHARE * TRUE_FOCAL, (name, value)
-    assert solve.fx == solve.fy, (solve.fx, solve.fy)
     # The Work_Folder: exactly colmap/, images/, masks/, sparse/ and solve.json, since the Picks
     # use the Mask, with a Training_Image for each name in sparse/images.bin (Req 11.1).
     folder = tmp_path / "job"  # the Smoke_Solve's Job_Folder
@@ -246,8 +250,8 @@ def test_the_cameras_smoke_check_places_the_smoke_picks_and_reads_back_the_level
         assert np.unique(mask).tolist() == [0, 255], path
         assert not mask[painted].any(), path
     # The levelled cameras. Their mean up points along the World_Up. The true path is level and
-    # the cameras have no pitch or roll, so their mean up is the true vertical, and their
-    # centres, −Rᵀt, keep to one height, up to HEIGHT_SPREAD of the path's length from the first
+    # the cameras' pitch and roll wobble sums to 0, so their mean up is near the true vertical,
+    # and their centres, −Rᵀt, keep to one height, up to HEIGHT_SPREAD of the path's length from the first
     # Placed_Frame's centre to the last's. The Heading_Camera that solve.json names has its view
     # along +Z once the part along the World_Up is taken away (Req 9.2, 9.4, 9.5).
     assert record["levelled"] is True, record["level_reason"]
