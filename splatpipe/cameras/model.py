@@ -221,6 +221,12 @@ def decode_points(data: bytes, path: Path) -> Points:
                   errors=np.array(errors, dtype="<f8"), tracks=tuple(tracks))
 
 
+def read_cameras(path: Path) -> tuple[Camera, ...]:
+    """The cameras of the cameras.bin at `path`. A missing or broken file is the Req 10.4
+    failure."""
+    return decode_cameras(_read(path), path)
+
+
 def read_images(path: Path) -> tuple[Image, ...]:
     """The images of the images.bin at `path`, which are exactly the images its Model registers
     (F3). A missing or broken file is the Req 10.4 failure."""

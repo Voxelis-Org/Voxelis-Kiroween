@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 import pytest
 
-from conftest import CAMERAS, FIXED_ID, FRAMES, NEAR_OVERLAP
+from conftest import CAMERAS, FIXED_ID, FRAMES, NEAR_OVERLAP, SECOND_MAPPED_FOCAL
 from splatpipe.cameras import smoke
 from splatpipe.cameras.colmap import ColmapRun, RunResult, exit_text, last_error_line
 from splatpipe.cameras.frames_input import Pick, read_frames
@@ -327,6 +327,23 @@ def test_run_smoke_solve_gives_the_numbers_of_the_files_it_read_and_writes_only_
     assert solve.fx == solve.fy
     # Every COLMAP run had the Smoke_Solve's Time_Limit.
     assert {run.timeout_seconds for run in fake.runs} == {SIZES.timeout_seconds}
+
+
+def test_with_the_second_pass_the_smoke_solve_reads_f_from_the_second_passs_model(
+        tmp_path: Path, fake_colmap: Any, set_cameras: Any) -> None:
+    """D23: solve.json's second_pass sends the Smoke_Solve's f to colmap/global_second_pass/,
+    whose fake Models have SECOND_MAPPED_FOCAL, so the first pass's f would show."""
+    set_cameras(focal_second_pass=True)
+    fake_colmap(global_models=(SIZES.frames,))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    solve = run_smoke_solve(load_config(), SIZES, scratch, FIXED_ID)
+    work = (scratch / JOB).resolve() / "work" / "cameras"
+    record = read_json(work / "solve.json")
+    assert (record["mapper"], record["second_pass"]) == ("global", True)
+    folder = work / "colmap" / "global_second_pass" / str(record["final_model"])
+    (final,) = read_model(folder).cameras
+    assert solve.focal == final.params[0] == SECOND_MAPPED_FOCAL * max(SIZES.width, SIZES.height)
 
 
 def test_run_smoke_solve_passes_a_cameras_step_failure_up_with_the_steps_own_message(

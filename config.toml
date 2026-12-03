@@ -321,6 +321,8 @@ far_overlap = 10
 min_placed_frames = 20
 # Smallest share of the picks the solved cameras must place, from 0 to 1.
 min_placed_share = 0.5
+# Solve twice: the second global mapper starts from the first's final focal length, trusted, because view_graph_calibrator's focal can start it far off. false solves once.
+focal_second_pass = true
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.

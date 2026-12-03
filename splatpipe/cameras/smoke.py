@@ -510,13 +510,17 @@ def _found(step: StepContext) -> SmokeSolve:
     """What the Smoke_Solve found, from its report counts and the files the step wrote (C19).
 
     f is params[0] of the camera in the cameras.bin of the Model that solve.json names,
-    colmap/global/<final_model>/ or colmap/incremental/<final_model>/, and fx and fy are
-    params[0] and params[1] of the Levelled_Model's PINHOLE camera in sparse/cameras.bin.
+    colmap/global/<final_model>/, colmap/global_second_pass/<final_model>/ when its second_pass
+    is true (D23), or colmap/incremental/<final_model>/, and fx and fy are params[0] and
+    params[1] of the Levelled_Model's PINHOLE camera in sparse/cameras.bin.
     """
     paths = Paths.of(step.work_folder, step.job.folder / "work" / _FRAMES, step.out_folder)
     record = read_json(paths.record)
     mapper = record["mapper"]
-    models = paths.global_models if mapper == "global" else paths.incremental_models
+    if record["second_pass"]:
+        models = paths.second_global_models
+    else:
+        models = paths.global_models if mapper == "global" else paths.incremental_models
     final = read_model(models / str(record["final_model"])).cameras[0]
     pinhole = read_model(paths.sparse).cameras[0]
     return SmokeSolve(folder=step.job.folder, picks=step.counts["picks"],

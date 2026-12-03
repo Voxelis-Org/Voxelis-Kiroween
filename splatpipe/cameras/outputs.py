@@ -112,7 +112,8 @@ def solve_record(solved: Solved, levelling: Levelling, camera_model: str,
 
     `solved` is what the solve flow found, `levelling` what the Levelling gave, `camera_model`
     the Camera_Model, and `mean_error` the Final_Model's mean_reprojection_error. The Models of
-    the run that made the Final_Model are in number order. The Level_Move x' = R x + T gives R as
+    the run that made the Final_Model, the Second_Pass's when second_pass is true, are in number
+    order. The Level_Move x' = R x + T gives R as
     a list of 3 rows and T as a list of 3, which are the identity and zeros when the Levelling
     kept the COLMAP_Frame.
     """
@@ -122,6 +123,7 @@ def solve_record(solved: Solved, levelling: Levelling, camera_model: str,
         "calibration_ran": bool(solved.calibration_ran),
         "calibration_failure": _text_or_none(solved.calibration_failure),
         "mapper": str(solved.mapper),
+        "second_pass": bool(solved.second_pass),
         "fallback_reason": _text_or_none(solved.fallback_reason),
         "models": [{"number": int(model.number), "placed_frames": int(model.placed)}
                    for model in sorted(solved.models, key=lambda model: model.number)],

@@ -185,8 +185,14 @@ stateDiagram-v2
     Calibrate --> IncrementalMap: Failed_Calibration
     GlobalMap --> ChooseGlobal: exit 0
     GlobalMap --> IncrementalMap: non-zero exit
-    ChooseGlobal --> Solved: Kept_Model passes the Placed_Check
+    ChooseGlobal --> Solved: Kept_Model passes, with no Second_Pass
+    ChooseGlobal --> SecondCalibrate: Kept_Model passes, focal_second_pass, OPENCV or RADIAL
     ChooseGlobal --> IncrementalMap: no Model, or the Kept_Model fails
+    SecondCalibrate --> SecondMap: exit 0, on the Second_Pass_Copy
+    SecondCalibrate --> Solved: non-zero exit, from the first Global_Run
+    SecondMap --> ChooseSecond: exit 0
+    SecondMap --> Solved: non-zero exit, from the first Global_Run
+    ChooseSecond --> Solved: from the Second_Pass when its Kept_Model passes, else the first
     IncrementalMap --> ChooseIncremental: exit 0
     IncrementalMap --> Failed: non-zero exit
     ChooseIncremental --> Solved: Kept_Model passes the Placed_Check
@@ -204,7 +210,10 @@ Not drawn: a Timeout in any state goes to Failed (Req 2.8, 17.6), and so does a 
 | FarMatch | `sequential_matcher_far` | The same, then Calibrate for `"RADIAL"`, or GlobalMap on the Database with the Req 5.3 warning for `"RADIAL_FISHEYE"`. |
 | Calibrate | the copy, then `view_graph_calibrator` on it | Timeout: Failed. Non-zero exit, rejected camera or no pairs: the Req 5.5 warning, then IncrementalMap. Worked: GlobalMap on the Calibration_Copy. |
 | GlobalMap | `global_mapper` | Timeout: Failed. Non-zero exit: the Req 6.7 warning, then IncrementalMap. 0: ChooseGlobal. |
-| ChooseGlobal | reads `colmap/global/` | No Model, or a Kept_Model that fails the Placed_Check: the Req 6.7 warning, then IncrementalMap. Otherwise: Solved, from the global mapper. |
+| ChooseGlobal | reads `colmap/global/` | No Model, or a Kept_Model that fails the Placed_Check: the Req 6.7 warning, then IncrementalMap. Otherwise: SecondCalibrate with `focal_second_pass` for `"OPENCV"` and `"RADIAL"`, else Solved, from the global mapper. |
+| SecondCalibrate | the Second_Pass_Copy with `set_focal`, then `view_graph_calibrator_second_pass` on it (D23) | Timeout: Failed. Non-zero exit: the Req 6.15 warning, then Solved from the first Global_Run. 0: SecondMap. |
+| SecondMap | `global_mapper_second_pass` on the Second_Pass_Copy, into `colmap/global_second_pass/` | Timeout: Failed. Non-zero exit: the Req 6.15 warning, then Solved from the first Global_Run. 0: ChooseSecond. |
+| ChooseSecond | reads `colmap/global_second_pass/` | A Kept_Model that passes: Solved, from the Second_Pass. No Model, or one that fails: the Req 6.15 warning, then Solved from the first Global_Run. |
 | IncrementalMap | `mapper` on the Database | Timeout: Failed. Non-zero exit: Failed (Req 6.10). 0: ChooseIncremental. |
 | ChooseIncremental | reads `colmap/incremental/` | A Kept_Model that passes: Solved, from the incremental mapper. No Model counts 0 Placed_Frames (Req 6.11), so it and a failing Kept_Model are the Placed_Failure (Req 7.2). |
 
@@ -409,7 +418,9 @@ class Paths:
     logs: Path                   # colmap/logs/
     database: Path               # colmap/database.db
     calibrated: Path             # colmap/database_calibrated.db, the Calibration_Copy
+    second_pass: Path            # colmap/database_second_pass.db, the Second_Pass_Copy (D23)
     global_models: Path          # colmap/global/
+    second_global_models: Path   # colmap/global_second_pass/, the Second_Pass's Models (D23)
     incremental_models: Path     # colmap/incremental/
     undistorted: Path            # colmap/undistorted/
     mask_camera: Path            # colmap/mask_camera.txt
@@ -444,7 +455,9 @@ def image_undistorter_standalone(cfg: CamerasSettings, paths: Paths, env: Mappin
 | `sequential_matcher(far=False)` | `sequential_matcher_near` | `--database_path` the Database | `--FeatureMatching.type SIFT_BRUTEFORCE`, `--FeatureMatching.use_gpu 0`, `--SequentialMatching.loop_detection 0`, `--SequentialMatching.quadratic_overlap 0` | `--SequentialMatching.overlap` from `near_overlap` (Req 4.1). |
 | `sequential_matcher(far=True)` | `sequential_matcher_far` | the same | the same, with `--SequentialMatching.quadratic_overlap 1` | `--SequentialMatching.overlap` from `far_overlap` (Req 4.2). |
 | `view_graph_calibrator` | `view_graph_calibrator` | `--database_path` the Calibration_Copy | none | |
+| `view_graph_calibrator(second_pass=True)` | `view_graph_calibrator_second_pass` | `--database_path` the Second_Pass_Copy | none | (D23) |
 | `global_mapper` | `global_mapper` | `--database_path` as given, `--image_path` `work/frames/images`, `--output_path` `colmap/global` | `--GlobalMapper.gp_use_gpu 0`, `--GlobalMapper.ba_ceres_use_gpu 0`, `--GlobalMapper.ba_backend CERES` | |
+| `global_mapper(second_pass=True)` | `global_mapper_second_pass` | the same, with `--output_path` `colmap/global_second_pass` | the same | (D23) |
 | `mapper` | `mapper` | `--database_path` the Database, `--image_path` `work/frames/images`, `--output_path` `colmap/incremental` | `--Mapper.ba_use_gpu 0`, `--Mapper.ba_local_backend CERES`, `--Mapper.ba_global_backend CERES` | |
 | `image_undistorter` | `image_undistorter` | `--image_path` `work/frames/images`, `--input_path` the Final_Model's folder, `--output_path` `colmap/undistorted` | `--output_type COLMAP` | |
 | `image_undistorter_standalone` | `image_undistorter_standalone` | `--image_path` `work/frames`, `--input_file` `colmap/mask_camera.txt`, `--output_path` `colmap/mask_undistorted` | none | |
@@ -465,11 +478,13 @@ class DatabaseCamera:
 
 def copy_database(source: Path, target: Path) -> None
 def read_camera(path: Path) -> DatabaseCamera
+def set_focal(path: Path, fx: float, fy: float) -> None
 def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | None
 ```
 
 - **`copy_database`** opens `source` and `target` with `sqlite3.connect` and copies with `source.backup(target)` (C1). It runs after the Far_Match_Run has exited, so no COLMAP process has the Database open (Req 2.11). A `sqlite3.Error` or `OSError` is the Req 11.12 failure naming the Calibration_Copy.
 - **`read_camera`** runs `SELECT camera_id, model, width, height, params, prior_focal_length FROM cameras` (F12). Anything but exactly one row, or a database that can't be read, fails, naming the file and saying to check that COLMAP 4.2.1 is installed and to run the step again. The step gives every Pick one camera, so one row is the only right answer.
+- **`set_focal`** readies the Second_Pass_Copy (D23): it reads the one camera, builds its params as 0s, puts `fx` and `fy` at OPENCV's places 0 and 1, or `fx` at RADIAL's place 0, keeps cx and cy at their places, and writes the blob back as little-endian doubles with `prior_focal_length` 1, in one transaction. Any other camera model is a `ValueError`, a bug, because only OPENCV and RADIAL have a Second_Pass. A `sqlite3.Error` is the Req 11.12 failure naming the file.
 - **`calibration_failure`** is pure: `"found no image pairs to calibrate"` when `after.prior_focal_length` is false, `"rejected its focal length estimate and kept the starting one"` when f, `params[0]`, is bit for bit the same as `before`'s, and `None` when the Calibration worked (O5, F17).
 
 ### solve.py
@@ -522,6 +537,8 @@ def solve(report: Report, run: Callable[[ColmapRun], RunResult], cfg: CamerasSet
      2. For `"RADIAL_FISHEYE"`: the Req 5.3 warning, and the Global_Run reads the Database (Req 6.2, O9).
      3. `paths.global_models.mkdir()`, then `run_timed` the Global_Run. A non-zero exit gives the reason `"stopped with <exit_text> (<last line>)"` (Req 6.3). An exit of 0 lists `model_counts(paths.global_models, frames.numbers)`: none gives `"wrote no model"` (Req 6.4), and a Kept_Model under `placed_needed` gives `"placed only <k> of the <n> picks in its best model, fewer than the <needed> the step needs"` (Req 6.5). With a reason, the Req 6.7 warning and the Fallback.
      4. The Fallback: `paths.incremental_models.mkdir()`, then `run_timed` the Incremental_Run on the Database (Req 6.6). A non-zero exit fails with the Req 6.10 message. An exit of 0 lists its Models, and none counts 0 Placed_Frames (Req 6.11).
+     4a. The Second_Pass (Req 6.13 to 6.16, D23), with `focal_second_pass`, for `"OPENCV"` and `"RADIAL"`, after a Global_Run that passed: the first Kept_Model's fx and fy from its `cameras.bin`, OPENCV's `params[0]` and `params[1]` or RADIAL's `params[0]` twice; `copy_database(paths.database, paths.second_pass)`; `set_focal`; then `run_timed` the Second_Pass's Calibration. A non-zero exit gives the warning "The second pass's focal length calibration `<reason>`, so the first pass's cameras were kept." and keeps the first Global_Run's Models. Otherwise `paths.second_global_models.mkdir()` and the Second_Pass's Global_Run, with the Global_Run's three ways to give up, each with the warning "The second pass's global mapper `<reason>`, so the first pass's cameras were kept." When its Kept_Model passes, its Models make the Final_Model and `Solved.second_pass` is true.
+     4b. When each Global_Run returns, its pass's counts go in, under `first_pass_` or `second_pass_`: `calibrated_focal_px`, the pass's Calibration copy's `params[0]` after the Calibration, when one ran; `invalid_pairs`, `colmap.first_invalid_pairs` of its Command_Log, when it finds the line; and `placed_frames` and `final_focal_px`, the Kept_Model's Placed_Frames and its camera's `params[0]`, when the run wrote a Model. Each focal length is rounded to a whole pixel, and one that isn't finite and 0 or more isn't added.
      5. Adds `fallback_ran`, `kept_from_global`, `models_found` and `placed_frames` for the run that made the Final_Model (Req 6.9, 13.1). A Kept_Model that fails the Placed_Check, or no Model, raises the Placed_Failure (Req 7.2, 7.3), before any Undistortion.
      6. Reads the Final_Model whole with `read_model` and adds `points3d`.
 - Each COLMAP_Command runs at most once and only after the one before has returned (Req 2.11, 2.12). Nothing is retried.
@@ -532,6 +549,7 @@ The warnings, with the values filled in:
 - Req 5.3: "The camera model is RADIAL_FISHEYE, so the focal length calibration was skipped, because COLMAP's view_graph_calibrator only fits pinhole cameras. The fisheye camera starts from fisheye_fov_degrees = `<θ>` in [cameras]."
 - Req 5.5: "The focal length calibration `<reason>`, so the global mapper didn't run and the incremental mapper ran instead."
 - Req 6.7: "The global mapper `<reason>`, so the incremental mapper ran instead."
+- Req 6.15: "The second pass's focal length calibration `<reason>`, so the first pass's cameras were kept." or "The second pass's global mapper `<reason>`, so the first pass's cameras were kept."
 
 ### model.py
 
@@ -787,12 +805,16 @@ work/cameras/
       sequential_matcher_far.log
       view_graph_calibrator.log        OPENCV and RADIAL only
       global_mapper.log                unless the Calibration failed
+      view_graph_calibrator_second_pass.log  only when the Second_Pass ran
+      global_mapper_second_pass.log    only when the Second_Pass's Calibration worked
       mapper.log                       only when the Fallback ran
       image_undistorter.log
       image_undistorter_standalone.log only with mask_used
     database.db                        the Database
     database_calibrated.db             the Calibration_Copy, OPENCV and RADIAL only
+    database_second_pass.db            the Second_Pass_Copy, only when the Second_Pass ran
     global/                            the Global_Run's output: 0/, 1/, ... and project.ini
+    global_second_pass/                the Second_Pass's Global_Run's output, when it ran
     incremental/                       the Incremental_Run's output, only when the Fallback ran
     undistorted/                       the Undistortion's output
       images/000000.jpg ...            the warped Colour_Picks
@@ -870,6 +892,7 @@ Points are in increasing `point3D_id` order. A point record is 51 bytes plus 8 p
   "calibration_ran": true,
   "calibration_failure": null,
   "mapper": "global",
+  "second_pass": true,
   "fallback_reason": null,
   "models": [{"number": 0, "placed_frames": 118}, {"number": 1, "placed_frames": 4}],
   "final_model": 0,
@@ -890,8 +913,9 @@ Points are in increasing `point3D_id` order. A point record is 51 bytes plus 8 p
 | `calibration_ran` | Whether the Calibration ran: `false` for `"RADIAL_FISHEYE"`. | 11.7 |
 | `calibration_failure` | Why the Calibration was a Failed_Calibration, like `"rejected its focal length estimate and kept the starting one"`, else `null`. | 11.7 |
 | `mapper` | Which mapper made the Final_Model: `"global"` or `"incremental"`. | 11.7 |
+| `second_pass` | Whether the Final_Model came from the Second_Pass, in `colmap/global_second_pass/`. | 11.7, D23 |
 | `fallback_reason` | Why the Fallback ran: the Failed_Calibration's reason or the Global_Run's, as in the warning. `null` when it didn't run. | 11.7 |
-| `models` | Each Model of the run that made the Final_Model, in number order: `number` and `placed_frames`. | 11.7 |
+| `models` | Each Model of the run that made the Final_Model, the Second_Pass's when `second_pass` is true, in number order: `number` and `placed_frames`. | 11.7 |
 | `final_model` | The Final_Model's number. | 11.7 |
 | `mean_reprojection_error` | The mean of the Final_Model's point errors that aren't -1, in pixels, `null` with none. | 11.7 |
 | `levelled` | Whether the Levelling moved the scene. | 11.7 |
@@ -941,13 +965,17 @@ The Step_Runner's ordinary report at `out/reports/cameras.json` (Req 13.6). Its 
 | `counts.fallback_ran` | 1 when the Fallback ran, else 0. |
 | `counts.kept_from_global` | 1 when the Final_Model came from the Global_Run, 0 when it came from the Incremental_Run. |
 | `counts.levelled` | 1 when the Levelling moved the scene, 0 when it kept the COLMAP_Frame. |
-| `timings.feature_extractor`, `timings.sequential_matcher_near`, `timings.sequential_matcher_far`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.mapper`, `timings.image_undistorter`, `timings.image_undistorter_standalone` | Each COLMAP_Command that ran, in seconds, also when it failed or ran past its Time_Limit. |
+| `counts.first_pass_calibrated_focal_px`, `counts.second_pass_calibrated_focal_px` | The pass's Calibration copy's fx, or f, after its Calibration, in whole pixels, when one ran (D23). |
+| `counts.first_pass_invalid_pairs`, `counts.second_pass_invalid_pairs` | N of the first "Marked N image pairs as invalid" line of the pass's Global_Run's Command_Log, when it has one (D23). |
+| `counts.first_pass_placed_frames`, `counts.second_pass_placed_frames` | The Placed_Frames of the pass's Kept_Model, when its Global_Run wrote a Model (D23). |
+| `counts.first_pass_final_focal_px`, `counts.second_pass_final_focal_px` | That Kept_Model's fx, or f, in whole pixels (D23). |
+| `timings.feature_extractor`, `timings.sequential_matcher_near`, `timings.sequential_matcher_far`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.view_graph_calibrator_second_pass`, `timings.global_mapper_second_pass`, `timings.mapper`, `timings.image_undistorter`, `timings.image_undistorter_standalone` | Each COLMAP_Command that ran, in seconds, also when it failed or ran past its Time_Limit. |
 | `timings.matching` | Both Match_Runs. |
-| `timings.mapping` | The Calibration_Copy, the Calibration, the mappers, choosing the Final_Model and reading it. |
+| `timings.mapping` | The Calibration_Copy, the Calibration, the mappers, the Second_Pass, choosing the Final_Model and reading it. |
 | `timings.undistortion` | The Undistortion, its checks, the Mask_Warp and the Undistorted_Mask. |
 | `timings.levelling` | Working out and applying the Level_Move. |
 | `timings.writing` | The Training_Images, the Training_Masks, the Levelled_Model, the Solve_Record and the Viewer_Cameras. |
-| `warnings` | The Req 5.3, 5.5, 6.7, 9.3, 9.7, 9.10 and 9.12 warnings, when they apply. |
+| `warnings` | The Req 5.3, 5.5, 6.7, 6.15, 9.3, 9.7, 9.10 and 9.12 warnings, when they apply. |
 
 The mean reprojection error, the Level_Move and the reasons are in `solve.json`, because the report's counts are whole numbers (A8).
 
@@ -968,6 +996,8 @@ far_overlap = 10
 min_placed_frames = 20
 # Smallest share of the picks the solved cameras must place, from 0 to 1.
 min_placed_share = 0.5
+# Solve twice: the second global mapper starts from the first's final focal length, trusted, because view_graph_calibrator's focal can start it far off. false solves once.
+focal_second_pass = true
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.

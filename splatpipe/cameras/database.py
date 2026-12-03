@@ -22,6 +22,11 @@ image pairs and when it rejects its focal length estimate (F11). So after an exi
 compares the Calibration_Copy's camera with the Database's, which reads what the Calibration did
 to the camera rather than its log text (O5, Req 5.4).
 
+set_focal readies the Second_Pass_Copy, a second copy of the Database (D23): it gives the camera
+the first pass's final focal lengths, trusted, keeps its principal point and sets its distortion
+to 0, so the Second_Pass's view_graph_calibrator holds that focal length and only refits the
+pairs with it.
+
 From splatpipe, this module imports only splatpipe.errors.
 """
 
@@ -40,6 +45,10 @@ from splatpipe.errors import ExpectedFailure
 _SELECT_CAMERAS = ("SELECT camera_id, model, width, height, params, prior_focal_length "
                    "FROM cameras")
 _DOUBLES = np.dtype("<f8")  # the params blob holds one little-endian double per parameter
+# Where RADIAL and OPENCV keep their focal lengths and their principal point in their params, by
+# COLMAP's model id (F2): RADIAL's f, cx, cy, k1, k2, and OPENCV's fx, fy, cx, cy, k1, k2, p1, p2.
+_FOCAL_PLACES = {3: (0,), 4: (0, 1)}
+_PRINCIPAL_PLACES = {3: (1, 2), 4: (2, 3)}
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,38 @@ def read_camera(path: Path) -> DatabaseCamera:
     return DatabaseCamera(camera_id=camera_id, model_id=model_id, width=width, height=height,
                           params=tuple(np.frombuffer(params, dtype=_DOUBLES).tolist()),
                           prior_focal_length=bool(prior_focal_length))
+
+
+def set_focal(path: Path, fx: float, fy: float) -> None:
+    """Give the one camera of the COLMAP database `path`, the Second_Pass_Copy, the focal lengths
+    `fx` and `fy`, trusted, keep its principal point and set every distortion parameter to 0
+    (D23).
+
+    OPENCV's fx and fy take `fx` and `fy`, and RADIAL's one f takes `fx`. The params blob is
+    written back as little-endian doubles in the model's order, and prior_focal_length becomes 1,
+    so view_graph_calibrator holds the focal lengths as they are. A camera of any other model is a
+    bug, because the Second_Pass runs only for OPENCV and RADIAL. A database that can't be
+    changed is the Req 11.12 failure, naming the file and the reason.
+    """
+    camera = read_camera(path)
+    if camera.model_id not in _FOCAL_PLACES:
+        raise ValueError(f"set_focal takes a RADIAL or OPENCV camera, not COLMAP's model "
+                         f"{camera.model_id}.")
+    params = [0.0] * len(camera.params)  # every distortion parameter 0
+    for place, value in zip(_FOCAL_PLACES[camera.model_id], (fx, fy)):
+        params[place] = value
+    for place in _PRINCIPAL_PLACES[camera.model_id]:
+        params[place] = camera.params[place]
+    blob = np.array(params, dtype=_DOUBLES).tobytes()
+    try:
+        with closing(_open_existing(path)) as database, database:
+            database.execute("UPDATE cameras SET params = ?, prior_focal_length = 1 "
+                             "WHERE camera_id = ?", (blob, camera.camera_id))
+    except sqlite3.Error as error:
+        raise ExpectedFailure(
+            f"The COLMAP database {path} couldn't be changed for the second pass of the camera "
+            f"solve ({_reason(error)}). Free some space on the disk, or check that you can write "
+            f"to {path.parent}, then run the step again.") from error
 
 
 def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | None:

@@ -96,9 +96,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from conftest import ColmapOption  # an option of options.md, as the colmap_options oracle sorts it
+from conftest import MARKED_INVALID  # the global mapper's line for the pairs it cuts (D23)
 from splatpipe.cameras import commands, smoke
-from splatpipe.cameras.colmap import (ColmapRun, capped, colmap_env, exit_text, last_error_line,
-                                      run_colmap)
+from splatpipe.cameras.colmap import (ColmapRun, capped, colmap_env, exit_text,
+                                      first_invalid_pairs, last_error_line, run_colmap)
 from splatpipe.cameras.commands import Paths, fisheye_start, format_value
 from splatpipe.cameras.frames_input import FramesInput, Pick
 from splatpipe.cameras.settings import CamerasSettings, read_settings
@@ -509,6 +510,7 @@ OWN_ROWS: tuple[tuple[st.SearchStrategy[Any], tuple[str, ...]], ...] = (
     (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames", "min_vcpus",
                      "min_memory_gb")),
     (ZERO_TO_1, ("min_placed_share", "axis_point_min_front_share")),
+    (BOOL, ("focal_second_pass",)),
     (ABOVE_0_AT_MOST_1, ("up_agreement", "axis_point_min_eigen_share")),
     (ABOVE_0_BELOW_90, ("heading_min_degrees",)),
     (DEGREES_0_TO_180, ("min_highest_ray_degrees",)),
@@ -802,6 +804,31 @@ def keyed_run(tmp_path: Path) -> ColmapRun:
     return run
 
 
+def test_the_second_pass_runs_are_the_first_passs_on_its_own_copy_and_folder(
+        tmp_path: Path) -> None:
+    """D23: the Second_Pass's Calibration and Global_Run have the first pass's command lines with
+    the Second_Pass_Copy in place of the Calibration_Copy and colmap/global_second_pass/ in place
+    of colmap/global/, their own names and Command_Logs, and the same Time_Limits."""
+    job = tmp_path / "job"
+    paths = Paths.of(job / "work" / "cameras", job / "work" / "frames", job / "out")
+    assert paths.second_pass == paths.colmap / "database_second_pass.db"
+    assert paths.second_global_models == paths.colmap / "global_second_pass"
+    cfg = real_settings("default")
+    env = colmap_env(paths.tmp, {"PATH": "/usr/bin:/bin"})
+    swapped = {str(paths.calibrated): str(paths.second_pass),
+               str(paths.global_models): str(paths.second_global_models)}
+    pairs = [(commands.view_graph_calibrator(cfg, paths, env),
+              commands.view_graph_calibrator(cfg, paths, env, second_pass=True)),
+             (commands.global_mapper(cfg, paths, env, paths.calibrated),
+              commands.global_mapper(cfg, paths, env, paths.second_pass, second_pass=True))]
+    for first, second in pairs:
+        assert second.name == f"{first.name}_second_pass"
+        assert second.log == paths.logs / f"{first.name}_second_pass.log"
+        assert second.args == tuple(swapped.get(word, word) for word in first.args)
+        assert (second.command, second.timeout_seconds, second.timeout_key) == (
+            first.command, first.timeout_seconds, first.timeout_key)
+
+
 def test_capped_gives_the_run_as_it_is_with_no_cap_deadline(tmp_path: Path) -> None:
     run = keyed_run(tmp_path)
     assert capped(run, None, CAP_DEADLINE) == run  # with no Cap_Deadline, the time is never read
@@ -1059,6 +1086,20 @@ def test_last_error_line_stops_at_a_crashs_stack_trace_and_gives_the_failed_chec
 @pytest.mark.parametrize("log", ["", "\n  \n"], ids=["no lines", "only empty lines"])
 def test_last_error_line_of_an_empty_log_is_empty(log: str) -> None:
     assert last_error_line(io.StringIO(log)) == ""
+
+
+def test_first_invalid_pairs_gives_the_count_of_the_first_marked_line_or_none() -> None:
+    """D23: the global mapper logs a MARKED_INVALID line each time its rotation averaging cuts
+    pairs, first over the whole view graph, then for each component, and the first one counts."""
+    lines = ["I20261202 22:38:17.790000  3978 global_pipeline.cc:280] Running rotation averaging",
+             MARKED_INVALID.format(count=223),
+             "I20261202 22:38:17.804414  3978 global_pipeline.cc:302] Found 1 connected "
+             "component(s) after rotation filtering",
+             MARKED_INVALID.format(count=211), MARKED_INVALID.format(count=0)]
+    assert first_invalid_pairs(lines) == 223
+    assert first_invalid_pairs(lines[2:]) == 211
+    assert first_invalid_pairs([lines[0], lines[2]]) is None
+    assert first_invalid_pairs([]) is None
 
 
 @pytest.mark.parametrize(("code", "text"), [

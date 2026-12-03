@@ -2,12 +2,14 @@
 work/frames/: where each Pick was taken from, and the one lens that every Pick shares.
 
 The step runs COLMAP 4.2.1 on the CPU, as the separate program colmap: feature_extractor on the
-Grey_Copies, sequential_matcher twice, view_graph_calibrator, global_mapper, the incremental
-mapper once when the global mapper gives up, and image_undistorter and
-image_undistorter_standalone to one PINHOLE camera. Then it levels and centres the scene with one
-rigid move, writes the levelled cameras and points to its Work_Folder, work/cameras/, for the
-Training_Step, and copies the levelled cameras to out/cameras.json for the Viewer. Its settings
-are in [cameras] in config.toml, and settings.py reads and checks them.
+Grey_Copies, sequential_matcher twice, view_graph_calibrator, global_mapper, with
+focal_second_pass view_graph_calibrator and global_mapper once more from the first pass's final
+focal length, the incremental mapper once when the global mapper gives up, and
+image_undistorter and image_undistorter_standalone to one PINHOLE camera. Then it levels and
+centres the scene with one rigid move, writes the levelled cameras and points to its
+Work_Folder, work/cameras/, for the Training_Step, and copies the levelled cameras to
+out/cameras.json for the Viewer. Its settings are in [cameras] in config.toml, and settings.py
+reads and checks them.
 
 The package is built like the Fake_Step and the Frames_Step. `work(step)` is the step's own code,
 which the Step_Runner calls once it has emptied work/cameras/, so no file of an earlier run is
