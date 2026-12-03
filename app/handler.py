@@ -46,8 +46,8 @@ from app.errors import (BAD_REQUEST, FORBIDDEN, NOT_FOUND, SERVER, TOO_LARGE, Pu
 from app.limits import is_stopped, stop_line
 from app.showcase import (FOOTAGE_LICENCES, ShowcaseEntry, add_entry, check_entry, check_layout,
                           check_order, check_settings, check_view, entry_key, featured_entry,
-                          licence_line, list_entries, read_entry, remove_entry, set_featured,
-                          settings_of, settings_text, shown_entries, update_entry)
+                          licence_line, list_entries, public_splat, read_entry, remove_entry,
+                          set_featured, settings_of, settings_text, shown_entries, update_entry)
 from app.statuses import DONE, FINAL, JobView, job_view, list_jobs, may_see, out_prefix, status_text
 from app.web import Deps, Request, Response
 from cloud.aws import aws_setting, s3_origin
@@ -516,10 +516,28 @@ def _whole_field(fields: Mapping[str, str], name: str) -> int | None:
 
 def owner_showcase(ctx: Ctx) -> Response:
     session = _owner(ctx)
-    wc = ctx.deps.website
-    entries = [(entry, settings_of(entry, wc)) for entry in list_entries(ctx.deps.aws)]
+    deps, wc = ctx.deps, ctx.deps.website
+    stack_for(deps)
+    entries = [(entry, settings_of(entry, wc), _splat_in_use(ctx, entry.job_id))
+               for entry in list_entries(deps.aws)]
     return html_response(pages.owner_showcase_page(entries, csrf=session.csrf,
                                                    licences=FOOTAGE_LICENCES, wc=wc))
+
+
+def _splat_in_use(ctx: Ctx, job_id: str) -> str | None:
+    """The file in out/ the entry's public page serves, or None when its Job can't be public."""
+    return _public_splat_of(ctx, job_id)[1]
+
+
+def _public_splat_of(ctx: Ctx, job_id: str) -> tuple[JobView, str | None]:
+    """The Job's view and the file in out/ a shown entry of it serves, or None when the Job can't
+    be public. The public routes and the showcase manager both choose with this."""
+    deps = ctx.deps
+    view = job_view(deps.aws, job_id, None, deps.config, deps.website, ctx.now, timings=False)
+    if view.status not in DONE or not view.preset:
+        return view, None
+    clean_sog = deps.config.step_settings("clean", view.preset)["clean_sog"]
+    return view, public_splat(view, clean_sog, deps.website)
 
 
 def owner_add(ctx: Ctx) -> Response:
@@ -597,17 +615,14 @@ def _public_entry(ctx: Ctx) -> ShowcaseEntry:
     return entry
 
 
-def _public_view(ctx: Ctx) -> tuple[ShowcaseEntry, JobView]:
+def _public_view(ctx: Ctx) -> tuple[ShowcaseEntry, JobView, str]:
+    """The shown entry, its Job's view and the splat its public page serves, or the 404."""
     entry = _public_entry(ctx)
-    deps = ctx.deps
-    stack_for(deps)
-    view = job_view(deps.aws, entry.job_id, None, deps.config, deps.website, ctx.now,
-                    timings=False)
-    if view.status not in DONE or not view.preset:
+    stack_for(ctx.deps)
+    view, splat = _public_splat_of(ctx, entry.job_id)
+    if splat is None:
         raise not_found()
-    if view.result_file != deps.config.step_settings("clean", view.preset)["clean_sog"]:
-        raise not_found()
-    return entry, view
+    return entry, view, splat
 
 
 def _found(location: str, cache: str) -> Response:
@@ -629,28 +644,29 @@ def showcase_featured(ctx: Ctx) -> Response:
 
 
 def showcase_entry(ctx: Ctx) -> Response:
-    entry, view = _public_view(ctx)
+    entry, view, splat = _public_view(ctx)
+    wc = ctx.deps.website
     ctx.viewer_page = True
     base = f"/showcase/{entry.job_id}"
+    # The page's splat address stays clean.sog whichever file in out/ it redirects to.
     page = pages.stage_page(title=entry.title, credit=licence_line(entry), base=f"{base}/viewer",
                             splat_url=f"{base}/clean.sog",
                             cameras_url=f"{base}/cameras.json" if view.has_cameras else None,
-                            settings_url=f"{base}/settings.json",
-                            site=ctx.deps.website.public_site)
+                            settings_url=f"{base}/settings.json", site=wc.public_site,
+                            note=wc.showcase_sog_note if splat == wc.showcase_sog else None)
     return html_response(page)
 
 
 def showcase_splat(ctx: Ctx) -> Response:
-    entry, view = _public_view(ctx)
+    entry, _, splat = _public_view(ctx)
     wc = ctx.deps.website
-    assert view.result_file is not None
-    link = ctx.deps.aws.s3_download_link(out_prefix(entry.job_id) + view.result_file, None,
+    link = ctx.deps.aws.s3_download_link(out_prefix(entry.job_id) + splat, None,
                                          wc.showcase_link_seconds)
     return _found(link, f"public, max-age={wc.showcase_cache_seconds}")
 
 
 def showcase_cameras(ctx: Ctx) -> Response:
-    entry, view = _public_view(ctx)
+    entry, view, _ = _public_view(ctx)
     if not view.has_cameras:
         raise not_found()
     link = ctx.deps.aws.s3_download_link(out_prefix(entry.job_id) + "cameras.json", None,
@@ -659,7 +675,7 @@ def showcase_cameras(ctx: Ctx) -> Response:
 
 
 def showcase_settings(ctx: Ctx) -> Response:
-    entry, _ = _public_view(ctx)
+    entry, _, _ = _public_view(ctx)
     data = {**settings_of(entry, ctx.deps.website), "layout": entry.layout}
     return json_response(OK, data)
 

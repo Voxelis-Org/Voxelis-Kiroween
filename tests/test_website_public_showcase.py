@@ -106,6 +106,72 @@ def test_the_splat_and_cameras_are_redirects_to_presigned_links(deps) -> None:
     assert deps.aws.links[cameras["headers"]["Location"]].key == f"jobs/{JOB_ID}/out/cameras.json"
 
 
+NOTE = 'data-note="Laptop logos removed by hand after training"'
+
+
+def linked_keys(deps) -> set[str]:
+    return {link.key for link in deps.aws.links.values()}
+
+
+def test_a_showcase_copy_takes_clean_sogs_place_on_the_public_page_only(deps) -> None:
+    seed_job(deps, account="judges", files=("clean.sog", "cameras.json", "showcase.sog"))
+    put_entry(deps, shown=True)
+    page = text(call(deps, "GET", f"/showcase/{JOB_ID}"))
+    assert NOTE in page and f'data-splat-url="/showcase/{JOB_ID}/clean.sog"' in page
+    splat = call(deps, "GET", f"/showcase/{JOB_ID}/clean.sog")
+    assert splat["statusCode"] == 302
+    assert deps.aws.links[splat["headers"]["Location"]].key == f"jobs/{JOB_ID}/out/showcase.sog"
+    # The job's own page, viewer and download keep the pipeline's clean.sog, with no note.
+    deps.aws.links.clear()
+    cookies, _ = sign_in_as(deps, "judges")
+    result = text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert "Laptop logos" not in result
+    download = call(deps, "GET", f"/jobs/{JOB_ID}/download", cookies=cookies)
+    assert deps.aws.links[download["headers"]["Location"]].key == f"jobs/{JOB_ID}/out/clean.sog"
+    assert f"jobs/{JOB_ID}/out/showcase.sog" not in linked_keys(deps)
+
+
+def test_without_a_copy_the_public_page_serves_clean_sog_with_no_note(deps) -> None:
+    put_entry(deps, shown=True)
+    assert "data-note" not in text(call(deps, "GET", f"/showcase/{JOB_ID}"))
+    splat = call(deps, "GET", f"/showcase/{JOB_ID}/clean.sog")
+    assert deps.aws.links[splat["headers"]["Location"]].key == f"jobs/{JOB_ID}/out/clean.sog"
+
+
+def test_a_showcase_copy_never_makes_an_entry_public_on_its_own(deps) -> None:
+    seed_job(deps, account="judges", files=("clean.sog", "cameras.json", "showcase.sog"))
+    put_entry(deps)                                            # hidden
+    for tail in SCENE_PATHS:
+        assert_404(call(deps, "GET", f"/showcase/{JOB_ID}{tail}"))
+    seed_job(deps, OTHER, account="judges", files=("train.ply", "cameras.json", "showcase.sog"))
+    put_entry(deps, OTHER, shown=True)                         # shown, but no clean.sog
+    for tail in SCENE_PATHS[:-1]:
+        assert_404(call(deps, "GET", f"/showcase/{OTHER}{tail}"))
+    # The copy has no public address of its own.
+    put_entry(deps, shown=True)
+    copy = call(deps, "GET", f"/showcase/{JOB_ID}/showcase.sog")
+    assert copy["statusCode"] in (303, 404)
+    assert copy["headers"].get("Location") in (None, "/signin")
+    assert not any(op == "s3_download_link" for op, _ in deps.aws.calls)
+
+
+def test_the_manager_says_which_file_each_entry_serves(deps) -> None:
+    seed_job(deps, account="judges", files=("clean.sog", "cameras.json", "showcase.sog"))
+    seed_job(deps, OTHER, account="judges")
+    third = "20261203-120000-aaaaaa"
+    seed_job(deps, third, account="judges", status=None, files=("train.ply",), reports=())
+    for job_id in (JOB_ID, OTHER, third):
+        put_entry(deps, job_id, shown=True)
+    cookies, _ = owner(deps)
+    page = text(call(deps, "GET", "/owner/showcase", cookies=cookies))
+    lines = {job_id: page.split(f'id="e{job_id}-splat">', 1)[1].split("</p>", 1)[0]
+             for job_id in (JOB_ID, OTHER, third)}
+    assert lines[JOB_ID].startswith("Splat: out/showcase.sog, edited by hand.")
+    assert "Laptop logos removed by hand after training" in lines[JOB_ID]
+    assert lines[OTHER].startswith("Splat: out/clean.sog, as the pipeline made it.")
+    assert lines[third].startswith("Not public yet")
+
+
 def test_the_settings_are_the_defaults_until_the_owner_sets_them(deps) -> None:
     put_entry(deps, shown=True)
     data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))

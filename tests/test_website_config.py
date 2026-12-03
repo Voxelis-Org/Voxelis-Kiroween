@@ -82,7 +82,17 @@ def test_other_refusals_name_their_key() -> None:
         assert "cloudshell_modules" in refused(cloudshell_modules=bad)
     for bad in ("/home/x", "tmp/x", "/tmp", "/tmp/../etc"):
         assert "deploy_folder" in refused(deploy_folder=bad)
+    for bad in ("", "showcase.ply", "out/showcase.sog", "../showcase.sog", ".sog", 3):
+        assert "showcase_sog" in refused(showcase_sog=bad)
+    for bad in ("", "   ", "two\nlines", "x" * 201, None):
+        assert "showcase_sog_note" in refused(showcase_sog_note=bad)
     assert "typo_key" in refused(typo_key=1)
+
+
+def test_the_showcase_copy_and_its_note() -> None:
+    wc = load_website_config(REAL_CONFIG)
+    assert wc.showcase_sog == "showcase.sog"
+    assert wc.showcase_sog_note == "Laptop logos removed by hand after training"
 
 
 def test_the_config_loader_refuses_a_toml_date_in_website(tmp_path: Path) -> None:

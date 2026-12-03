@@ -27,6 +27,7 @@ try {
         settings,
         title: data.title,
         credit: data.credit,
+        note: data.note,
         home: data.home,
         logo: data.logo,
         intent: new URLSearchParams(location.search).get('play') !== null ? 'play' : 'explore',

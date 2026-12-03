@@ -280,6 +280,8 @@ An entry starts hidden, whether this command or the app adds it, and so does eve
 
 A public entry's page loads only the job's `out/clean.sog`, `out/cameras.json` and its settings, through redirects to presigned links that last `showcase_link_seconds`. `clean.ply`, `train.ply`, downloads, job pages and every other job stay behind the sign-in.
 
+A splat edited by hand after training, like one with the laptop logos taken out, goes in the job's `out/` as `[website] showcase_sog` (`showcase.sog`). Upload it in the S3 console, or in CloudShell with `aws s3 cp clean.sog s3://<bucket>/jobs/<job id>/out/showcase.sog`. While the job has that file, its public entry's `/showcase/<job id>/clean.sog` redirects to it and the page says `showcase_sog_note` ("Laptop logos removed by hand after training"). The job's own page, its download and its `clean.sog` stay as the pipeline made them, and the showcase manager says which file each entry serves. Delete `showcase.sog` to go back to `clean.sog`.
+
 ### The read profile and the judges' videos
 
 The project group's read policy, and so the read profile Kiro uses, can read `uploads/` and every job's `input/`, which hold the judges' and users' videos. Kiro never opens or downloads them: the status and download commands read only a job's `out/`.

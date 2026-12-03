@@ -57,7 +57,7 @@ _WHOLE_FLOORS: dict[str, int] = {
 }
 _DOLLAR_KEYS = ("daily_cost_usd", "total_cost_usd")
 _TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site", "site_origin",
-              "proxy_secret_sha256")
+              "proxy_secret_sha256", "showcase_sog", "showcase_sog_note")
 _LIST_KEYS = ("cloudshell_modules", "showcase_owners")
 # The widest field of view a viewer may ask for, in degrees: a camera can't see half the world.
 _FOV_LIMIT = 180
@@ -67,6 +67,8 @@ _SITE = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 # An Account name, as app/accounts.py checks it.
 _OWNER = re.compile(r"[a-z][a-z0-9-]{0,31}")
+# A file name in a job's out/ folder, with no folder: the showcase's own copy of a splat.
+_OUT_SOG = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\.sog")
 KEYS = frozenset(_WHOLE_FLOORS) | frozenset(_DOLLAR_KEYS) | frozenset(_TEXT_KEYS) | frozenset(_LIST_KEYS)
 
 
@@ -128,6 +130,8 @@ class WebsiteConfig:
     showcase_max_order: int
     showcase_layout_max_bytes: int
     showcase_layout_max_spots: int
+    showcase_sog: str                   # a file name in a job's out/, like "showcase.sog"
+    showcase_sog_note: str
     site_origin: str
     proxy_secret_sha256: str            # "" when no proxy is trusted
     listing_max_per_account: int
@@ -168,6 +172,8 @@ class WebsiteConfig:
                    total_cost_cents=_dollars(data, "total_cost_usd"), scrypt=scrypt,
                    cloudshell_modules=_modules(data), deploy_folder=_deploy_folder(data),
                    showcase_owners=_owners(data), public_site=_public_site(data),
+                   showcase_sog=_showcase_sog(data),
+                   showcase_sog_note=_note(data, "showcase_sog_note", whole["max_credit_chars"]),
                    site_origin=_site(data, "site_origin", "https://splattr.voxelis.in"),
                    proxy_secret_sha256=_proxy_hash(data), **whole)
 
@@ -273,6 +279,23 @@ def _site(data: Mapping[str, Any], key: str, example: str) -> str:
     if not isinstance(value, str) or not _SITE.fullmatch(value):
         raise PipelineError(f"[website] {key} in config.toml must be an https address with no path, "
                             f'like "{example}", but it is {value!r}.')
+    return value
+
+
+def _showcase_sog(data: Mapping[str, Any]) -> str:
+    value = _present(data, "showcase_sog")
+    if not isinstance(value, str) or not _OUT_SOG.fullmatch(value):
+        raise PipelineError("[website] showcase_sog in config.toml must be a .sog file name with no "
+                            'folder, like "showcase.sog".')
+    return value
+
+
+def _note(data: Mapping[str, Any], key: str, most: int) -> str:
+    value = _present(data, key)
+    if (not isinstance(value, str) or not value.strip() or len(value) > most
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+        raise PipelineError(f"[website] {key} in config.toml must be 1 to {most} characters "
+                            "(max_credit_chars) on one line.")
     return value
 
 

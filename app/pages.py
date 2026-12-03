@@ -515,10 +515,12 @@ def _showcase_tile(job_id: str, title: str, line: str | None) -> str:
 
 
 def stage_page(*, title: str, credit: str | None, base: str, splat_url: str,
-               cameras_url: str | None, settings_url: str, site: str) -> str:
-    """A public showcase entry's page, which is only the viewer, filling the window."""
+               cameras_url: str | None, settings_url: str, site: str,
+               note: str | None = None) -> str:
+    """A public showcase entry's page, which is only the viewer, filling the window. `note` is a
+    line about the splat, shown under the title, like what was edited by hand."""
     data = {"splat-url": splat_url, "cameras-url": cameras_url, "settings-url": settings_url,
-            "title": title, "credit": credit, "home": site, "logo": "/voxelis.svg"}
+            "title": title, "credit": credit, "note": note, "home": site, "logo": "/voxelis.svg"}
     attributes = "".join(f' data-{name}="{esc(value)}"' for name, value in data.items() if value)
     head = ['<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1, '
@@ -535,14 +537,17 @@ def stage_page(*, title: str, credit: str | None, base: str, splat_url: str,
             '<body class="page-stage">\n'
             f'<main class="stage" id="stage"{attributes}>'
             f'<h1 class="stage-sr">{esc(title)}</h1>'
+            + (f'<p class="stage-sr">{esc(note)}</p>' if note else "") +
             '<noscript><p class="stage-noscript">Turn JavaScript on to explore this room in 3D.'
             "</p></noscript></main>\n</body>\n</html>\n")
 
 
-def owner_showcase_page(entries: Sequence[tuple[ShowcaseEntry, Mapping[str, object]]], *,
-                        csrf: str, licences: Mapping[str, str], wc: WebsiteConfig) -> str:
+def owner_showcase_page(entries: Sequence[tuple[ShowcaseEntry, Mapping[str, object], str | None]],
+                        *, csrf: str, licences: Mapping[str, str], wc: WebsiteConfig) -> str:
     """The owners' showcase manager: add a finished job, and for each entry show or hide it, set
-    its place, mark it featured, change its words, its viewer and game settings, or remove it."""
+    its place, mark it featured, change its words, its viewer and game settings, or remove it.
+    Each entry comes with the file in out/ its public page serves, or None when it can't be
+    public."""
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     add = ('<section class="owner-add panel"><h2>Add a finished job</h2>'
            '<p class="muted">It starts hidden. Show it below once its page looks right.</p>'
@@ -557,8 +562,8 @@ def owner_showcase_page(entries: Sequence[tuple[ShowcaseEntry, Mapping[str, obje
                   'Until something is shown, the public showcase sends people to the Lantern '
                   'Room.</p></div>')
     else:
-        listed = "".join(_owner_entry(entry, settings, hidden, licences, wc)
-                         for entry, settings in entries)
+        listed = "".join(_owner_entry(entry, settings, splat, hidden, licences, wc)
+                         for entry, settings, splat in entries)
     head = _head("Showcase manager", "What the public showcase shows, in this order. Only shown "
                  "entries are public; the featured one opens from /showcase/featured.")
     return layout("Showcase manager", f'<div class="wrap narrow">{head}{add}{listed}</div>',
@@ -583,8 +588,19 @@ def _check(name: str, label: str, on: object, ident: str) -> str:
             f'name="{name}"{checked}> {esc(label)}</label>')
 
 
-def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], hidden: str,
-                 licences: Mapping[str, str], wc: WebsiteConfig) -> str:
+def splat_line(splat: str | None, wc: WebsiteConfig) -> str:
+    """What the showcase manager says about the file an entry's public page serves."""
+    if splat is None:
+        return "Not public yet: its job hasn't finished with a clean.sog."
+    if splat == wc.showcase_sog:
+        return (f"Splat: out/{splat}, edited by hand. Its page says \u201c{wc.showcase_sog_note}\u201d. "
+                "The job's own page keeps the pipeline's files.")
+    return (f"Splat: out/{splat}, as the pipeline made it. Put an edited copy at "
+            f"out/{wc.showcase_sog} to show that one in its place.")
+
+
+def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: str | None,
+                 hidden: str, licences: Mapping[str, str], wc: WebsiteConfig) -> str:
     ident = f"e{esc(entry.job_id)}"
     state = _pill("done" if entry.shown else "starting", "Shown" if entry.shown else "Hidden")
     star = _pill("done", "Featured") if entry.featured else ""
@@ -596,6 +612,7 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], hidden: s
             f'<p class="muted">Job {esc(entry.job_id)} · <a href="/jobs/{esc(entry.job_id)}">'
             'Preview it and set the start view</a> · '
             f'<a href="/showcase/{esc(entry.job_id)}">Its public page</a></p>'
+            f'<p class="entry-splat" id="{ident}-splat">{esc(splat_line(splat, wc))}</p>'
             f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}" class="stack">{hidden}'
             + _entry_words(ident, entry.title, entry.licence, entry.credit or "", licences) +
             '<div class="checks">'

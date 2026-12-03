@@ -32,6 +32,7 @@ function barButton(text, label) {
 //   sources       params.js's viewerSources result
 //   settings      the entry's settings, as settings.js reads them
 //   title         the scene's name; credit, an optional footage credit line
+//   note          an optional line about the splat, like what was edited by hand
 //   home, logo    where the logo goes, and its image
 //   intent        'explore', or 'play' to open Pumpkin smash after the first click
 //   onClose()     when given, the bar has a Close button that calls it
@@ -60,6 +61,9 @@ export function openStage(root, options) {
     words.append(element('p', 'stage-title', options.title ?? 'Room tour'));
     if (options.credit) {
         words.append(element('p', 'stage-credit', options.credit));
+    }
+    if (options.note) {
+        words.append(element('p', 'stage-credit stage-note', options.note));
     }
     const full = barButton('⛶ Full screen', 'Full screen');
     const tourButton = barButton('▶ Tour', 'Play the tour of the filmed path');

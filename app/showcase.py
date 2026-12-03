@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from splatpipe.config import Config
 
     from app.config import WebsiteConfig
+    from app.statuses import JobView
     from cloud.aws import Aws
 
 FOOTAGE_LICENCES = {"own": "our own video", "cc0": "CC0", "cc-by": "CC BY",
@@ -291,6 +292,16 @@ def remove_entry(aws: Aws, job_id: str) -> bool:
         return False
     aws.table_delete(key)
     return True
+
+
+def public_splat(view: JobView, clean_sog: str, wc: WebsiteConfig) -> str | None:
+    """The file in out/ that a shown entry's public page serves, or None when its Job can't be
+    public: only a Job that finished with `clean_sog` can. `[website] showcase_sog`, a copy edited
+    by hand after training, takes clean.sog's place when the Job has one. The Job's own page and
+    download keep the pipeline's files."""
+    if view.status not in DONE or view.result_file != clean_sog:
+        return None
+    return wc.showcase_sog if wc.showcase_sog in view.out_names else clean_sog
 
 
 def licence_line(entry: ShowcaseEntry) -> str | None:

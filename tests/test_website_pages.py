@@ -57,10 +57,11 @@ def test_values_are_escaped_everywhere(value: str) -> None:
     built = [
         lambda v: pages.signin_page(v, v),
         lambda v: pages.public_showcase_page([("20261201-120000-abcdef", v, v)], site=SITE),
-        lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100})], csrf=v,
+        lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100},
+                                              "clean.sog")], csrf=v,
                                             licences=FOOTAGE_LICENCES, wc=website_config()),
         lambda v: pages.stage_page(title=v, credit=v, base="/showcase/x/viewer", splat_url="/s.sog",
-                                   cameras_url=None, settings_url="/s.json", site=SITE),
+                                   cameras_url=None, settings_url="/s.json", site=SITE, note=v),
         lambda v: pages.result_page(view(readable_error=v, warnings=((v, v),), preset=v,
                                          status="failed"),
                                     csrf=v, poll_seconds=20, viewer=pages.Viewer(v, v), download=True,
@@ -209,6 +210,13 @@ def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
     assert f'<script type="module" src="/showcase/{job}/viewer/stage-page.js"></script>' in html
     assert "viewport-fit=cover" in html and "<script>" not in html and "style=" not in html
     assert "site-header" not in html and "/static/app.js" not in html
+    assert "data-note" not in html
+    noted = pages.stage_page(title="Old library", credit=None, base=f"/showcase/{job}/viewer",
+                             splat_url=f"/showcase/{job}/clean.sog", cameras_url=None,
+                             settings_url=f"/showcase/{job}/settings.json", site=SITE,
+                             note="Laptop logos removed by hand after training")
+    assert 'data-note="Laptop logos removed by hand after training"' in noted
+    assert '<p class="stage-sr">Laptop logos removed by hand after training</p>' in noted
 
 
 def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
@@ -218,7 +226,9 @@ def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
     shown = entry("Old library", shown=True, featured=True)
     settings = {"fov": 100, "move_speed": 100, "fullscreen": True, "tour": True, "haunted": False,
                 "smash": True, "start_view": None}
-    html = pages.owner_showcase_page([(shown, settings)], csrf="c", licences=FOOTAGE_LICENCES, wc=wc)
+    html = pages.owner_showcase_page([(shown, settings, "clean.sog")], csrf="c",
+                                     licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Splat: out/clean.sog, as the pipeline made it." in html
     assert f'action="/owner/showcase/{shown.job_id}"' in html
     assert f'action="/owner/showcase/{shown.job_id}/remove"' in html
     assert html.count('name="csrf" value="c"') == 4        # sign out, add, save and remove
@@ -227,6 +237,12 @@ def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
     assert 'name="haunted">' in html
     assert 'name="fov" type="number" min="60" max="120" value="100"' in html
     assert '<option value="cc-by" selected>CC BY</option>' in html
+    edited = pages.owner_showcase_page([(shown, settings, "showcase.sog")], csrf="c",
+                                       licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Splat: out/showcase.sog, edited by hand." in edited
+    unfinished = pages.owner_showcase_page([(shown, settings, None)], csrf="c",
+                                           licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Not public yet" in unfinished
 
 
 def test_a_card_date_comes_from_the_start_time_or_the_job_id() -> None:
