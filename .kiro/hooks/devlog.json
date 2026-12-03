@@ -9,7 +9,8 @@
         "type": "command",
         "command": "uv run --no-project -q python scripts/hooks/devlog.py"
       },
-      "timeout": 30
+      "timeout": 30,
+      "enabled": true
     }
   ]
 }
