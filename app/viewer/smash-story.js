@@ -10,18 +10,18 @@ import { readBest, saveBest } from './smash-rules.js';
 
 // Wisp's lines, the same as audio/lines.json, for when that file can't load.
 export const DEFAULT_LINES = Object.freeze({
-    intro_1: "Boo! Welcome... to my haunted room. I'm Wisp!",
-    intro_2: "Shh... these pumpkins sneak around all night. And if they see you? They'll come after you!",
-    intro_3: "So throw your candy corn, and smash them, before the clock runs out!",
-    intro_4: "Ooh, gold pumpkins give you bonus time! But the glowing lanterns? They need two hits.",
-    intro_5: "Smash them quickly to build a combo! And when you run low... grab a candy bowl.",
-    intro_6: "Ready? Press Start... if you dare!",
-    countdown: "Three... two... one... go!",
-    round_2: "Level two! Uh oh... now they're hopping!",
-    round_3: "Final level! Watch out for the lanterns... and look for gold!",
-    end_great: "A perfect haunt! You smashed every pumpkin in the room!",
-    end_good: "Nice throwing! Those pumpkins will think twice... before coming back.",
-    end_try: "Aww... the pumpkins won this round. Want another go?",
+    intro_1: "Boo! Welcome to my haunted room. I'm Wisp.",
+    intro_2: "These pumpkins sneak around all night, and they'll come after you.",
+    intro_3: 'Throw candy corn to smash them before the clock runs out.',
+    intro_4: 'Gold pumpkins give you bonus time, and glowing lanterns need two hits.',
+    intro_5: 'Smash them quickly to build a combo, and grab a candy bowl when you run low.',
+    intro_6: "Press Start when you're ready.",
+    countdown: 'Three, two, one, go!',
+    round_2: "Level two! Now they're hopping.",
+    round_3: 'Final level! Watch out for lanterns, and look for gold.',
+    end_great: 'A perfect haunt! You smashed every pumpkin in the room.',
+    end_good: 'Nice throwing! Those pumpkins will think twice before coming back.',
+    end_try: 'The pumpkins won this round. Want another go?',
 });
 export const INTRO = ['intro_1', 'intro_2', 'intro_3', 'intro_4', 'intro_5', 'intro_6'];
 // Who the captions name, and how long a caption stays up after its line ends, in milliseconds.

@@ -37,9 +37,9 @@ The entry item `showcase` / `job#<id>` keeps `title`, `licence`, `credit`, `adde
 - `smash.js` keeps the engine parts (meshes, light, throws, bursts, walking) and runs the rules.
 - `game/rounds.json` holds the round settings and `game/lantern-room.json` the Lantern Room's Layout.
 
-## Voice
+## Wisp's words
 
-`audio/lines.json` maps a line id to its text and file. `scripts/make_voice.py` copies files from `.voice/` or calls Sarvam once per line. The viewer plays a clip with an `Audio` element after the Play click; without the file it shows the words for a time based on their length.
+`audio/lines.json` maps a line id to its text. The paper shows each line for a time based on its length, with its subtitle. There's no recorded voice.
 
 ## Site
 

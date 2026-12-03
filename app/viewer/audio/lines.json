@@ -1,54 +1,54 @@
 {
   "version": 2,
-  "note": "Wisp's lines for Pumpkin smash: the haunted paper's words. There's no recorded voice: the words are on screen, and the game's own sounds (the throw, the smashes, the lanterns' glass and the catches) are made in code with Web Audio.",
+  "note": "Wisp's lines for Pumpkin smash: the haunted paper's text and the subtitles. There's no recorded voice: the paper writes each line out at reading speed, with its subtitle, and the game's own sounds (the throw, the smashes, the lanterns' glass and the catches) are made in code with Web Audio.",
   "lines": [
     {
       "id": "intro_1",
-      "text": "Boo! Welcome... to my haunted room. I'm Wisp!"
+      "text": "Boo! Welcome to my haunted room. I'm Wisp."
     },
     {
       "id": "intro_2",
-      "text": "Shh... these pumpkins sneak around all night. And if they see you? They'll come after you!"
+      "text": "These pumpkins sneak around all night, and they'll come after you."
     },
     {
       "id": "intro_3",
-      "text": "So throw your candy corn, and smash them, before the clock runs out!"
+      "text": "Throw candy corn to smash them before the clock runs out."
     },
     {
       "id": "intro_4",
-      "text": "Ooh, gold pumpkins give you bonus time! But the glowing lanterns? They need two hits."
+      "text": "Gold pumpkins give you bonus time, and glowing lanterns need two hits."
     },
     {
       "id": "intro_5",
-      "text": "Smash them quickly to build a combo! And when you run low... grab a candy bowl."
+      "text": "Smash them quickly to build a combo, and grab a candy bowl when you run low."
     },
     {
       "id": "intro_6",
-      "text": "Ready? Press Start... if you dare!"
+      "text": "Press Start when you're ready."
     },
     {
       "id": "countdown",
-      "text": "Three... two... one... go!"
+      "text": "Three, two, one, go!"
     },
     {
       "id": "round_2",
-      "text": "Level two! Uh oh... now they're hopping!"
+      "text": "Level two! Now they're hopping."
     },
     {
       "id": "round_3",
-      "text": "Final level! Watch out for the lanterns... and look for gold!"
+      "text": "Final level! Watch out for lanterns, and look for gold."
     },
     {
       "id": "end_great",
-      "text": "A perfect haunt! You smashed every pumpkin in the room!"
+      "text": "A perfect haunt! You smashed every pumpkin in the room."
     },
     {
       "id": "end_good",
-      "text": "Nice throwing! Those pumpkins will think twice... before coming back."
+      "text": "Nice throwing! Those pumpkins will think twice before coming back."
     },
     {
       "id": "end_try",
-      "text": "Aww... the pumpkins won this round. Want another go?"
+      "text": "The pumpkins won this round. Want another go?"
     }
   ]
 }
