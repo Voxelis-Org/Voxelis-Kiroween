@@ -526,3 +526,9 @@ The website becomes Splattr on splattr.voxelis.in, built in a normal chat with n
 - **Pumpkin smash in the IMG_0653 room.** A headless play-through listed 14 problems first, and the game's own commit fixed them: a measured room layout on the tilted floor, a rules page before every level, throws that arc from the crosshair and hit only a target's real shape.
 - **No recorded voice.** Wisp's lines are words on the paper only, and the wisp-voice merge is reverted.
 
+## 2026-12-04 · The site redesign
+
+`feat/site-redesign` rebuilds Splattr's pages from the [site redesign spec](../.kiro/specs/site-redesign/), so the pipeline carries the website and a home listing is one use of a scene. Every number on the landing page comes from this devlog, [pipeline.md](pipeline.md) or a job's reports, and a test checks each one against them.
+
+- **The showcase room's numbers.** Job 20261203-050448-1f2fc7's record gives its video's length, 123.7 s, so the landing page says a 2-minute phone video. Its depth report says depth priors were made for 195 of 207 frames. The rest are in the entry of 3 December above: one piece of 207 frames, 937,848 splats and 31 minutes on one GPU machine.
+

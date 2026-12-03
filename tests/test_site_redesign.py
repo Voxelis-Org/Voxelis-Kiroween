@@ -1,6 +1,7 @@
 """The site redesign spec (.kiro/specs/site-redesign): the start page's two choices and its filming
-tips, checked against the pipeline's own words, and that no page of the app shows the old site's
-name or links to it."""
+tips, checked against the pipeline's own words, that no page of the app shows the old site's
+name or links to it, and the landing page, whose every number is checked against the devlog and
+docs/pipeline.md."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ def start(sample: bool = True, presets=PRESETS, default: str = "fast") -> str:
 def words(html: str) -> str:
     """A page's visible text: its markup without tags, scripts or the head."""
     body = html[html.index("<body"):] if "<body" in html else html
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))
+    return re.sub(r"\s+", " ", pages.html.unescape(re.sub(r"<[^>]+>", " ", body)))
 
 
 # Task 1: the start page
@@ -273,4 +274,188 @@ def test_property_2_no_public_page_names_the_old_site_or_links_to_it(shown, feat
         assert "kiroween" not in words(html).lower()
         assert not [link for link in links(html) if OLD_HOST in link]
         assert OLD_HOST not in html
+
+
+# Task 3: the landing page
+
+DEVLOG = (REPO_ROOT / "docs" / "devlog.md").read_text(encoding="utf-8")
+SOURCES = DEVLOG + PIPELINE_DOC
+ROOM = pages.SHOWCASE_ROOM.job_id
+POSTER = f"/showcase/{ROOM}/viewer/posters/{ROOM}.webp"
+
+
+def landing(featured: bool = True, poster: bool = True, shown=None) -> str:
+    entry = (ROOM, "Showcase Room")
+    return pages.landing_page([entry] if shown is None else shown, featured=entry if featured else None,
+                              poster=POSTER if poster and featured else None)
+
+
+def test_the_hero_is_for_any_place_and_its_poster_opens_the_featured_rooms_tour() -> None:
+    html = landing()
+    assert '<h1><span class="line">Any place,</span><span class="line">in 3D.</span></h1>' in html
+    assert ("Splattr turns one phone video into a 3D scene. Walk through it, share it with a link, "
+            "or play a game inside it.") in words(html)
+    assert "<title>Any place, in 3D · Splattr</title>" in html
+    assert ('<a class="hero-poster" href="/showcase/featured?mode=tour" '
+            'aria-label="Walk through Showcase Room in 3D">'
+            f'<img src="{POSTER}" width="1200" height="900" '
+            'alt="Showcase Room: a real room, filmed on a phone and shown in 3D">') in html
+    hero = html[html.index('<section class="hero">'):html.index("</section>")]
+    buttons = re.findall(r'<a class="btn[^"]*" href="([^"]+)">([^<]+)</a>', hero)
+    assert buttons == [("/showcase/featured?mode=tour", "Walk through a real room"),
+                       ("/showcase/featured?mode=play", "Play in it"),
+                       ("/signin", "Scan your own place")]
+
+
+def test_with_nothing_featured_the_hero_has_no_poster_and_points_at_the_showcase() -> None:
+    html = landing(featured=False)
+    hero = html[html.index('<section class="hero">'):html.index("</section>")]
+    assert "hero-poster" not in html and "<img" not in html and "has-art" not in hero
+    assert re.findall(r'href="([^"]+)">([^<]+)</a>', hero) == [
+        ("/showcase", "See the showcase"), ("/signin", "Scan your own place")]
+    assert "/showcase/featured" not in html and "room-line" not in html
+    # A featured room whose job has no poster keeps its buttons and has no picture.
+    plain = landing(poster=False)
+    assert "hero-poster" not in plain and "Walk through a real room" in plain
+
+
+def test_no_public_page_carries_invented_listing_data() -> None:
+    for html in (landing(), landing(featured=False), pages.signin_page("t"),
+                 pages.public_showcase_page([(ROOM, "Showcase Room", None)])):
+        for invented in ("₹", "42,000", "Indiranagar", "1,180", "mock-"):
+            assert invented not in html, invented
+    for gone in (".hero-art", ".mock-card", ".splat {", "@keyframes drift"):
+        assert gone not in STYLE, gone
+
+
+def test_the_rooms_own_numbers_sit_under_the_hero_while_it_is_featured() -> None:
+    html = landing()
+    line = ("This room: a 2-minute phone video, 207 frames placed, 937,848 splats, 31 minutes on "
+            "one GPU.")
+    assert line in words(html)
+    assert html.index("</section>") < html.index('<section class="room-line"') < html.index('id="uses"')
+    other = pages.landing_page([(JOB, "Old library")], featured=(JOB, "Old library"))
+    assert "room-line" not in other and "937,848" not in other
+    # Each number against the devlog.
+    room = pages.SHOWCASE_ROOM
+    assert f"one piece of {room.frames} frames" in DEVLOG
+    assert f"clean.ply has {room.splats:,} splats" in DEVLOG
+    assert f"The job took {room.minutes} minutes on one g5.8xlarge" in DEVLOG
+    assert f"a {room.video_minutes}-minute phone video" in DEVLOG and "123.7 s" in DEVLOG
+
+
+def test_the_sections_come_in_order_pipeline_first_then_uses_with_homes_as_one() -> None:
+    html = landing()
+    marks = ['<section class="hero">', '<section class="room-line"', '<section id="uses"',
+             '<section id="how"', '<section id="homes"', "<h2>Real rooms.</h2>", "<h2>Questions.</h2>"]
+    places = [html.index(mark) for mark in marks]
+    assert places == sorted(places)
+    nav = html[html.index('<nav class="nav"'):html.index("</nav>")]
+    assert re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', nav) == [
+        ("/#how", "How it works"), ("/#uses", "What it's for"),
+        ("/#homes", "For homes"), ("/showcase", "Showcase")]
+
+
+def test_what_its_for_has_three_cards_each_with_one_line_about_what_works_today() -> None:
+    html = landing()
+    section = html[html.index('<section id="uses"'):html.index('<section id="how"')]
+    assert re.findall(r"<h3>([^<]+)</h3>", section) == [
+        "Show a home", "Look over a place from anywhere", "Play inside it"]
+    assert re.findall(r'<a class="use-link" href="([^"]+)">([^<]+)</a>', section) == [
+        ("#homes", "For homes"), ("/showcase/featured?mode=explore", "Open a real room"),
+        ("/showcase/featured?mode=play", "Play Pumpkin smash")]
+    text = words(section)
+    assert "A scene is an estimate of a place, not a measurement." in text
+    assert ("The game builds its walls and floor from the scan, so you walk with gravity, bump "
+            "into furniture, and throws arc and land. Pumpkin smash runs in the showcase room.") in text
+    assert "the 3D tour, named rooms, the rent and details, and a form for enquiries" in text
+    nothing = landing(featured=False)
+    assert re.findall(r'<a class="use-link" href="([^"]+)">', nothing) == ["#homes", "/showcase", "/showcase"]
+
+
+def test_how_the_pipeline_works_has_the_five_steps_and_links_to_the_code() -> None:
+    html = landing()
+    section = html[html.index('<section id="how"'):html.index('<section id="homes"')]
+    assert re.findall(r"<h3>([^<]+)</h3>", section) == ["Frames", "Cameras", "Depth", "Training", "Cleanup"]
+    assert section.count('<li class="step-tile">') == 5 and '<ol class="steps-grid five">' in section
+    text = words(section)
+    for line in ("Picks the sharpest frame for every 0.6 s of video.",
+                 "The showcase room: 207 of 207 frames in one piece.",
+                 "MoGe-2 estimates each frame's depth, fitted to the camera solve's points.",
+                 "gsplat trains 1,000,000 splats in 15,000 steps on one GPU.",
+                 "Removes faint, isolated and unseen splats, and writes a 6.6 MB file for the browser."):
+        assert line in text, line
+    assert f'<a href="{pages.REPO}">The code on GitHub</a>' in section
+    assert f'<a href="{pages.REPO}/blob/main/docs/pipeline.md">Every step in docs/pipeline.md</a>' in section
+    # What the steps say, against the Sources.
+    for fact in ("pick every 0.6 s", "one piece of 207 frames", "of the 1,000,000 trained",
+                 "15,000 steps", "clean.sog is 6.6 MB", "61,885 faint, 265 isolated and 2 unseen",
+                 "195 of 207 frames", "second pass", "MoGe-2"):
+        assert fact in SOURCES, fact
+
+
+def test_homes_stay_with_the_listing_features_the_showcase_and_the_questions() -> None:
+    html = landing()
+    homes = html[html.index('<section id="homes"'):html.index("<h2>Real rooms.</h2>")]
+    assert "<h2>Made for rentals.</h2>" in homes and homes.count('<article class="feature">') == 6
+    assert '<a class="btn" href="/signin">Make a listing</a>' in homes
+    assert '<a class="tile-link" href="/showcase/' + ROOM + '">' in html
+    assert re.findall(r"<summary>([^<]+)</summary>", html) == [
+        "How long does a scene take?", "What should I film?", "Who can see a scene?",
+        "What happens to enquiries?"]
+    assert "Real rooms." not in landing(featured=False, shown=[])
+
+
+def test_the_copy_is_plain_and_claims_nothing_the_product_doesnt_do() -> None:
+    for html in (landing(), landing(featured=False), pages.signin_page("t")):
+        text = words(html).lower()
+        for word in ("ai-powered", "revolution", "seamless", "cutting-edge", "stunning", "magic",
+                     "effortless", "instantly", "world-class", "next-gen", "game-chang",
+                     "measuring tool", "measure distances", "floor plan", "reference run",
+                     "two to four minutes", "90 days", "30 to 95"):
+            assert word not in text, word
+
+
+def test_the_poster_is_the_logo_free_rooms_frame_and_small() -> None:
+    poster = (REPO_ROOT / "app" / "viewer" / "posters" / f"{ROOM}.webp").read_bytes()
+    assert poster[:4] == b"RIFF" and poster[8:12] == b"WEBP" and len(poster) < 300_000
+    # The same frame the public site shows, captured from the hand-edited, logo-free splat.
+    assert poster == (REPO_ROOT / "site" / "assets" / "showcase-room.webp").read_bytes()
+    from app.handler import STATIC_TYPES, VIEWER_FILES, find_route
+    assert f"posters/{ROOM}.webp" in VIEWER_FILES and STATIC_TYPES[".webp"] == "image/webp"
+    route, params = find_route("GET", POSTER)
+    assert route is not None and route.kind == "public" and params["file"] == f"posters/{ROOM}.webp"
+
+
+# Feature: site-redesign, Property 3: for any showcase entries and featured entry, every number in
+# the landing page's own words is in the Sources, and the page holds no rupee sign
+
+plain_titles = st.text(alphabet="abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=1,
+                       max_size=30).filter(lambda value: value.strip() != "")
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def numbers(text: str) -> set[str]:
+    """The numbers of two digits or more, and every decimal, in a text."""
+    found = {token.rstrip(",") for token in NUMBER.findall(text)}
+    return {token for token in found if len(token) > 1}
+
+
+@settings(max_examples=100, deadline=None)
+@given(st.lists(st.tuples(job_ids, plain_titles), max_size=4, unique_by=lambda entry: entry[0]),
+       st.sampled_from(["none", "first", "room"]), st.booleans())
+def test_property_3_every_number_on_the_landing_page_is_in_the_sources(shown, which, poster) -> None:
+    featured = None
+    if which == "room":
+        featured = (ROOM, "Showcase Room")
+    elif which == "first" and shown:
+        featured = shown[0]
+    html = pages.landing_page(shown[:3], featured=featured,
+                              poster=POSTER if poster and featured else None)
+    text = words(html)
+    known = numbers(SOURCES)
+    for number in numbers(text):
+        assert number in known, f"{number} isn't in docs/devlog.md or docs/pipeline.md"
+    assert "₹" not in html and "reference run" not in text.lower()
+    assert html.count("<h1") == 1 and ("room-line" in html) is (which == "room")
 

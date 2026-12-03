@@ -72,7 +72,8 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav"}
+                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav",
+                ".webp": "image/webp"}
 OPEN_STATIC = {
     "/static/style.css": "style.css",
     "/static/public.js": "public.js",
@@ -88,7 +89,7 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "audio/laser-3.wav", "audio/explode-3.wav", "audio/collect-3.wav", "audio/SFX-LICENSE.txt",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
                 "modes.js", "stops.js",
-                "wisp.svg",
+                "wisp.svg", "posters/20261203-050448-1f2fc7.webp",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")
 _TEXT_PREFIXES = ("text/", "application/json")
@@ -366,7 +367,8 @@ def signout(ctx: Ctx) -> Response:
 # The pages
 
 def home(ctx: Ctx) -> Response:
-    """The job list for a signed-in Account, else the landing page with a few showcase rooms."""
+    """The job list for a signed-in Account, else the landing page with the featured room, its
+    poster when the viewer's files hold one for its job, and a few showcase rooms."""
     if sessions.current(ctx.request, ctx.deps, ctx.now) is not None:
         return sessions.redirect("/jobs")
     try:
@@ -375,7 +377,15 @@ def home(ctx: Ctx) -> Response:
         shown = []
     entries = [(entry.job_id, entry.title) for entry in shown][:3]
     featured = next(((entry.job_id, entry.title) for entry in shown if entry.featured), None)
-    return html_response(pages.landing_page(entries, featured=featured))
+    return html_response(pages.landing_page(entries, featured=featured, poster=_poster(featured)))
+
+
+def _poster(featured: tuple[str, str] | None) -> str | None:
+    """The address of the featured room's poster, served beside its public page, or None when
+    the viewer's files hold no poster for that job."""
+    if featured is None or not viewer_file(f"posters/{featured[0]}.webp"):
+        return None
+    return f"/showcase/{featured[0]}/viewer/posters/{featured[0]}.webp"
 
 
 def jobs_page(ctx: Ctx) -> Response:

@@ -379,7 +379,7 @@ def test_a_malformed_listing_id_is_the_404_with_no_table_read(deps) -> None:
 
 def test_the_landing_page_is_for_signed_out_visitors(deps) -> None:
     landing = call(deps, "GET", "/")
-    assert landing["statusCode"] == 200 and "Every home," in landing["body"]
+    assert landing["statusCode"] == 200 and "Any place," in landing["body"]
     assert 'href="/signin"' in landing["body"] and "csrf" not in landing["body"]
     cookies, _ = sign_in_as(deps, "judges")
     signed = call(deps, "GET", "/", cookies=cookies)

@@ -138,7 +138,7 @@ def test_the_signin_page_is_split_into_the_story_and_the_card() -> None:
     html = pages.signin_page("tok", "Wrong name or password.")
     hero, card = html.index('class="auth-hero"'), html.index('class="auth-card"')
     assert hero < card
-    assert "Film a home on your phone. Send one link with its 3D tour." in html
+    assert "Film a place on your phone. Send one link to its 3D scene." in html
     assert [name for name in ("<strong>Film</strong>", "<strong>Upload</strong>",
                               "<strong>Share</strong>") if name in html] == [
         "<strong>Film</strong>", "<strong>Upload</strong>", "<strong>Share</strong>"]

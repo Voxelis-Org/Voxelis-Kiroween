@@ -128,8 +128,8 @@ def _header(csrf: str | None, current: str | None, *, public: bool = False) -> s
     elif public:
         mark = ' aria-current="page"'
         links = "".join(f'<a href="{href}"{mark if href == current else ""}>{label}</a>'
-                        for href, label in (("/#how", "How it works"), ("/#homes", "For homes"),
-                                            ("/showcase", "Showcase")))
+                        for href, label in (("/#how", "How it works"), ("/#uses", "What it's for"),
+                                            ("/#homes", "For homes"), ("/showcase", "Showcase")))
         nav = f'<nav class="nav" aria-label="Main">{links}</nav>'
         acct = ('<div class="acct"><a class="signin" href="/signin">Sign in</a>'
                 '<a class="btn btn-primary" href="/signin">Get started</a></div>')
@@ -168,14 +168,54 @@ def _head(title: str, lede: str | None = None, actions: str = "") -> str:
 
 # The landing page and sign-in
 
-_STEPS = (("Film", "Walk slowly through the home with your phone. Every room, doors open, about "
-                   "two to four minutes."),
-          ("Upload", "Drop the video in. Splattr builds a 3D Gaussian splat of the home on a cloud "
-                     "GPU while you fill in the rent and the details."),
-          ("Share", "Send one link. Anyone can walk through the home, see the details and message "
-                    "you, with no app and no sign-in."))
-_FEATURES = (("Walk through it", "A real 3D tour from your own video. Drag to look, tap to move, "
-                                 "or press Tour and it walks the path you filmed."),
+REPO = "https://github.com/Voxelis-Org/Voxelis-Kiroween"
+
+
+@dataclass(frozen=True)
+class RoomFacts:
+    """One scene's own numbers, as its job recorded them."""
+
+    job_id: str
+    video_minutes: int       # the video's length, to the nearest minute
+    frames: int              # the frames the camera solve placed
+    splats: int              # the splats in the clean splat
+    minutes: int             # the job's whole run, on one GPU machine
+
+
+# The showcase room, the IMG_0653 room. Its numbers are in docs/devlog.md's entries of 3 December
+# 2026 for this job and in the job's own record and reports. tests/test_site_redesign.py checks
+# every number on the landing page against docs/devlog.md and docs/pipeline.md.
+SHOWCASE_ROOM = RoomFacts(job_id="20261203-050448-1f2fc7", video_minutes=2, frames=207,
+                          splats=937_848, minutes=31)
+
+_STEPS = (("Film", "Walk through the place with your phone, slowly and steadily. One or two "
+                   "minutes per room is enough."),
+          ("Upload", "Splattr builds a 3D scene from the video on one cloud GPU."),
+          ("Share", "Send one link. Anyone can walk through the scene, with no app and no "
+                    "sign-in."))
+# What a scene is for today: a name, one line about what works, and where its link goes.
+_USES = (("Show a home", "A listing is one link with the 3D tour, named rooms, the rent and "
+                         "details, and a form for enquiries.", "#homes", "For homes"),
+         ("Look over a place from anywhere", "Walk every corner at your own pace before a visit, "
+                                             "or send the link to someone who can't come. A scene "
+                                             "is an estimate of a place, not a measurement.",
+          "explore", "Open a real room"),
+         ("Play inside it", "The game builds its walls and floor from the scan, so you walk with "
+                            "gravity, bump into furniture, and throws arc and land. Pumpkin smash "
+                            "runs in the showcase room.", "play", "Play Pumpkin smash"))
+# The pipeline's five steps, one plain line each. The numbers are the showcase room's own and the
+# default settings', from docs/devlog.md and docs/pipeline.md.
+_PIPELINE = (("Frames", "Picks the sharpest frame for every 0.6 s of video."),
+             ("Cameras", "Places every frame with COLMAP, solving twice so a wrong first guess of "
+                         "the lens can't split the room. The showcase room: 207 of 207 frames in "
+                         "one piece."),
+             ("Depth", "MoGe-2 estimates each frame's depth, fitted to the camera solve's points. "
+                       "The showcase room: 195 of 207 frames fitted."),
+             ("Training", "gsplat trains 1,000,000 splats in 15,000 steps on one GPU."),
+             ("Cleanup", "Removes faint, isolated and unseen splats, and writes a 6.6 MB file for "
+                         "the browser."))
+_FEATURES = (("Walk through it", "A 3D tour from your own video. Drag to look around, or press "
+                                 "Tour and it walks from room to room."),
              ("Named rooms", "Stand in the kitchen, call it Kitchen. Visitors jump straight to "
                              "every room you name."),
              ("The details that matter", "Rent, deposit, BHK, square feet, floor, furnishing, "
@@ -186,82 +226,111 @@ _FEATURES = (("Walk through it", "A real 3D tour from your own video. Drag to lo
                                    "private and take messages only."),
              ("Pause any time", "Let the home, pause the link. Old links show the listing is no "
                                 "longer available."))
-_FAQ = (("How long does a tour take?",
-         "About 30 to 95 minutes after the upload, depending on the quality you pick. You can fill "
-         "in the listing while it runs, and the link shows the tour once it's ready."),
+_FAQ = (("How long does a scene take?",
+         "The showcase room took 31 minutes on one GPU, from a 2-minute video. The page you "
+         "start a scene from gives the time for each quality."),
         ("What should I film?", None),      # the filming advice, FILMING_LINE, as the start page gives it
-        ("Who can see a listing?",
-         "Only people who have its link. Listing pages aren't in search engines, and you can "
-         "pause a listing at any time."),
+        ("Who can see a scene?",
+         "Only you, until you make its share link or a listing of it. Listing pages aren't in "
+         "search engines, and you can pause a listing or turn a share link off at any time."),
         ("What happens to enquiries?",
-         "They go only to the account that made the listing, and they're deleted after 90 days."))
+         "They go only to the account that made the listing. Each listing's message form says "
+         "how long they're kept."))
+
+
+def _hero(featured: tuple[str, str] | None, poster: str | None) -> str:
+    """The hero: what Splattr makes, for any place, and the featured room to prove it. The poster
+    is a frame of that room's own scene and opens its tour."""
+    if featured is None:
+        ctas = ('<a class="btn btn-primary" href="/showcase">See the showcase</a>'
+                '<a class="btn" href="/signin">Scan your own place</a>')
+    else:
+        ctas = ('<a class="btn btn-primary" href="/showcase/featured?mode=tour">Walk through a '
+                'real room</a><a class="btn" href="/showcase/featured?mode=play">Play in it</a>'
+                '<a class="btn btn-quiet" href="/signin">Scan your own place</a>')
+    art = ""
+    if featured is not None and poster:
+        title = featured[1]
+        art = ('<a class="hero-poster" href="/showcase/featured?mode=tour" '
+               f'aria-label="Walk through {esc(title)} in 3D">'
+               f'<img src="{esc(poster)}" width="1200" height="900" '
+               f'alt="{esc(title)}: a real room, filmed on a phone and shown in 3D">'
+               '<span class="hero-play" aria-hidden="true"></span>'
+               f'<span class="hero-cap"><strong>{esc(title)}</strong>'
+               '<span>Filmed on a phone. Open its tour.</span></span></a>')
+    return (f'<section class="hero"><div class="wrap hero-row{" has-art" if art else ""}">'
+            '<div class="hero-copy">' + _eyebrow("3D scenes from one phone video") +
+            '<h1><span class="line">Any place,</span><span class="line">in 3D.</span></h1>'
+            '<p class="sub">Splattr turns one phone video into a 3D scene. Walk through it, share '
+            'it with a link, or play a game inside it.</p>'
+            f'<div class="hero-ctas">{ctas}</div></div>{art}</div></section>')
+
+
+def _use_href(where: str, featured: tuple[str, str] | None) -> str:
+    """Where a use's link goes: a section of this page, or the featured room in a mode, or the
+    showcase when nothing is featured."""
+    if where.startswith("#"):
+        return where
+    return f"/showcase/featured?mode={where}" if featured is not None else "/showcase"
+
+
+def _room_line(featured: tuple[str, str] | None) -> str:
+    """The showcase room's own numbers, under the hero, while that room is the featured one."""
+    room = SHOWCASE_ROOM
+    if featured is None or featured[0] != room.job_id:
+        return ""
+    return ('<section class="room-line" aria-label="This room in numbers"><div class="wrap"><p>'
+            f'This room: a <b>{room.video_minutes}-minute</b> phone video, <b>{room.frames}</b> '
+            f'frames placed, <b>{room.splats:,}</b> splats, <b>{room.minutes} minutes</b> on one '
+            'GPU.</p></div></section>')
 
 
 def landing_page(entries: Sequence[tuple[str, str]],
-                 featured: tuple[str, str] | None = None) -> str:
-    """The signed-out home page: what Splattr does, for homes, a few real tours, and the featured
-    one's tour and game."""
-    hero = ('<section class="hero"><div class="wrap hero-row"><div class="hero-copy">'
-            + _eyebrow("Home tours from one phone video") +
-            '<h1><span class="line">Every home,</span><span class="line">in 3D.</span></h1>'
-            '<p class="sub">Film a flat on your phone. Splattr turns it into a 3D walk-through '
-            'and one link with the rent, the size and a way to reach you.</p>'
-            '<div class="hero-ctas"><a class="btn btn-primary" href="/signin">Make a listing</a>'
-            '<a class="btn" href="/showcase/featured">See a real tour</a>'
-            '<a class="btn btn-quiet" href="#how">How it works</a></div></div>'
-            + _hero_art() + '</div></section>')
-    steps = "".join(f'<article class="step-tile"><span class="step-number">{n:02d}</span>'
-                    f'<h3>{esc(name)}</h3><p>{esc(text)}</p></article>'
-                    for n, (name, text) in enumerate(_STEPS, start=1))
+                 featured: tuple[str, str] | None = None, poster: str | None = None) -> str:
+    """The signed-out home page: what the pipeline makes, with the featured room as the proof,
+    what a scene is for, how the pipeline works, listings for homes, a few real rooms and the
+    questions. `poster` is the address of the featured room's poster, when the app has one."""
+    uses = "".join(
+        f'<article class="use"><h3>{esc(name)}</h3><p>{esc(line)}</p>'
+        f'<a class="use-link" href="{esc(_use_href(where, featured))}">'
+        f'{esc(label)}</a></article>'
+        for name, line, where, label in _USES)
+    for_ = ('<section id="uses" class="band"><div class="wrap"><div class="sec-head">'
+            '<h2>What it\'s for.</h2><p>One scene, three uses that work today.</p></div>'
+            f'<div class="uses">{uses}</div></div></section>')
+    steps = "".join(f'<li class="step-tile"><span class="step-number">{n:02d}</span>'
+                    f'<h3>{esc(name)}</h3><p>{esc(line)}</p></li>'
+                    for n, (name, line) in enumerate(_PIPELINE, start=1))
     how = ('<section id="how" class="band"><div class="wrap"><div class="sec-head">'
-           '<h2>Three steps.</h2><p>No camera rig, no app, no 3D skills. The phone you already '
-           f'have.</p></div><div class="steps-grid">{steps}</div></div></section>')
-    features = "".join(f'<article class="feature"><h3>{esc(name)}</h3><p>{esc(text)}</p></article>'
-                       for name, text in _FEATURES)
+           '<h2>How the pipeline works.</h2><p>Five steps turn the video into the scene, on one '
+           f'cloud GPU.</p></div><ol class="steps-grid five">{steps}</ol>'
+           f'<p class="pipe-links"><a href="{REPO}">The code on GitHub</a>'
+           f'<a href="{REPO}/blob/main/docs/pipeline.md">Every step in docs/pipeline.md</a></p>'
+           '</div></section>')
+    features = "".join(f'<article class="feature"><h3>{esc(name)}</h3><p>{esc(line)}</p></article>'
+                       for name, line in _FEATURES)
     homes = ('<section id="homes" class="band"><div class="wrap"><div class="sec-head">'
              '<h2>Made for rentals.</h2><p>For owners and brokers: list a flat once, send one link '
              'and let people walk through it before they visit.</p></div>'
-             f'<div class="features">{features}</div></div></section>')
+             f'<div class="features">{features}</div>'
+             '<p class="band-cta"><a class="btn" href="/signin">Make a listing</a></p>'
+             '</div></section>')
     real = ""
     if entries:
         tiles = "".join(_showcase_tile(job_id, title, None) for job_id, title in entries)
         real = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Real rooms.</h2>'
                 '<a class="pill-link" href="/showcase"><span class="dot" aria-hidden="true"></span>'
-                f'See the showcase</a></div>{_featured_card(featured)}'
-                f'<ul class="tiles">{tiles}</ul></div></section>')
+                f'See the showcase</a></div><ul class="tiles">{tiles}</ul></div></section>')
     faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a or FILMING_LINE)}</p></details>'
                   for q, a in _FAQ)
     questions = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Questions.</h2>'
                  f'<p>The short answers.</p></div><div class="faq">{faq}</div></div></section>')
-    return layout("Every home, in 3D", hero + how + homes + real + questions, csrf=None,
-                  signed_in=False, page="landing", heading=False, public=True,
-                  head=['<meta name="description" content="Film a home on your phone and send '
-                        'one link with its 3D tour, its details and a way to reach you.">'])
-
-
-def _featured_card(featured: tuple[str, str] | None) -> str:
-    """The featured room, with its tour and its game as two separate ways in."""
-    if featured is None:
-        return ""
-    job_id, title = featured
-    base = f"/showcase/{esc(job_id)}"
-    return ('<div class="featured-room panel"><div><p class="eyebrow">Featured room</p>'
-            f'<h3>{esc(title)}</h3><p class="muted">Filmed on a phone, in 3D. Take a walk through it, '
-            'stop by stop, or play Pumpkin smash in it.</p></div><div class="featured-actions">'
-            f'<a class="btn btn-primary" href="{base}?mode=tour">Take the tour</a>'
-            f'<a class="btn" href="{base}?mode=play">Play Pumpkin smash</a></div></div>')
-
-
-def _hero_art() -> str:
-    """A drawn listing: a room of splats and the card a visitor sees. Decoration only."""
-    dots = "".join(f'<span class="splat s{n}"></span>' for n in range(1, 13))
-    return ('<div class="hero-art" aria-hidden="true"><div class="room"><div class="floor"></div>'
-            f'{dots}</div><div class="mock-card"><span class="mock-pill">For rent</span>'
-            '<p class="mock-price"><b>₹42,000</b> /month</p><p class="mock-title">2 BHK apartment, '
-            'Indiranagar</p><div class="mock-facts"><span>2 BHK</span><span>1,180 sq ft</span>'
-            '<span>Semi-furnished</span></div><div class="mock-rooms"><span>Living room</span>'
-            '<span>Kitchen</span><span>Bedroom 1</span></div>'
-            '<span class="mock-button">Message the owner</span></div></div>')
+    body = _hero(featured, poster) + _room_line(featured) + for_ + how + homes + real + questions
+    return layout("Any place, in 3D", body, csrf=None, signed_in=False, page="landing",
+                  heading=False, public=True,
+                  head=['<meta name="description" content="Splattr turns one phone video into a '
+                        '3D scene you can walk through, share with a link, or play a game '
+                        'inside.">'])
 
 
 def signin_page(token: str, error: str | None = None) -> str:
@@ -269,8 +338,8 @@ def signin_page(token: str, error: str | None = None) -> str:
                     f'<span><strong>{name}</strong> {text}</span></li>'
                     for n, (name, text) in enumerate(_STEPS, start=1))
     story = ('<section class="auth-hero" aria-label="About Splattr">'
-             + _eyebrow("Home tours from one phone video") +
-             '<p class="auth-tagline">Film a home on your phone. Send one link with its 3D tour.'
+             + _eyebrow("3D scenes from one phone video") +
+             '<p class="auth-tagline">Film a place on your phone. Send one link to its 3D scene.'
              f'</p><ol class="auth-steps">{steps}</ol></section>')
     card = ('<section class="auth-card"><h1>Sign in</h1>'
             '<p class="muted">Use the account name and password you were given.</p>'
