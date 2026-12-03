@@ -48,7 +48,12 @@ def test_the_visitors_address_needs_the_workers_secret() -> None:
                     {**vouched, "x-splattr-client-ip": "not an address"}):
         assert proxy.through_proxy(request(headers), trusted).source_ip == "198.51.100.1"
     # With no hash in config.toml, nobody is trusted, the Worker included.
-    assert proxy.through_proxy(request(vouched), website_config()).source_ip == "198.51.100.1"
+    untrusted = website_config(proxy_secret_sha256="")
+    assert proxy.through_proxy(request(vouched), untrusted).source_ip == "198.51.100.1"
+    # The real config.toml trusts only the real Worker's secret, never the tests' one.
+    real = website_config()
+    assert len(real.proxy_secret_sha256) == 64 and real.proxy_secret_sha256 != DIGEST
+    assert proxy.through_proxy(request(vouched), real).source_ip == "198.51.100.1"
 
 
 @given(st.dictionaries(st.sampled_from(["x-splattr-proxy", "x-splattr-client-ip",
