@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 
-from tests.website_helpers import REPO_ROOT
+from tests.website_helpers import REPO_ROOT, website_config
 
-APP_URL = "https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws"
+# The app's own domain, whose Worker passes requests on to the function URL (docs/splattr.md).
+APP_URL = "https://splattr.voxelis.in"
 STAGE = (REPO_ROOT / "scripts" / "stage_site.sh").read_text(encoding="utf-8")
 VIEWER = REPO_ROOT / "app" / "viewer"
 
@@ -16,7 +17,8 @@ def redirect_rules() -> list[list[str]]:
     return [line.split() for line in text.splitlines() if line.strip()]
 
 
-def test_the_site_sends_the_app_and_the_showcase_to_the_function_url() -> None:
+def test_the_site_sends_the_app_and_the_showcase_to_the_apps_domain() -> None:
+    assert APP_URL == website_config().site_origin
     assert redirect_rules() == [
         ["/app", f"{APP_URL}/", "302"],
         ["/app/*", f"{APP_URL}/:splat", "302"],

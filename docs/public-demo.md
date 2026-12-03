@@ -8,7 +8,7 @@ Select **Explore the demo** to open the Lantern Room. Drag to turn, scroll or pi
 
 **Explore the demo** and **Play Pumpkin smash** open the Lantern Room in the full-window stage. "Click to explore" enters full screen, F toggles it and Esc leaves it, and the top bar's Help lists the controls. Play opens Wisp's opening and the game. `#explore` and `#play` at the end of the address open the room straight away, which is where an empty public showcase sends people.
 
-**See the showcase** and **Make your own** go to the AWS app: [`deploy/cloudflare/_redirects`](../deploy/cloudflare/_redirects) sends `/showcase`, `/showcase/*`, `/app` and `/app/*` to the app's function URL with a 302. The public showcase needs no sign-in and shows only the entries its owner shows; video upload, job history, downloads and share links run in the [signed-in AWS app](aws-setup.md#the-website).
+**See the showcase** and **Make your own** go to the AWS app: [`deploy/cloudflare/_redirects`](../deploy/cloudflare/_redirects) sends `/showcase`, `/showcase/*`, `/app` and `/app/*` to the app's own domain, [splattr.voxelis.in](https://splattr.voxelis.in/), with a 302. Its Worker passes each request on to the function URL ([splattr.md](splattr.md)). The public showcase needs no sign-in and shows only the entries its owner shows; video upload, job history, downloads and share links run in the [signed-in AWS app](aws-setup.md#the-website).
 
 ## Contribute and deploy
 
