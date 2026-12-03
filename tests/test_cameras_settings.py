@@ -55,6 +55,7 @@ REAL_OWN = {
     "min_placed_frames": 20,
     "min_placed_share": 0.5,
     "focal_second_pass": True,  # D23
+    "group_min_shared_points": 30,  # D24
     "up_agreement": 0.5,
     "axis_point_min_eigen_share": 0.1,  # O3
     "axis_point_min_front_share": 0.5,  # A5
@@ -283,6 +284,7 @@ OWN_RANGES = {
     "min_placed_frames": WHOLE_ABOVE_0,
     "min_placed_share": ZERO_TO_1,
     "focal_second_pass": BOOL,
+    "group_min_shared_points": WHOLE_ABOVE_0,
     "up_agreement": ABOVE_0_AT_MOST_1,
     "axis_point_min_eigen_share": ABOVE_0_AT_MOST_1,
     "axis_point_min_front_share": ZERO_TO_1,
@@ -395,7 +397,7 @@ def test_the_real_cameras_section_has_exactly_the_expected_keys_and_near_overlap
     assert set(OPTION_RANGES) == set(option_names(colmap_options))
     assert sum(len(keys) for _, keys in OPTION_ROWS) == len(OPTION_RANGES) == 173
     assert set(shared) == set(OPTION_RANGES) | set(REAL_OWN)  # Req 12.1 to 12.3
-    assert len(shared) == 192
+    assert len(shared) == 193
     assert set(RANGES) == set(shared) | {"near_overlap"}  # so the checks below cover every key
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed({"near_overlap": value}) for preset, value in NEAR_OVERLAP.items()}  # 12.4
@@ -600,8 +602,8 @@ def test_read_settings_on_the_test_config_gives_the_presets_near_overlap_and_eve
     assert cameras.min_highest_ray_degrees == 40.0
     assert (cameras.camera_model, cameras.fisheye_fov_degrees, cameras.far_overlap,
             cameras.min_placed_frames, cameras.min_placed_share, cameras.focal_second_pass,
-            cameras.min_vcpus, cameras.min_memory_gb) == ("OPENCV", 120.0, 10, 1, 0.5, False, 16,
-                                                          16)
+            cameras.group_min_shared_points, cameras.min_vcpus, cameras.min_memory_gb) == (
+        "OPENCV", 120.0, 10, 1, 0.5, False, 1, 16, 16)
 
 
 # What set_cameras can change: a Shared_Setting, which every Preset reads, or near_overlap for

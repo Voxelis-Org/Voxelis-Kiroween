@@ -507,8 +507,8 @@ OPTION_RANGES = {key: strategy for strategy, keys in OPTION_ROWS for key in keys
 # The design's table of the other settings (Req 12.10), near_overlap included.
 OWN_ROWS: tuple[tuple[st.SearchStrategy[Any], tuple[str, ...]], ...] = (
     (ABOVE_0_AT_MOST_360, ("fisheye_fov_degrees",)),
-    (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames", "min_vcpus",
-                     "min_memory_gb")),
+    (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames",
+                     "group_min_shared_points", "min_vcpus", "min_memory_gb")),
     (ZERO_TO_1, ("min_placed_share", "axis_point_min_front_share")),
     (BOOL, ("focal_second_pass",)),
     (ABOVE_0_AT_MOST_1, ("up_agreement", "axis_point_min_eigen_share")),

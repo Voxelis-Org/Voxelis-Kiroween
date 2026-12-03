@@ -369,14 +369,14 @@ CAMERAS = "Step: cameras"
 # The Work_Folder's parts (Req 11.1) and the Model_Files of the Levelled_Model (Req 10.5).
 WORK_FOLDER_PARTS = ("`colmap/`", "`images/`", "`masks/`", "`sparse/`", "`solve.json`")
 MODEL_FILES = ("`cameras.bin`", "`images.bin`", "`points3D.bin`")
-# The Cameras_Report's counts (Req 13.1), each pass's among them (D23), and timings (Req 13.2):
+# The Cameras_Report's counts (Req 13.1), each pass's among them (D23, D24), and timings (Req 13.2):
 # one for each COLMAP_Command, with the two Match_Runs as sequential_matcher_near and
 # sequential_matcher_far and the Second_Pass's runs with _second_pass, then the stages.
 CAMERAS_COUNTS = ("picks", "placed_frames", "points3d", "models_found", "fallback_ran",
                   "kept_from_global", "levelled",
                   *(f"{label}_{name}" for label in ("first_pass", "second_pass")
                     for name in ("calibrated_focal_px", "invalid_pairs", "placed_frames",
-                                 "final_focal_px")))
+                                 "final_focal_px", "largest_group")))
 CAMERAS_TIMINGS = ("feature_extractor", "sequential_matcher_near", "sequential_matcher_far",
                    "view_graph_calibrator", "global_mapper", "view_graph_calibrator_second_pass",
                    "global_mapper_second_pass", "mapper", "image_undistorter",

@@ -30,6 +30,13 @@ min_placed_frames is 1 and its min_placed_share the real 0.5, so 8 Picks need 4 
   Second_Pass, and a fisheye camera gets none either. Each way the Second_Pass gives up keeps the
   first pass's Model with its warning, and a Timeout in it fails the step. Each pass's counts
   are checked against the fake's focal lengths and MARKED_INVALID lines.
+- The Largest_Group check (D24): the Second_Pass's Model is the Final_Model only when its
+  Largest_Group is at least as big as the first pass's, a tie included, and otherwise the first
+  pass's Model stays with the warning that gives both sizes. With the test config's
+  group_min_shared_points of 1, a fake Model's Picks, which all see its few WALK_POINTS, make one
+  group, so each Kept_Model's Largest_Group is its Placed_Frames. A threshold above the
+  WALK_POINTS leaves every frame a group of 1, so the passes tie even when their Placed_Frames
+  don't.
 - A Timeout of each command fails, naming its Time_Limit key, with no Fallback (Req 2.8). A
   non-zero exit of the Feature_Extraction or of a Match_Run fails with the exit code and the
   Last_Error_Line (Req 2.9). The Incremental_Run's non-zero exit is the Req 6.10 failure, and its
@@ -247,16 +254,18 @@ def pick_names(numbers: Iterable[int]) -> tuple[str, ...]:
 
 def pass_counts(label: str = "first_pass", *, calibrated: int | None = CALIBRATED_PX,
                 placed: int | None = None, final: int = FINAL_PX,
-                invalid: int | None = None) -> dict[str, int]:
-    """The counts of the pass `label` once its Global_Run has returned (D23): its Calibration's
-    focal length `calibrated`, unless it's None because no Calibration ran, the first
-    MARKED_INVALID count `invalid` when its Command_Log has one, and, when the run wrote a Model,
-    its Kept_Model's Placed_Frames `placed` and final focal length `final`."""
+                invalid: int | None = None, group: int | None = None) -> dict[str, int]:
+    """The counts of the pass `label` once its Global_Run has returned (D23, D24): its
+    Calibration's focal length `calibrated`, unless it's None because no Calibration ran, the
+    first MARKED_INVALID count `invalid` when its Command_Log has one, and, when the run wrote a
+    Model, its Kept_Model's Placed_Frames `placed`, final focal length `final` and Largest_Group
+    `group`, which is `placed` unless given, as the test config makes a fake Model one group."""
     counts = {} if calibrated is None else {f"{label}_calibrated_focal_px": calibrated}
     if invalid is not None:
         counts[f"{label}_invalid_pairs"] = invalid
     if placed is not None:
-        counts |= {f"{label}_placed_frames": placed, f"{label}_final_focal_px": final}
+        counts |= {f"{label}_placed_frames": placed, f"{label}_final_focal_px": final,
+                   f"{label}_largest_group": placed if group is None else group}
     return counts
 
 
@@ -498,10 +507,11 @@ def test_the_second_pass_copies_after_the_first_global_run_and_its_kept_model_is
     the Second_Pass's Calibration reads it, and its Global_Run maps it into
     colmap/global_second_pass/, whose Kept_Model is the Final_Model. Each pass's counts give its
     Calibration's focal length, the first MARKED_INVALID count of its global mapper's log, and
-    its Kept_Model's Placed_Frames and final focal length (D23)."""
+    its Kept_Model's Placed_Frames, final focal length and Largest_Group, the same 6 for both
+    passes, a tie that keeps the Second_Pass (D23, D24)."""
     set_cameras(focal_second_pass=True)
     job = solve_job()
-    fake = fake_colmap(second_global_models=(2, 6),
+    fake = fake_colmap(global_models=(2, 6), second_global_models=(2, 6),
                        invalid_pairs={GLOBAL: (223, 211, 0), GLOBAL_2: (99, 0)})
     events: list[tuple[str, str, bool]] = []  # (moment, run, whether the second copy exists)
 
@@ -525,7 +535,7 @@ def test_the_second_pass_copies_after_the_first_global_run_and_its_kept_model_is
         (ModelCount(0, 2), ModelCount(1, 6)), ModelCount(1, 6), folder)
     assert solved.model.cameras[0].params[0] == SECOND_MAPPED_FOCAL * LONG_EDGE
     assert job.step.counts == {
-        **pass_counts(placed=PICKS, invalid=223),
+        **pass_counts(placed=6, invalid=223),
         **pass_counts("second_pass", calibrated=FINAL_PX, placed=6, final=SECOND_FINAL_PX,
                       invalid=99),
         "fallback_ran": 0, "kept_from_global": 1, "models_found": 2, "placed_frames": 6,
@@ -633,6 +643,58 @@ def test_a_second_pass_that_gives_up_keeps_the_first_pass_model_with_a_warning(
     assert_final_model(job, solved, from_global=True, models=(ModelCount(0, 2), ModelCount(1, 6)),
                        final=ModelCount(1, 6), names=pick_names(range(2, 8)),
                        passes={**pass_counts(placed=6), **second_counts})
+
+
+def smaller_group_warning(shared: int, second: int, first: int) -> str:
+    """The warning for a Second_Pass whose Largest_Group, `second` frames, is smaller than the
+    first pass's `first`, with groups joined from `shared` points (D24)."""
+    return (f"The second pass's largest group of frames joined by {shared} or more shared "
+            f"points holds {second} frames, fewer than the first pass's {first}, so the first "
+            "pass's cameras were kept.")
+
+
+def test_a_second_pass_whose_largest_group_is_smaller_keeps_the_first_pass_model(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None]) -> None:
+    """D24: the Second_Pass's Kept_Model places 6 of the 8 Picks, which passes the Placed_Check,
+    but its Largest_Group of 6 is smaller than the first pass's 8, so the first pass's Model is
+    the Final_Model, with the warning, and the report gives both sizes."""
+    set_cameras(focal_second_pass=True)
+    job = solve_job()
+    fake = fake_colmap(second_global_models=(6, 2))
+    solved = job.solve(fake.run)
+    assert run_names(fake) == list(SECOND_RUNS)
+    assert job.step.warnings == [smaller_group_warning(1, 6, PICKS)]
+    assert_final_model(job, solved, from_global=True, models=(ModelCount(0, PICKS),),
+                       final=ModelCount(0, PICKS), names=pick_names(range(PICKS)),
+                       passes={**pass_counts(placed=PICKS),
+                               **pass_counts("second_pass", calibrated=FINAL_PX, placed=6,
+                                             final=SECOND_FINAL_PX)})
+
+
+# The Second_Pass kept by the Largest_Group check (D24): the test config's changes, each pass's
+# global mapper's Models, the Final_Model, and the first and second passes' Largest_Groups.
+SECOND_KEPT = [
+    pytest.param({}, (2, 6), (PICKS,), ModelCount(0, PICKS), (6, PICKS), id="a bigger group"),
+    pytest.param({"group_min_shared_points": 5}, (PICKS,), (6, 2), ModelCount(0, 6), (1, 1),
+                 id="frames sharing fewer points than the join are groups of 1, a tie"),
+]
+
+
+@pytest.mark.parametrize(("settings", "first", "second", "final", "groups"), SECOND_KEPT)
+def test_a_second_pass_whose_largest_group_is_at_least_the_first_passs_is_kept(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], settings: dict[str, Any], first: tuple[int, ...],
+        second: tuple[int, ...], final: ModelCount, groups: tuple[int, int]) -> None:
+    set_cameras(focal_second_pass=True, **settings)
+    job = solve_job()
+    fake = fake_colmap(global_models=first, second_global_models=second)
+    solved = job.solve(fake.run)
+    assert (solved.mapper, solved.second_pass, solved.final) == ("global", True, final)
+    assert solved.folder == job.paths.second_global_models / str(final.number)
+    assert job.step.warnings == []
+    assert (job.step.counts["first_pass_largest_group"],
+            job.step.counts["second_pass_largest_group"]) == groups
 
 
 @pytest.mark.parametrize(("name", "command", "key"), [

@@ -195,16 +195,18 @@ BASE_PICKS = {"fast": 2, "default": 3, "quality": 4}
 # points CONFIG_PATH at the test config.
 REAL_CAMERAS = tomllib.loads((REPO_ROOT / "config.toml").read_text(encoding="utf-8"))["cameras"]
 
-# The test config's [cameras] Shared_Settings: the real config's, with three test values on top
+# The test config's [cameras] Shared_Settings: the real config's, with four test values on top
 # (cameras spec, C5): min_placed_frames at 1, so tiny Jobs pass the Placed_Check, every
-# *_timeout_seconds at 60, and focal_second_pass at false, so a test runs the one pass unless it
-# turns the Second_Pass on with set_cameras (real: true, D23). Each real value keeps the type
-# tomllib gave it, so toml_value writes it back as the same TOML type. The test values are
-# integers and a bool.
+# *_timeout_seconds at 60, focal_second_pass at false, so a test runs the one pass unless it
+# turns the Second_Pass on with set_cameras (real: true, D23), and group_min_shared_points at 1,
+# so the Picks of a fake Model, which all see its few WALK_POINTS, make one Largest_Group (real:
+# 30, D24). Each real value keeps the type tomllib gave it, so toml_value writes it back as the
+# same TOML type. The test values are integers and a bool.
 CAMERAS = {**{key: value for key, value in REAL_CAMERAS.items() if key not in PRESETS},
            "min_placed_frames": 1,
            **{key: 60 for key in REAL_CAMERAS if key.endswith("_timeout_seconds")},
-           "focal_second_pass": False}
+           "focal_second_pass": False,
+           "group_min_shared_points": 1}
 
 # The test config's near_overlap, the one Preset_Setting of [cameras], for each Preset: the real
 # config's.

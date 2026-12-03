@@ -323,6 +323,8 @@ min_placed_frames = 20
 min_placed_share = 0.5
 # Solve twice: the second global mapper starts from the first's final focal length, trusted, because view_graph_calibrator's focal can start it far off. false solves once.
 focal_second_pass = true
+# Two placed frames are joined when they share at least this many camera-solve points. The second pass is kept only when its largest group of joined frames is at least as big as the first pass's.
+group_min_shared_points = 30
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.

@@ -91,6 +91,8 @@ class CamerasSettings:
     min_placed_frames: int  # the Placed_Check's fewest Placed_Frames (D9)
     min_placed_share: float  # the Placed_Check's smallest share of the Picks (D9)
     focal_second_pass: bool  # whether the Second_Pass runs after a Global_Run that passed (D23)
+    # the fewest points two Placed_Frames share to be joined in a Largest_Group (D24)
+    group_min_shared_points: int
     level: LevelSettings  # up_agreement, heading_min_degrees, the two axis point shares
     min_highest_ray_degrees: float  # the minimum upward coverage before a warning
     timeouts: Mapping[str, float]  # each COLMAP command's Time_Limit in seconds, by command
@@ -409,6 +411,7 @@ _SHARED: dict[str, Range] = {
     "min_placed_frames": _WHOLE_ABOVE_ZERO,
     "min_placed_share": _ZERO_TO_ONE,
     "focal_second_pass": _BOOL,
+    "group_min_shared_points": _WHOLE_ABOVE_ZERO,
     "up_agreement": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_eigen_share": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_front_share": _ZERO_TO_ONE,
@@ -464,6 +467,7 @@ def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> Cam
         min_placed_frames=values["min_placed_frames"],
         min_placed_share=values["min_placed_share"],
         focal_second_pass=values["focal_second_pass"],
+        group_min_shared_points=values["group_min_shared_points"],
         level=_level(values),
         min_highest_ray_degrees=values["min_highest_ray_degrees"],
         timeouts={command: values[key] for command, key in TIMEOUT_KEYS.items()},

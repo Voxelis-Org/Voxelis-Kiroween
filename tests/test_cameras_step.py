@@ -184,8 +184,11 @@ CALIBRATED_PX = round(CALIBRATED_SHARE * CAMERAS["image_reader_default_focal_len
 FINAL_PX = round(MAPPED_FOCAL * 16)
 SECOND_FINAL_PX = round(SECOND_MAPPED_FOCAL * 16)
 # The first pass's counts of a Global_Run that placed every Pick after a Calibration that worked.
+# With the test config's group_min_shared_points of 1, every Pick of the fake Model, which all
+# see its WALK_POINTS, is in its Largest_Group (D24).
 FIRST_PASS = {"first_pass_calibrated_focal_px": CALIBRATED_PX,
-              "first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX}
+              "first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX,
+              "first_pass_largest_group": PICKS}
 # The fake global mapper's two Models: Model 0 places Picks 0 and 1, and Model 1, the Kept_Model,
 # Picks 2 to 7, whose files are PLACED, in Pick_Number order.
 TWO_MODELS = {"global_models": (2, 6)}
@@ -657,7 +660,8 @@ REPORT_RUNS = [
                  id="the fallback with the mask"),
     pytest.param({"camera_model": "RADIAL_FISHEYE"}, False, {},
                  (EXTRACT, NEAR, FAR, GLOBAL, UNDISTORT), 0, [FISHEYE_WARNING, LOOK_UP_WARNING],
-                 {"first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX},
+                 {"first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX,
+                  "first_pass_largest_group": PICKS},
                  id="the fisheye camera"),
 ]
 
@@ -1152,18 +1156,21 @@ CALIBRATE_2, GLOBAL_2 = "view_graph_calibrator_second_pass", "global_mapper_seco
 SECOND_RUNS = (EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, CALIBRATE_2, GLOBAL_2, UNDISTORT)
 
 
-@pytest.mark.parametrize(("second_pass", "runs", "model", "focal"), [
-    pytest.param(False, RADIAL_RUNS, ("global", "0"), MAPPED_FOCAL * 16, id="one pass"),
-    pytest.param(True, SECOND_RUNS, ("global_second_pass", "0"), SECOND_MAPPED_FOCAL * 16,
+@pytest.mark.parametrize(("second_pass", "script", "runs", "model", "focal"), [
+    pytest.param(False, {}, RADIAL_RUNS, ("global", "0"), MAPPED_FOCAL * 16, id="one pass"),
+    pytest.param(True, {}, SECOND_RUNS, ("global_second_pass", "0"), SECOND_MAPPED_FOCAL * 16,
                  id="two passes"),
+    # The Second_Pass's Kept_Model places 6 Picks, so its Largest_Group is smaller (D24).
+    pytest.param(True, {"second_global_models": (6, 2)}, SECOND_RUNS, ("global", "0"),
+                 MAPPED_FOCAL * 16, id="two passes, the second with a smaller group"),
 ])
 def test_focal_second_pass_decides_whose_model_is_undistorted_levelled_and_recorded(
         cameras_job: Callable[..., str], fake_colmap: type[FakeColmap],
-        set_cameras: Callable[..., None], second_pass: bool, runs: tuple[str, ...],
-        model: tuple[str, str], focal: float) -> None:
+        set_cameras: Callable[..., None], second_pass: bool, script: dict[str, Any],
+        runs: tuple[str, ...], model: tuple[str, str], focal: float) -> None:
     set_cameras(focal_second_pass=second_pass)
     job_id = cameras_job()
-    fake = fake_colmap()
+    fake = fake_colmap(**script)
     done = run_done(job_id)
     assert [run.name for run in fake.runs] == list(runs)
     # The Undistortion takes the Final_Model, the Second_Pass's with two passes, and the
@@ -1174,15 +1181,15 @@ def test_focal_second_pass_decides_whose_model_is_undistorted_levelled_and_recor
     assert camera.params[:2] == (focal, focal)
     record = done.solve_record()
     assert (record["mapper"], record["second_pass"], record["final_model"]) == (
-        "global", second_pass, 0)
+        "global", model[0] == "global_second_pass", 0)
 
 
 def test_with_the_second_pass_the_report_gives_each_passs_counts_and_timings(
         cameras_job: Callable[..., str], fake_colmap: type[FakeColmap],
         set_cameras: Callable[..., None]) -> None:
-    """D23: each pass's Calibration focal length, the first MARKED_INVALID count of its global
-    mapper's log, and its Kept_Model's Placed_Frames and final focal length, each an int, and a
-    timing for each of the Second_Pass's runs."""
+    """D23, D24: each pass's Calibration focal length, the first MARKED_INVALID count of its
+    global mapper's log, and its Kept_Model's Placed_Frames, final focal length and Largest_Group,
+    each an int, and a timing for each of the Second_Pass's runs."""
     set_cameras(focal_second_pass=True)
     job_id = cameras_job()
     fake_colmap(invalid_pairs={GLOBAL: (223, 211, 0), GLOBAL_2: (99, 0)})
@@ -1191,6 +1198,7 @@ def test_with_the_second_pass_the_report_gives_each_passs_counts_and_timings(
         "picks": PICKS, **FIRST_PASS, "first_pass_invalid_pairs": 223,
         "second_pass_calibrated_focal_px": FINAL_PX, "second_pass_invalid_pairs": 99,
         "second_pass_placed_frames": PICKS, "second_pass_final_focal_px": SECOND_FINAL_PX,
+        "second_pass_largest_group": PICKS,
         "placed_frames": PICKS, "points3d": len(WALK_POINTS), "models_found": 1,
         "fallback_ran": 0, "kept_from_global": 1, "levelled": 1}
     assert all(type(value) is int for value in report["counts"].values())
