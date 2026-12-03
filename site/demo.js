@@ -96,8 +96,9 @@ for (const link of document.querySelectorAll('[data-open]')) {
     });
 }
 document.addEventListener('keydown', (event) => {
-    // Esc closes the room, unless it's leaving full screen, freeing the mouse or ending a game.
-    if (event.key === 'Escape' && open?.stage && !open.stage.viewer.gameOn && !document.fullscreenElement
+    // Esc closes the room, unless it's leaving full screen, freeing the mouse, or ending a game or
+    // the tour.
+    if (event.key === 'Escape' && open?.stage && !open.stage.viewer.gameOn && !open.stage.viewer.touring && !document.fullscreenElement
         && !document.webkitFullscreenElement && !document.pointerLockElement) {
         close();
     }

@@ -88,7 +88,7 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "smash-human.js", "smash.css", "smash-rules.js", "smash-layout.js", "smash-story.js",
                 "game/rounds.json", "game/lantern-room.json", "audio/lines.json",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
-                "modes.js",
+                "modes.js", "stops.js",
                 "wisp.svg",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")

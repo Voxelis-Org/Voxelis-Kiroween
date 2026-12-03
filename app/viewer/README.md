@@ -4,8 +4,8 @@ A web viewer for one finished job's splat. It opens `out/clean.sog`, or `out/tra
 
 The camera moves with the PlayCanvas engine's own camera controls, `scripts/esm/camera-controls.mjs` from the engine's v2.24.3 release. It starts in orbit mode, turning around the middle of the scene, so the room can be seen from every side like a dollhouse. The **Walk** button, beside the **Tour** button, switches to walk mode, which looks around from where the camera stands, and back.
 
-- **Laptop:** a left drag orbits, or looks around in walk mode. A right drag, or a left drag with Shift held, pans. The wheel (or a trackpad pinch) zooms. WASD or the arrow keys move, Q and E go down and up, Shift moves twice as fast and Ctrl half as fast. A double-click focuses on the point under it. Space or the **Tour** button plays and pauses the tour.
-- **Phone:** one finger orbits, two fingers pan, a pinch zooms and a double tap focuses on the point under it. In walk mode, the engine's two on-screen joysticks appear under your thumbs: the one on the left half of the screen moves and the one on the right turns. The **Tour** button plays and pauses the tour.
+- **Laptop:** a left drag orbits, or looks around in walk mode. A right drag, or a left drag with Shift held, pans. The wheel (or a trackpad pinch) zooms. WASD or the arrow keys move, Q and E go down and up, Shift moves twice as fast and Ctrl half as fast. A double-click focuses on the point under it. The **Tour** button starts and ends the tour, and Space pauses it.
+- **Phone:** one finger orbits, two fingers pan, a pinch zooms and a double tap focuses on the point under it. In walk mode, the engine's two on-screen joysticks appear under your thumbs: the one on the left half of the screen moves and the one on the right turns. The **Tour** button starts and ends the tour.
 
 Until the splat is on screen, a loading screen shows how much of the file has arrived, as a bar, a percentage and megabytes. With no `Content-Length` from the host, it shows only the megabytes and a sliding bar. Once the download is complete, it says the splat is unpacking while the engine decodes it.
 
@@ -17,13 +17,15 @@ The full-window stage, on a showcase entry's page and the public site's Lantern 
 
 ## The tour
 
-When the job has a usable `out/cameras.json` with at least two cameras, the **Tour** button walks the filmed path: the camera centres in pick order, looking where the phone looked, with no roll.
+The **Tour** walks through the room from stop to stop. It never replays the filming. `stops.js` holds all of it, with no engine, so the tests run it in Node.
 
-- **Smooth:** the centres and view directions are smoothed over their neighbouring picks, which takes out the hand's shake. The path is then smoothed again over half a second of the tour's clock, so speed and turning change gently. The tour speeds up over its first 0.8 s and slows into its end.
-- **Walking speed:** COLMAP's scale is arbitrary, so the viewer has no metres. The tour covers about one scene length (the diagonal of the camera centres' box) every 8 s, which is about 0.6 m/s for a room 5 m across. The whole walk takes between 20 s and 90 s, and it never turns faster than 30° a second, so a pan on the spot still takes time. These numbers are at the top of `tour.js`.
-- **Looking around:** a one-finger or left mouse drag while the tour plays turns the view without stopping the walk. 1.5 s after the last drag, the view eases back to the path's heading.
-- **Taking over:** moving (WASD, the arrows, Q or E), the wheel, a trackpad scroll, a pinch or any two-finger touch, a right or Shift drag, a double-click or double tap, or the **Walk** button stops the tour and gives the camera back to the controls where the tour left it.
-- **Picking up again:** play starts from the path's point nearest the camera and glides onto the path from wherever the camera is, over 0.6 s to 3 s depending on the distance. Within the last 0.5 s of the path, play starts again from the beginning.
+- **The stops:** a showcase entry's own, which its owner adds on the job's page (name the view, **Add tour stop**) and orders in the showcase manager, or a listing's named rooms. With none, the viewer picks them from the filmed cameras the first time the tour plays. A camera's view is a candidate only when all four hold: the median distance to what it sees, over a fan of 15 rays to the first solid cube of the walls grid, is at least half the median over all cameras; its height is in the middle 60% of the cameras' heights; it looks within 25° of level; and its heading is within 10° of both neighbouring picks', so it isn't in a fast turn. From the candidates, 8 equal sectors of heading each give the one whose nearest quarter of the view is furthest away, so a wide view of the room beats one with a wall close by. A sector with no candidate gives no stop. An automatic stop looks level or a little down, never up at the ceiling, and they're named View 1, View 2 and on.
+- **The order:** the stops make one loop, the quickest walk round them all, starting at the one nearest the first camera: every order for 8 stops or fewer, nearest neighbour and 2-opt above that. An owner's stops keep the owner's order.
+- **Between stops:** A* finds a way through the walls grid's open cubes (the grid the game builds from the splat, built once for both), keeping near eye height and off the walls. Its corners are cut wherever the straight line stays open, and a smooth curve goes through what's left. Every point of the curve, and every line between them, is checked open, and a curve that isn't falls back to the straight cuts. A stop that no way through the open cubes reaches, like one saved outside the room, is a cut. Without a grid, every leg is straight.
+- **Walking:** a leg goes at the filmed-path tour's pace, a scene length every 8 s (about 0.6 m/s for a room 5 m across), speeding up over its first 0.6 s and slowing over its last, and it turns towards the next stop's view on the way, never faster than 30° a second. At each stop it holds 3 s, with the stop's name in the tour's bar. From wherever the camera is, it first glides to the first stop, and after one loop it ends back at the first stop and the stage goes back to Explore.
+- **Its controls:** the tour's bar along the bottom shows the stop it's at or walking to and its number, with Previous, Pause, Next and End. On a laptop Space pauses and carries on, ← and → go to the previous and next stop, and Esc ends it. A drag looks around without stopping it, and 1.5 s after the last drag the view eases back. Moving (WASD, ↑ ↓, Q or E), the wheel, a pinch, a right or Shift drag, a double-click or the **Walk** button ends the tour and gives the camera to the controls where the tour left it.
+
+`tour.js` keeps the filmed path, which haunted mode's ghost and Pumpkin smash still use.
 
 ## Getting around
 
@@ -38,13 +40,13 @@ When the job has a usable `out/cameras.json` with at least two cameras, the **To
 
 ## Haunted mode
 
-A Halloween easter egg, off by default and never saved. Press H while the viewer has focus, or tap the Voxelis logo in the top left three times within a second, to turn it on or off. It dims the room, with a cold vignette at the edges, and sends a faint ghost along the tour's path at the tour's pace, looping. The ghost starts at the point of the path nearest the middle of the view that's at least 0.3 scene lengths in front of the camera. It's an SVG over the canvas, placed each frame where its point shows on screen, so the splat never hides it. With `prefers-reduced-motion`, it glides without bobbing. A job with no tour has no ghost, but the room still dims.
+A Halloween easter egg, off by default and never saved. Press H while the viewer has focus, or tap the Voxelis logo in the top left three times within a second, to turn it on or off. It dims the room, with a cold vignette at the edges, and sends a faint ghost along the filmed path (`tour.js`) at the tour's pace, looping. The ghost starts at the point of the path nearest the middle of the view that's at least 0.3 scene lengths in front of the camera. It's an SVG over the canvas, placed each frame where its point shows on screen, so the splat never hides it. With `prefers-reduced-motion`, it glides without bobbing. A job with no tour has no ghost, but the room still dims.
 
 It's plain HTML, CSS and JavaScript with no build step and no iframe. It runs on the PlayCanvas engine 2.24.3 (MIT), drawn with WebGL 2. Engine 2.11.0 was the first to read the SOG version 2 that splat-transform 3.8.0 writes, 2.11.1 to 2.11.7 fixed it, and 2.24.0 added reading each file's anti-aliasing flag. The engine also reads SOG version 3, but not the old version 3 layout of splat-transform 3.11.0 and 3.11.1, so if splat-transform ever moves past 3.8.0, skip those two.
 
 ## Pumpkin smash
 
-A Halloween game that runs on any scene with a tour's path, hosted by Wisp the ghost. How to fit it to a new scene is in [docs/pumpkin-smash.md](../../docs/pumpkin-smash.md), and its rules for a later chat in [.kiro/steering/pumpkin-smash.md](../../.kiro/steering/pumpkin-smash.md).
+A Halloween game that runs on any scene with a filmed path, hosted by Wisp the ghost. How to fit it to a new scene is in [docs/pumpkin-smash.md](../../docs/pumpkin-smash.md), and its rules for a later chat in [.kiro/steering/pumpkin-smash.md](../../.kiro/steering/pumpkin-smash.md).
 
 - **The opening:** the **Pumpkin smash** button (or **Play** on the full-window stage, or P) stops the tour, turns haunted mode off and dims the room. Wisp floats in and a haunted paper unrolls: a torn, softly glowing parchment that sways a little. It's level 1's rules page: Wisp's lines from `audio/lines.json` appear on it one at a time in ink at reading speed, each with its subtitle along the bottom, then that level's rules, worked out from its settings (`levelRules` in `smash-rules.js`), and how to play. Its buttons are **Start**, **Skip** (everything at once) and **Sound on/off**. With `prefers-reduced-motion` the paper doesn't sway and every line shows at once.
 - **The levels:** Start gives a 3-2-1, then three levels from `game/rounds.json`, each adding to the one before. Level 1 is the chase the first game had: pumpkins float about the room, notice you once they see you or hear you close by, glow hotter with an angry face and come after you round the walls, and a smashed one comes back somewhere else, away from you, a moment later. Level 2 adds pumpkins that hop between spots and a tighter candy supply. Level 3 adds glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A pumpkin that catches you costs a point, with a soft orange glow at the edges of the view, and the score never goes below 0. Before levels 2 and 3 the paper comes back with that level's rules page and waits for **Start**, and the mouse comes free to press it. A scene's layout can change any level: the IMG_0653 room's has still pumpkins, then hoppers, then lanterns and gold, and nothing chases you.
@@ -73,7 +75,8 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 | `cameras.js` | Reads `out/cameras.json` and works out the starting camera, the middle of the scene and every camera in the viewer's frame |
 | `navigate.js` | The engine's camera controls set up for a splat: orbit and walk mode, the orbit's point, focusing, keeping the keys inside the viewer, double taps, the joysticks' places and who drives the camera |
 | `controls.js` | Turning, zooming and walking by hand, for the tour's looking around and for anything that borrows the camera |
-| `tour.js` | The tour's path from the cameras, and the player that walks it |
+| `stops.js` | The tour: the automatic stops from the cameras, their loop, the way between stops through the walls grid, and the player that walks it |
+| `tour.js` | The filmed path from the cameras, which haunted mode and Pumpkin smash use, and its own player |
 | `haunt.js` | Haunted mode: the dimming, the ghost and the logo's three taps |
 | `smash.js` | Pumpkin smash: its button, the light, the meshes, the mouse lock, input, and the round on screen |
 | `smash-play.js` | Pumpkin smash's motion: the throw and what it reaches, the pieces' gravity, spin and fading, the pools, and the light |
@@ -118,7 +121,7 @@ The website serves these from the bundle, read into `Deps.static` like `app.js`:
 |---|---|---|
 | `GET /viewer/viewer.css`, `/viewer/smash.css` | the same names in `app/viewer/` | `text/css; charset=utf-8` |
 | `GET /viewer/embed.js` | `app/viewer/embed.js` | `text/javascript; charset=utf-8` |
-| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js`, `/viewer/modes.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
+| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js`, `/viewer/modes.js`, `/viewer/stops.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/playcanvas.min.mjs` | the engine, 2,895,086 bytes | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/camera-controls.mjs` | the engine's camera controls, 32,599 bytes as written | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/PLAYCANVAS-LICENSE.txt` | the MIT licence of the engine and its scripts, which its terms ask us to keep with them | `text/plain; charset=utf-8` |
@@ -181,7 +184,7 @@ For a Done or Done with warnings Job with a Result_File, the Viewer_Slot gets th
 
 ### A listing's rooms
 
-A listing's page (docs/splattr.md) adds two attributes. `data-rooms` is a JSON list of `{ "name", "view" }`, each view `{ position, yaw, pitch }` in degrees as `currentView()` gives it, and becomes a **Jump to** row of buttons under the viewer that call the handle's `goToView(view)`: it stops the tour and gives the camera to the controls at that view. On the owner's page `data-rooms-url` adds a box to name the room the camera is in, which posts `{ name, view }` there with the page's CSRF token. A listing's settings set `ghosts` to false, so H and the logo taps leave haunted mode off.
+A listing's page (docs/splattr.md) adds two attributes, and its named rooms are its tour's stops. `data-rooms` is a JSON list of `{ "name", "view" }`, each view `{ position, yaw, pitch }` in degrees as `currentView()` gives it, and becomes a **Jump to** row of buttons under the viewer that call the handle's `goToView(view)`: it stops the tour and gives the camera to the controls at that view. On the owner's page `data-rooms-url` adds a box to name the room the camera is in, which posts `{ name, view }` there with the page's CSRF token. A listing's settings set `ghosts` to false, so H and the logo taps leave haunted mode off.
 
 ## Phones
 

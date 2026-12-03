@@ -27,7 +27,7 @@
 
 import * as pc from './vendor/playcanvas.min.mjs';
 import { projectPoint } from './haunt.js';
-import { GRID_MARGIN, PATH_OPEN, boxAround, buildOpenGrid, openDepth, screenFit } from './smash-place.js';
+import { openDepth, screenFit } from './smash-place.js';
 import { WEDGES, pumpkinParts, shapes } from './smash-meshes.js';
 import { HUMAN_PARTS, humanPose, humanShapes, rightHand } from './smash-human.js';
 import {
@@ -279,7 +279,8 @@ function loadRules() {
 //   view                    the camera's view object, which the viewer keeps up to date
 //   place()                 puts the engine's camera where view says
 //   path                    tour.js's path of the filmed walk
-//   splat, resource         the splat's entity and its loaded resource, whose centres show the walls
+//   wallsGrid()             the walls grid from the splat's centres (smash-place.js's buildWallsGrid),
+//                           built once and shared with the tour, or null with no centres
 //   touch                   whether this is a touch screen
 //   announce(text)          shows a short message
 //   stopTour()              pauses the tour if it's playing
@@ -290,7 +291,7 @@ function loadRules() {
 //   onChange()              called when the game starts or ends
 //
 // Returns { active, play(), destroy() }. active is true from the opening to the score sheet.
-export function createPumpkinSmash({ app, container, canvas, view, place, path, splat, resource, touch, announce, stopTour, haunt, before, layout = null, staged = false, onChange = () => {} }) {
+export function createPumpkinSmash({ app, container, canvas, view, place, path, wallsGrid = () => null, touch, announce, stopTour, haunt, before, layout = null, staged = false, onChange = () => {} }) {
     addStyles();
     const device = app.graphicsDevice;
     const world = app.scene.layers.getLayerById(pc.LAYERID_WORLD);
@@ -490,30 +491,6 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         const instances = Object.values(groups).map((g) => g.instance);
         world.addMeshInstances(instances, true);
         return { material, groups, instances };
-    }
-
-    // The splat's centres counted into the grid of open and solid space, or null with no centres.
-    function buildGrid() {
-        const centres = resource?.centers ?? null;
-        if (!centres || centres.length < 3) {
-            return null;
-        }
-        const m = splat.getWorldTransform().data;
-        const toViewer = {
-            rows: [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]],
-            offset: [m[12], m[13], m[14]],
-        };
-        // The grid covers the filmed path and, with a Layout, every pumpkin and bowl spot, so the
-        // walls between them are counted. Outside the grid counts as open, so the play bounds
-        // and the start needn't be in it, which keeps its cubes small and the walls true.
-        const extra = scene === null ? [] : [...scene.pumpkins.map((spot) => spot.position),
-            ...scene.bowls.map((spot) => spot.position)];
-        const include = [...path.positions, ...extra];
-        return buildOpenGrid(centres, toViewer, boxAround(include, GRID_MARGIN * length), {
-            include,
-            keepOpen: path.positions,
-            openRadius: PATH_OPEN * length,
-        });
     }
 
     // Where the targets and bowls can go: the Layout's spots, or spots near the filmed path.
@@ -1015,7 +992,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     function prepare() {
         meshes ??= buildMeshes();
         if (grid === undefined) {
-            grid = buildGrid();
+            grid = wallsGrid();
             shape = bodyFor(grid, path, length);
         }
         // A Layout can say where a game starts, so the pumpkins are in reach. With none, the game

@@ -130,7 +130,7 @@ test('the help names the controls for the screen, and the tour and game when the
     assert.match(laptop, /WASD/);
     assert.match(laptop, /pinch the trackpad/);
     assert.match(laptop, /F toggles full screen, Esc leaves it/);
-    assert.match(laptop, /Space or Tour/);
+    assert.match(laptop, /Tour walks from stop to stop: Space pauses it, ← and → change the stop, Esc ends it/);
     assert.match(laptop, /Pumpkin smash/);
     assert.match(laptop, /Explore, Tour and Play are in the top bar: one runs at a time/);
     assert.match(helpLines({ touch: false, tour: true, game: false }).join(' '), /Explore and Tour are in the top bar/);

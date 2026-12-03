@@ -84,7 +84,8 @@ export function helpLines({ touch, tour, game }) {
         lines.push(`${names.slice(0, -1).join(', ')} and ${names.at(-1)} are in the top bar: one runs at a time.`);
     }
     if (tour) {
-        lines.push(touch ? 'Tour walks from stop to stop.' : 'Space or Tour walks from stop to stop.');
+        lines.push(touch ? 'Tour walks from stop to stop.'
+            : 'Tour walks from stop to stop: Space pauses it, ← and → change the stop, Esc ends it.');
     }
     if (game) {
         lines.push('Play starts Pumpkin smash: throw candy corn at the pumpkins.');
