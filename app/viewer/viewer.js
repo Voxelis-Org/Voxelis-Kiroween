@@ -11,7 +11,7 @@ import { CamerasError, fallbackView, parseCameras, startView, verticalFov, viewe
 import { WALK_KEYS, dolly, pinchLengths, turn, walk, wheelLengths } from './controls.js';
 import { createHaunt, tapCounter } from './haunt.js';
 import { loadingProgress } from './loading.js';
-import { createMotionScale, transformMoved } from './motion.js';
+import { transformMoved } from './motion.js';
 import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
@@ -335,9 +335,10 @@ export function mountViewer(container, sources, options = {}) {
             device.destroy();
             return;
         }
-        const resting = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
-        device.maxPixelRatio = resting;
-
+        // One pixel ratio for the viewer's whole life. The canvas changes size only when its
+        // container does, never for moving: resizing a WebGL canvas clears its picture, so a
+        // switch to a lower resolution while the camera moves blurs the view and flashes it black.
+        device.maxPixelRatio = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
         const appOptions = new pc.AppOptions();
         appOptions.graphicsDevice = device;
         appOptions.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem, pc.ScriptComponentSystem];
@@ -371,26 +372,18 @@ export function mountViewer(container, sources, options = {}) {
         camera.addComponent('camera', { clearColor: BACKGROUND });
         app.root.addChild(camera);
 
-        // Half resolution while the camera moves (motion.js). Every frame's end compares the
-        // camera's world transform with the last frame's: moving, the canvas drops to half the
-        // resting ratio; still for STILL_MS, it goes back and that frame is drawn. Frames keep
-        // coming while it waits, so the full picture always returns.
-        const motion = createMotionScale(resting);
+        // Frames keep coming while the camera moves: every frame's end compares the camera's
+        // world transform with the last frame's (motion.js), and a camera that moved asks for the
+        // next frame, even while the engine isn't drawing on its own.
         const lastTransform = new Float32Array(16);
         let seen = false;
         app.on('frameend', () => {
             const now = camera.getWorldTransform().data;
-            const moved = seen && transformMoved(now, lastTransform, view?.sceneLength ?? 1);
-            lastTransform.set(now);
-            seen = true;
-            const state = motion.step(moved, performance.now());
-            if (state.changed) {
-                device.maxPixelRatio = state.ratio;
-                resize();
-            }
-            if (state.changed || state.waiting) {
+            if (seen && transformMoved(now, lastTransform, view?.sceneLength ?? 1)) {
                 app.renderNextFrame = true;
             }
+            lastTransform.set(now);
+            seen = true;
         });
         app.start();
 

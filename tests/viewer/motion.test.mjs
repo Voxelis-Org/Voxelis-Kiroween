@@ -1,56 +1,14 @@
-// Half resolution while the camera moves (motion.js), and that the viewer runs it on every frame's
-// end. Run by tests/test_viewer.py with Node's own test runner, so no npm package is needed.
+// The camera-moved check (motion.js), and that the viewer keeps one canvas size: it asks for the
+// next frame while the camera moves and resizes the canvas only when its container changes size.
+// Run by tests/test_viewer.py with Node's own test runner, so no npm package is needed.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { MOVING_SHARE, STILL_MS, createMotionScale, transformMoved } from '../../app/viewer/motion.js';
+import { transformMoved } from '../../app/viewer/motion.js';
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-
-test('moving drops to half the resting ratio at once, and still for 250 ms brings it back', () => {
-    assert.equal(STILL_MS, 250);
-    assert.equal(MOVING_SHARE, 0.5);
-    const scale = createMotionScale(1.5);
-    assert.deepEqual(scale.step(false, 0), { ratio: 1.5, changed: false, waiting: false });
-    assert.deepEqual(scale.step(true, 16), { ratio: 0.75, changed: true, waiting: true });
-    assert.deepEqual(scale.step(true, 32), { ratio: 0.75, changed: false, waiting: true });
-    // Still, but not for long enough: it stays at half and asks for more frames.
-    assert.deepEqual(scale.step(false, 48), { ratio: 0.75, changed: false, waiting: true });
-    assert.deepEqual(scale.step(false, 32 + 249), { ratio: 0.75, changed: false, waiting: true });
-    // A move in the wait starts it again.
-    scale.step(true, 200);
-    assert.deepEqual(scale.step(false, 440), { ratio: 0.75, changed: false, waiting: true });
-    assert.deepEqual(scale.step(false, 450), { ratio: 1.5, changed: true, waiting: false });
-    assert.deepEqual(scale.step(false, 2000), { ratio: 1.5, changed: false, waiting: false });
-});
-
-test('property: at any frame rate the ratio is half while moving and full 250 ms after the last move', () => {
-    let seed = 7;
-    const random = () => {
-        seed = (seed * 1664525 + 1013904223) >>> 0;
-        return seed / 4294967296;
-    };
-    for (let run = 0; run < 40; run++) {
-        const resting = [1, 1.25, 1.5, 2][run % 4];
-        const scale = createMotionScale(resting);
-        let now = 0;
-        let lastMove = -Infinity;
-        let ratio = resting;
-        for (let frame = 0; frame < 400; frame++) {
-            now += 4 + random() * 60;
-            const moved = random() < 0.3;
-            if (moved) {
-                lastMove = now;
-            }
-            const state = scale.step(moved, now);
-            const expected = now - lastMove < STILL_MS ? resting * MOVING_SHARE : resting;
-            assert.equal(state.ratio, expected, `run ${run} frame ${frame}`);
-            assert.equal(state.changed, state.ratio !== ratio);
-            assert.equal(state.waiting, state.ratio !== resting);
-            ratio = state.ratio;
-        }
-    }
-});
+const viewer = readFileSync(new URL('../../app/viewer/viewer.js', import.meta.url), 'utf8');
+const motion = readFileSync(new URL('../../app/viewer/motion.js', import.meta.url), 'utf8');
 
 test('a turn or a step of the camera counts as moving, a rounding error does not', () => {
     const still = [...IDENTITY];
@@ -65,13 +23,46 @@ test('a turn or a step of the camera counts as moving, a rounding error does not
     assert.equal(transformMoved(IDENTITY, IDENTITY.map((v, i) => (i === 13 ? v + 0.001 : v)), 1000), false);
 });
 
-test('the viewer runs it on every frame end, from the camera, and never stores it', () => {
-    const viewer = readFileSync(new URL('../../app/viewer/viewer.js', import.meta.url), 'utf8');
-    assert.match(viewer, /app\.on\('frameend'/);
-    assert.match(viewer, /camera\.getWorldTransform\(\)/);
-    assert.match(viewer, /device\.maxPixelRatio = state\.ratio;\s+resize\(\);/);
-    assert.match(viewer, /app\.renderNextFrame = true/);
-    const motion = readFileSync(new URL('../../app/viewer/motion.js', import.meta.url), 'utf8');
+test('property: noise under the limits is still, and one entry past them is moving', () => {
+    let seed = 11;
+    const random = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+    };
+    for (let run = 0; run < 500; run++) {
+        const length = 0.1 + random() * 100;
+        const base = Array.from({ length: 16 }, () => (random() - 0.5) * 20);
+        const limit = (i) => (i >= 12 && i <= 14 ? 1e-5 * length : 1e-5);
+        const noisy = base.map((v, i) => v + (random() - 0.5) * limit(i));
+        assert.equal(transformMoved(base, noisy, length), false, `run ${run}`);
+        const i = Math.floor(random() * 16);
+        const moved = [...base];
+        moved[i] += (random() < 0.5 ? -1 : 1) * limit(i) * (1.5 + random() * 100);
+        assert.equal(transformMoved(base, moved, length), true, `run ${run} entry ${i}`);
+    }
+});
+
+test('the viewer sets one pixel ratio, at most 1.5, and resizes the canvas only with its container', () => {
+    assert.match(viewer, /const MAX_PIXEL_RATIO_TOUCH = 1\.5;/);
+    assert.match(viewer, /const MAX_PIXEL_RATIO_MOUSE = 1\.5;/);
+    assert.equal(viewer.match(/maxPixelRatio\s*=/g).length, 1);
+    assert.match(viewer, /device\.maxPixelRatio = Math\.min\(window\.devicePixelRatio \|\| 1, touch \? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE\);/);
+    // resize() runs from the ResizeObserver on the container and once at the start, nowhere else.
+    assert.match(viewer, /new ResizeObserver\(resize\)/);
+    assert.equal(viewer.match(/\bresize\(\);/g).length, 1);
+    assert.equal(viewer.match(/resizeCanvas\(/g).length, 1);
+    assert.doesNotMatch(viewer, /setResolution|createMotionScale/);
+    assert.doesNotMatch(motion, /createMotionScale|STILL_MS|MOVING_SHARE|export const/);
+});
+
+test('every frame end asks for the next frame while the camera moves, and never resizes', () => {
+    const start = viewer.indexOf("app.on('frameend'");
+    assert.ok(start > 0);
+    const handler = viewer.slice(start, viewer.indexOf('});', start));
+    assert.match(handler, /camera\.getWorldTransform\(\)/);
+    assert.match(handler, /transformMoved\(now, lastTransform, view\?\.sceneLength \?\? 1\)/);
+    assert.match(handler, /app\.renderNextFrame = true;/);
+    assert.doesNotMatch(handler, /maxPixelRatio|resize/);
     for (const code of [viewer, motion]) {
         assert.doesNotMatch(code, /localStorage|sessionStorage|document\.cookie/);
     }

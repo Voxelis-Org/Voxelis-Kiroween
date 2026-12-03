@@ -1,18 +1,15 @@
-// Drawing at half resolution while the camera moves. A splat costs the GPU about the same for
-// every pixel, so while the view turns or travels the viewer draws half as many pixels per CSS
-// pixel, and once the camera has been still for STILL_MS it draws the full picture again. On a
-// MacBook Air M1, turning in a filmed room went from 23 to 58 frames a second at half resolution.
+// Whether the camera moved between two frames, from its world transform. The viewer asks for the
+// next frame whenever it did, so frames keep coming while the camera moves, from drags, keys, the
+// tour, walk mode or a game round alike. Pure, with no engine and no page, so the tests run it in
+// Node.
 //
-// It watches the camera itself, so drags, keys, the tour, walk mode and game rounds all count, and
-// it's never a setting anyone stores. Pure, with no engine and no page, so the tests run it in Node.
+// The canvas keeps one resolution while the camera moves. Resizing a WebGL canvas clears its
+// picture, so drawing at a lower resolution while moving blurs the view and flashes it black at
+// every switch.
 
-// How long the camera must be still before the full resolution comes back, in milliseconds.
-export const STILL_MS = 250;
-// The share of the resting pixel ratio drawn while the camera moves.
-export const MOVING_SHARE = 0.5;
 // The smallest change in a world transform that counts as moving: in its rotation's entries, and
 // in its position as a share of the scene's length, so the controls' last tiny easing doesn't
-// keep the picture soft.
+// keep asking for frames.
 const TURN_EPSILON = 1e-5;
 const MOVE_EPSILON = 1e-5;
 
@@ -27,38 +24,4 @@ export function transformMoved(a, b, sceneLength = 1) {
         }
     }
     return false;
-}
-
-// The pixel ratio to draw at, for a camera that is or isn't moving. resting is the ratio when
-// still. step(moved, now) takes whether the camera moved this frame and the time in milliseconds,
-// and returns { ratio, changed, waiting }: the ratio to draw at, whether it just changed (so the
-// canvas needs resizing), and whether more frames should be drawn to see the camera settle.
-export function createMotionScale(resting, { stillMs = STILL_MS, share = MOVING_SHARE } = {}) {
-    const moving = resting * share;
-    let ratio = resting;
-    let lastMove = -Infinity;
-    return {
-        get ratio() {
-            return ratio;
-        },
-        get resting() {
-            return resting;
-        },
-        step(moved, now) {
-            if (moved) {
-                lastMove = now;
-                const changed = ratio !== moving;
-                ratio = moving;
-                return { ratio, changed, waiting: true };
-            }
-            if (ratio === resting) {
-                return { ratio, changed: false, waiting: false };
-            }
-            if (now - lastMove >= stillMs) {
-                ratio = resting;
-                return { ratio, changed: true, waiting: false };
-            }
-            return { ratio, changed: false, waiting: true };
-        },
-    };
 }
