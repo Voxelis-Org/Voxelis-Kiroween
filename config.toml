@@ -1025,7 +1025,7 @@ site_origin = "https://splattr.voxelis.in"
 # that carries the secret may name the visitor's address in X-Splattr-Client-IP, which the sign-in
 # and enquiry limits count by. Empty trusts no proxy, so behind the Worker every visitor counts as
 # the Worker's own address. docs/splattr.md says how to make the secret.
-proxy_secret_sha256 = ""
+proxy_secret_sha256 = "7e6c5b741ac305434db0eec02ae651416d8ce709b30273a51e40a2580daa56be"
 # Most listings one account may have, removed ones included.
 listing_max_per_account = 50
 # Most named rooms a listing's 3D tour may have.

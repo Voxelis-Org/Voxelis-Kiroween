@@ -32,9 +32,13 @@ The job bucket's CORS rules in `cloud/aws-setup.yaml` allow `https://splattr.vox
    rm /tmp/splattr-secret
    ```
 
-4. The account owner redeploys the website from CloudShell, as [aws-setup.md](aws-setup.md#deploying-it) says. That one change set brings the new code, the new `config.toml` and the bucket's new CORS origin. Its only expected changes are `JobBucket` (Modify, no replacement), `WebsiteFunction` and `WebsiteFunctionUrl` as usual.
+4. Once this branch is merged to `main` (CloudShell's steps clone `main`), the account owner redeploys the website from CloudShell, as [aws-setup.md](aws-setup.md#deploying-it) says. That one change set brings the new code, the new `config.toml` and the bucket's new CORS origin. Its only expected changes are `JobBucket` (Modify, no replacement), `WebsiteFunction` and `WebsiteFunctionUrl` as usual.
 
 `ORIGIN` in `deploy/splattr/wrangler.jsonc` is the stack's `WebsiteUrl` output. If the function URL ever changes, change it there and deploy the Worker again.
+
+Until that redeploy, the domain shows the website already deployed, and its forms, sign-in included, are refused, because the deployed code takes form posts only from the function URL's own origin.
+
+Right after the Worker's first deploy, a network whose DNS asked for `splattr.voxelis.in` before the record existed keeps answering that it doesn't exist for up to 30 minutes, the negative-cache time in the zone's SOA record (1800 seconds). `dig @1.1.1.1 splattr.voxelis.in` shows the record meanwhile. Wait, or use a resolver like 1.1.1.1 or the browser's secure DNS.
 
 Sessions are per domain, so someone signed in on the function URL signs in again on `splattr.voxelis.in`. Both addresses keep working.
 
