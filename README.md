@@ -4,9 +4,9 @@
 
 Voxelis turns a phone walkthrough into a 3D Gaussian splat you can explore, download, and share. It picks sharp frames, solves camera poses with COLMAP, estimates depth with MoGe, and trains the splat with gsplat on AWS.
 
-**[Explore the live demo →](https://kiroween.voxelis.in/)** · [Project status](docs/status.md) · [AWS setup](docs/aws-setup.md)
+**[Open Splattr →](https://splattr.voxelis.in)** · [Project status](docs/status.md) · [AWS setup](docs/aws-setup.md)
 
-The public demo opens a fictional Lantern Room in the same PlayCanvas viewer used by the app. Drag to look around, scroll or pinch to zoom, and press **Tour** to follow its authored camera path. The sample was generated for the demo. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
+The live site is Splattr, at https://splattr.voxelis.in. Its showcase opens a real room, filmed on a phone and reconstructed by this pipeline, in the PlayCanvas viewer. Drag to look around, scroll or pinch to zoom, press **Tour** for a walk-through, or play Pumpkin smash in it. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
 
 ## What works
 

@@ -1,5 +1,6 @@
 """The site redesign spec (.kiro/specs/site-redesign): the start page's two choices and its filming
-tips, checked against the pipeline's own words."""
+tips, checked against the pipeline's own words, and that no page of the app shows the old site's
+name or links to it."""
 
 from __future__ import annotations
 
@@ -9,7 +10,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app import pages
-from tests.website_helpers import REPO_ROOT
+from app.showcase import FOOTAGE_LICENCES, ShowcaseEntry
+from app.statuses import JobView
+from tests.website_helpers import REPO_ROOT, website_config, website_mapping
 
 APP_JS = (REPO_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
 STYLE = (REPO_ROOT / "app" / "static" / "style.css").read_text(encoding="utf-8")
@@ -154,3 +157,120 @@ def test_property_1_the_start_page_keeps_its_form_its_button_and_its_ids(names, 
     assert ('name="source" value="sample"' in html) is sample
     assert ('href="/start/sample"' in html) is sample
     assert html.count('type="file"') == 1
+
+
+# Task 2: the old site's address
+
+OLD_HOST = "kiroween.voxelis.in"
+JOB = "20261201-120000-abcdef"
+
+
+def job_view(**changes) -> JobView:
+    values = dict(job_id=JOB, preset="fast", started_at=None, status="done", step=None, steps=5,
+                  readable_error=None, warnings=(), run_seconds=61.0, step_times=(),
+                  result_file="clean.sog", has_cameras=True)
+    values.update(changes)
+    return JobView(**values)
+
+
+def links(html: str) -> list[str]:
+    return re.findall(r'(?:href|src|action)="([^"]*)"', html)
+
+
+def every_page() -> dict[str, str]:
+    """Each page of the app, rendered once with plain values."""
+    wc = website_config()
+    viewer = pages.Viewer("https://bucket.example/jobs/x/out/clean.sog", None)
+    shown = ShowcaseEntry(job_id=JOB, title="Old library", licence="own", credit=None, added_at=0,
+                          shown=True, featured=True)
+    return {
+        "landing": pages.landing_page([(JOB, "Old library")], featured=(JOB, "Old library")),
+        "landing, nothing shown": pages.landing_page([]),
+        "sign-in": pages.signin_page("t"),
+        "showcase": pages.public_showcase_page([(JOB, "Old library", None)]),
+        "showcase, empty": pages.public_showcase_page([]),
+        "stage": pages.stage_page(title="Old library", credit=None, base=f"/showcase/{JOB}/viewer",
+                                  splat_url=f"/showcase/{JOB}/clean.sog", cameras_url=None,
+                                  settings_url=f"/showcase/{JOB}/settings.json"),
+        "jobs": pages.job_list_page([job_view()], csrf="c", owner=True),
+        "jobs, none": pages.job_list_page([], csrf="c"),
+        "start": start(),
+        "job": pages.result_page(job_view(), csrf="c", poll_seconds=20, viewer=viewer, download=True,
+                                 share=pages.ShareState(on=False), listing=True),
+        "shared": pages.result_page(job_view(), csrf=None, poll_seconds=20, viewer=viewer,
+                                    download=False, share=None, shared=True),
+        "showcase manager": pages.owner_showcase_page(
+            [(shown, {"fov": 100, "move_speed": 100}, "clean.sog")], csrf="c",
+            licences=FOOTAGE_LICENCES, wc=wc),
+        "listings, none": pages.listings_page([], csrf="c"),
+        "enquiries, none": pages.enquiries_page([], {}, csrf="c", keep_days=wc.enquiry_keep_days),
+        "listing gone": pages.listing_gone_page(),
+        "not found": pages.not_found_page(),
+        "error": pages.error_page(),
+        "message": pages.message_page("That didn't work", "Try again.", csrf=None),
+    }
+
+
+def test_the_footer_has_no_link_to_the_old_site() -> None:
+    footer = pages.job_list_page([], csrf="c")
+    footer = footer[footer.index('<footer class="foot">'):]
+    assert links(footer) == ["https://voxelis.in/", "/showcase"]
+    assert "Kiroween" not in footer and "demo" not in footer.lower()
+
+
+def test_no_page_shows_the_old_sites_name_or_links_to_it() -> None:
+    for name, html in every_page().items():
+        assert "kiroween" not in words(html).lower(), name
+        assert not [link for link in links(html) if OLD_HOST in link], name
+        assert OLD_HOST not in html, name
+        assert "Lantern Room" not in html, name
+
+
+def test_the_setting_for_the_old_sites_address_is_gone() -> None:
+    assert "public_site" not in website_mapping()
+    assert not hasattr(website_config(), "public_site")
+    for name in ("app/handler.py", "app/pages.py", "app/config.py", "config.toml"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        assert "public_site" not in text and OLD_HOST not in text, name
+
+
+def test_the_readme_gives_splattr_as_the_live_address() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "**[Open Splattr →](https://splattr.voxelis.in)**" in readme
+    assert "The live site is Splattr, at https://splattr.voxelis.in." in readme
+    assert f"](https://{OLD_HOST}" not in readme
+
+
+def test_the_old_site_itself_is_left_as_it_is() -> None:
+    """site/ and deploy/cloudflare/ still send their buttons to the app's featured room."""
+    index = (REPO_ROOT / "site" / "index.html").read_text(encoding="utf-8")
+    assert 'href="https://splattr.voxelis.in/showcase/featured?mode=explore">Explore the room</a>' in index
+    redirects = (REPO_ROOT / "deploy" / "cloudflare" / "_redirects").read_text(encoding="utf-8")
+    assert "/showcase  https://splattr.voxelis.in/showcase  302" in redirects
+
+
+# Feature: site-redesign, Property 2: for any showcase entries, no public page's visible text
+# holds "Kiroween", and no link goes to the old site
+
+titles = st.text(alphabet=st.characters(blacklist_categories=("Cs", "Cc")), min_size=1, max_size=40).filter(
+    lambda value: "kiroween" not in value.lower() and value.strip() != "")
+job_ids = st.from_regex(r"2026(0[1-9]|1[0-2])(0[1-9]|1[0-9]|2[0-8])-[0-2][0-9][0-5][0-9][0-5][0-9]-[0-9a-f]{6}",
+                        fullmatch=True)
+entries = st.lists(st.tuples(job_ids, titles), max_size=4, unique_by=lambda entry: entry[0])
+
+
+@settings(max_examples=100, deadline=None)
+@given(entries, st.booleans())
+def test_property_2_no_public_page_names_the_old_site_or_links_to_it(shown, featured) -> None:
+    first = shown[0] if shown and featured else None
+    built = [pages.landing_page(shown[:3], featured=first),
+             pages.public_showcase_page([(job, title, f"Footage: {title}") for job, title in shown])]
+    built += [pages.stage_page(title=title, credit=title, base=f"/showcase/{job}/viewer",
+                               splat_url=f"/showcase/{job}/clean.sog", cameras_url=None,
+                               settings_url=f"/showcase/{job}/settings.json", note=title)
+              for job, title in shown]
+    for html in built:
+        assert "kiroween" not in words(html).lower()
+        assert not [link for link in links(html) if OLD_HOST in link]
+        assert OLD_HOST not in html
+

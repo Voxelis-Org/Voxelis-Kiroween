@@ -143,8 +143,7 @@ def _footer() -> str:
     return ('<footer class="foot"><div class="wrap foot-row">'
             f'<span>© 2026 Voxelis. {BRAND} is a Voxelis product.</span>'
             '<nav class="foot-links" aria-label="More">'
-            '<a href="https://voxelis.in/">Voxelis</a><a href="/showcase">Showcase</a>'
-            '<a href="https://kiroween.voxelis.in/">Kiroween demo</a></nav>'
+            '<a href="https://voxelis.in/">Voxelis</a><a href="/showcase">Showcase</a></nav>'
             '<span>Tours are generated estimates of a place, not measurements.</span>'
             '</div></footer>\n')
 
@@ -534,21 +533,19 @@ def _share_controls(job_id: str, share: ShareState, csrf: str) -> str:
 
 # The showcase
 
-def public_showcase_page(entries: Sequence[tuple[str, str, str | None]], *, site: str) -> str:
-    """The public showcase: rooms made from phone videos, or, with none shown yet, where to go
-    meanwhile."""
+def public_showcase_page(entries: Sequence[tuple[str, str, str | None]]) -> str:
+    """The public showcase: rooms made from phone videos, or, with none shown yet, a line that
+    says so and the way back to the homepage."""
     intro = ('<div class="showcase-hero">'
              f'<span class="wisp-mascot" aria-hidden="true">{WISP_SVG}</span>'
              '<div>' + _eyebrow("Showcase") + '<h1 class="page-title">Real rooms, filmed on a '
              'phone.</h1><p class="lede">Every scene here started as a phone video and came back '
              'as a 3D Gaussian splat. Open one and walk around.</p></div></div>')
     if not entries:
-        body = ('<div class="empty showcase-empty"><p><strong>The first real rooms are on their '
-                'way.</strong> Until they land, explore the Lantern Room, our procedural demo, '
-                'and play Pumpkin smash in it.</p><div class="empty-actions">'
-                f'<a class="btn btn-primary" href="{esc(site)}/#explore">Explore the Lantern Room</a>'
-                f'<a class="btn" href="{esc(site)}/#play">Play Pumpkin smash</a>'
-                '</div></div>')
+        body = ('<div class="empty showcase-empty"><span class="empty-mark" aria-hidden="true">'
+                '</span><p><strong>No rooms are shown yet.</strong> A room appears here once its '
+                'owner shows it.</p><div class="empty-actions">'
+                f'<a class="btn btn-primary" href="/">{BRAND}\'s homepage</a></div></div>')
     else:
         tiles = "".join(_showcase_tile(job_id, title, line) for job_id, title, line in entries)
         body = f'<ul class="tiles showcase">{tiles}</ul>'
@@ -567,12 +564,12 @@ def _showcase_tile(job_id: str, title: str, line: str | None) -> str:
 
 
 def stage_page(*, title: str, credit: str | None, base: str, splat_url: str,
-               cameras_url: str | None, settings_url: str, site: str,
-               note: str | None = None) -> str:
+               cameras_url: str | None, settings_url: str, note: str | None = None) -> str:
     """A public showcase entry's page, which is only the viewer, filling the window. `note` is a
-    line about the splat, shown under the title, like what was edited by hand."""
+    line about the splat, shown under the title, like what was edited by hand. Its logo goes home,
+    to the website's own front page."""
     data = {"splat-url": splat_url, "cameras-url": cameras_url, "settings-url": settings_url,
-            "title": title, "credit": credit, "note": note, "home": site, "logo": "/voxelis.svg"}
+            "title": title, "credit": credit, "note": note, "home": "/", "logo": "/voxelis.svg"}
     attributes = "".join(f' data-{name}="{esc(value)}"' for name, value in data.items() if value)
     head = ['<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1, '

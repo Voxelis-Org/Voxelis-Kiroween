@@ -14,9 +14,6 @@ from app.showcase import FOOTAGE_LICENCES, ShowcaseEntry
 from app.statuses import JobView, StepTime
 from tests.website_helpers import REPO_ROOT, website_config
 
-SITE = "https://kiroween.voxelis.in"
-
-
 def entry(title: str, **changes) -> ShowcaseEntry:
     values = dict(job_id="20261201-120000-abcdef", title=title, licence="cc-by", credit=title,
                   added_at=0)
@@ -56,12 +53,12 @@ def test_values_are_escaped_everywhere(value: str) -> None:
     plain = "plain"
     built = [
         lambda v: pages.signin_page(v, v),
-        lambda v: pages.public_showcase_page([("20261201-120000-abcdef", v, v)], site=SITE),
+        lambda v: pages.public_showcase_page([("20261201-120000-abcdef", v, v)]),
         lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100},
                                               "clean.sog")], csrf=v,
                                             licences=FOOTAGE_LICENCES, wc=website_config()),
         lambda v: pages.stage_page(title=v, credit=v, base="/showcase/x/viewer", splat_url="/s.sog",
-                                   cameras_url=None, settings_url="/s.json", site=SITE, note=v),
+                                   cameras_url=None, settings_url="/s.json", note=v),
         lambda v: pages.result_page(view(readable_error=v, warnings=((v, v),), preset=v,
                                          status="failed"),
                                     csrf=v, poll_seconds=20, viewer=pages.Viewer(v, v), download=True,
@@ -80,7 +77,7 @@ def test_values_are_escaped_everywhere(value: str) -> None:
 
 def test_every_page_has_the_viewport_and_the_stylesheet_and_no_inline_script() -> None:
     for html in (pages.signin_page("t"), pages.not_found_page(), pages.error_page(),
-                 pages.job_list_page([], csrf="c"), pages.public_showcase_page([], site=SITE),
+                 pages.job_list_page([], csrf="c"), pages.public_showcase_page([]),
                  pages.landing_page([]), pages.listing_gone_page(),
                  pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES,
                                            wc=website_config())):
@@ -160,7 +157,7 @@ def test_the_header_has_the_nav_and_marks_the_current_page() -> None:
         assert link in html, link
     assert '<input type="hidden" name="csrf" value="c">' in html and 'action="/signout"' in html
     assert html.count('aria-current="page"') == 1
-    assert '<a href="/showcase" aria-current="page">' in pages.public_showcase_page([], site=SITE)
+    assert '<a href="/showcase" aria-current="page">' in pages.public_showcase_page([])
     assert "site-nav" not in pages.not_found_page()        # signed out: the brand only
     assert "Sign out" not in pages.not_found_page()
 
@@ -179,7 +176,7 @@ def test_the_job_list_is_cards_with_a_date_a_coloured_pill_and_a_button() -> Non
 def test_the_public_showcase_is_cards_that_open_each_room() -> None:
     html = pages.public_showcase_page([("20261201-120000-abcdef", "Old library",
                                         "Footage: CC BY, A. Person"),
-                                       ("20261203-093000-aaaaaa", "Kitchen", None)], site=SITE)
+                                       ("20261203-093000-aaaaaa", "Kitchen", None)])
     assert html.count('<li class="tile">') == 2 and 'class="tiles showcase"' in html
     assert '<h2 class="tile-title">Old library</h2>' in html
     assert '<p class="credit">Footage: CC BY, A. Person</p>' in html
@@ -189,12 +186,11 @@ def test_the_public_showcase_is_cards_that_open_each_room() -> None:
     assert "started as a phone video" in html and 'class="wisp-art"' in html
 
 
-def test_an_empty_public_showcase_sends_people_to_the_lantern_room_and_its_game() -> None:
-    html = pages.public_showcase_page([], site=SITE)
-    assert "The first real rooms are on their way." in html
-    assert f'href="{SITE}/#explore">Explore the Lantern Room</a>' in html
-    assert f'href="{SITE}/#play">Play Pumpkin smash</a>' in html
-    assert '<li class="tile">' not in html
+def test_an_empty_public_showcase_says_so_and_links_to_the_homepage() -> None:
+    html = pages.public_showcase_page([])
+    assert "<strong>No rooms are shown yet.</strong>" in html
+    assert '<a class="btn btn-primary" href="/">Splattr\'s homepage</a>' in html
+    assert '<li class="tile">' not in html and "Lantern Room" not in html
 
 
 def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
@@ -202,8 +198,9 @@ def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
     html = pages.stage_page(title="Old library", credit="Footage: Ada, CC BY",
                             base=f"/showcase/{job}/viewer", splat_url=f"/showcase/{job}/clean.sog",
                             cameras_url=f"/showcase/{job}/cameras.json",
-                            settings_url=f"/showcase/{job}/settings.json", site=SITE)
+                            settings_url=f"/showcase/{job}/settings.json")
     assert f'data-splat-url="/showcase/{job}/clean.sog"' in html
+    assert 'data-home="/"' in html                         # the logo goes to Splattr's homepage
     assert f'data-cameras-url="/showcase/{job}/cameras.json"' in html
     assert f'data-settings-url="/showcase/{job}/settings.json"' in html
     assert 'data-title="Old library"' in html and 'data-credit="Footage: Ada, CC BY"' in html
@@ -213,7 +210,7 @@ def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
     assert "data-note" not in html
     noted = pages.stage_page(title="Old library", credit=None, base=f"/showcase/{job}/viewer",
                              splat_url=f"/showcase/{job}/clean.sog", cameras_url=None,
-                             settings_url=f"/showcase/{job}/settings.json", site=SITE,
+                             settings_url=f"/showcase/{job}/settings.json",
                              note="Laptop logos removed by hand after training")
     assert 'data-note="Laptop logos removed by hand after training"' in noted
     assert '<p class="stage-sr">Laptop logos removed by hand after training</p>' in noted

@@ -1024,8 +1024,6 @@ deploy_folder = "/tmp/voxelis-website"
 max_bundle_bytes = 262144000
 # The accounts that get the showcase manager: they choose what the public showcase shows.
 showcase_owners = ["samarth"]
-# The public site, where an empty showcase sends people to the Lantern Room and its game.
-public_site = "https://kiroween.voxelis.in"
 # How long a public showcase entry's links to its clean.sog and cameras.json last, in seconds (1 hour).
 showcase_link_seconds = 3600
 # How long a browser may keep the redirect to a showcase clean.sog, in seconds (15 minutes). Less than showcase_link_seconds, so a kept redirect never points at a link that has run out.

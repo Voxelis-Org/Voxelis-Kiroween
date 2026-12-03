@@ -19,7 +19,6 @@ from app.showcase import changed_stops, check_layout, check_settings, check_stop
 from cloud.errors import CloudError
 from tests.website_helpers import JOB_ID, event, json_body, seed_job, sign_in_as, website, website_config
 
-SITE = "https://kiroween.voxelis.in"
 OTHER = "20261202-120000-fedcba"
 
 
@@ -62,12 +61,14 @@ SCENE_PATHS = ["", "/clean.sog", "/cameras.json", "/settings.json", "/viewer/vie
 
 # What a visitor sees
 
-def test_an_empty_showcase_sends_visitors_to_the_lantern_room(deps) -> None:
+def test_an_empty_showcase_says_so_and_featured_goes_to_the_showcase(deps) -> None:
     answer = call(deps, "GET", "/showcase")
-    assert answer["statusCode"] == 200 and "The first real rooms are on their way." in text(answer)
-    assert f"{SITE}/#explore" in text(answer) and f"{SITE}/#play" in text(answer)
-    featured = call(deps, "GET", "/showcase/featured")
-    assert featured["statusCode"] == 302 and featured["headers"]["Location"] == f"{SITE}/#explore"
+    assert answer["statusCode"] == 200 and "No rooms are shown yet." in text(answer)
+    assert 'href="/">Splattr\'s homepage</a>' in text(answer)
+    assert "voxelis.in/#" not in text(answer) and "Lantern Room" not in text(answer)
+    for query in ("", "mode=tour", "mode=play", "mode=x"):
+        featured = call(deps, "GET", "/showcase/featured", query=query)
+        assert featured["statusCode"] == 302 and featured["headers"]["Location"] == "/showcase"
 
 
 def test_an_entry_from_before_this_change_starts_hidden(deps) -> None:
@@ -240,10 +241,10 @@ def test_featured_opens_the_featured_shown_entry(deps) -> None:
         assert moved["headers"]["Location"] == f"/showcase/{JOB_ID}?mode={mode}"
     for odd in ("mode=evil", "mode=play%26x%3D1", "mode=https://example.org", "play"):
         assert call(deps, "GET", "/showcase/featured", query=odd)["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    # A featured entry that's hidden isn't public: the showcase itself, whatever the mode.
     put_entry(deps, shown=False, featured=True)
-    assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
-    assert call(deps, "GET", "/showcase/featured", query="mode=play")["headers"]["Location"] == f"{SITE}/#play"
-    assert call(deps, "GET", "/showcase/featured", query="mode=x")["headers"]["Location"] == f"{SITE}/#explore"
+    for query in ("", "mode=play", "mode=x"):
+        assert call(deps, "GET", "/showcase/featured", query=query)["headers"]["Location"] == "/showcase"
 
 
 def test_the_landing_page_has_the_featured_rooms_tour_and_game_as_two_buttons(deps) -> None:

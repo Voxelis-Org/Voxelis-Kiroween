@@ -63,8 +63,6 @@ FOUND = 302
 OK = 200
 UNAUTHORIZED = 401
 OWNERS_ONLY = "Only the showcase's owners can change it."
-# Where a public page sends people when the showcase has nothing to show yet.
-LANTERN_ROOM = "/#explore"
 # The stage's modes, which /showcase/featured passes on in ?mode= (app/viewer/modes.js).
 MODES = ("explore", "tour", "play")
 _GZIP_FLOOR = 1024
@@ -689,19 +687,17 @@ def _found(location: str, cache: str) -> Response:
 def showcase_list(ctx: Ctx) -> Response:
     entries = [(entry.job_id, entry.title, licence_line(entry))
                for entry in shown_entries(ctx.deps.aws)]
-    return html_response(pages.public_showcase_page(entries, site=ctx.deps.website.public_site))
+    return html_response(pages.public_showcase_page(entries))
 
 
 def showcase_featured(ctx: Ctx) -> Response:
-    """The featured entry's page, or the Lantern Room when there's none, in the mode ?mode= asks
-    for. Any other ?mode= value is left out."""
+    """The featured entry's page, in the mode ?mode= asks for; any other ?mode= value is left
+    out. With nothing featured, the showcase, which lists what's shown or says nothing is yet."""
     entry = featured_entry(ctx.deps.aws)
-    mode = ctx.request.query.get("mode")
-    mode = mode if mode in MODES else None
     if entry is None:
-        target = ctx.deps.website.public_site + (f"/#{mode}" if mode else LANTERN_ROOM)
-    else:
-        target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode else "")
+        return _found("/showcase", "no-store")
+    mode = ctx.request.query.get("mode")
+    target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode in MODES else "")
     return _found(target, "no-store")
 
 
@@ -714,7 +710,7 @@ def showcase_entry(ctx: Ctx) -> Response:
     page = pages.stage_page(title=entry.title, credit=licence_line(entry), base=f"{base}/viewer",
                             splat_url=f"{base}/clean.sog",
                             cameras_url=f"{base}/cameras.json" if view.has_cameras else None,
-                            settings_url=f"{base}/settings.json", site=wc.public_site,
+                            settings_url=f"{base}/settings.json",
                             note=wc.showcase_sog_note if splat == wc.showcase_sog else None)
     return html_response(page)
 

@@ -446,13 +446,13 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
         return
     if route is not None and route.kind == "public":
         # The world's Job is in the showcase but hidden, so nothing about it is public: the list
-        # is empty, featured goes to the Lantern Room, and every page or file of it is the 404.
+        # is empty, featured goes to that list, and every page or file of it is the 404.
         assert set(ops) <= {"table_get", "table_query"} and len(ops) <= 1
         if path == "/showcase":
             assert answer["statusCode"] == 200 and JOB_ID not in text(answer)
         elif path == "/showcase/featured":
             assert answer["statusCode"] == 302
-            assert answer["headers"]["Location"] == "https://kiroween.voxelis.in/#explore"
+            assert answer["headers"]["Location"] == "/showcase"
         else:
             assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
         return
