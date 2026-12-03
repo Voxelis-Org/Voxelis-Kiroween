@@ -996,7 +996,7 @@ def test_licence_list_has_one_row_for_each_package_step_7_adds_and_none_for_hf_x
         assert row["Licence"].startswith(licence), f"the {package!r} row should give {licence}"
         assert "Comes in through" in row["How we use it"], f"the {package!r} row should say how"
         assert "Cloud image only" in row["How we use it"]
-        assert row["Installed"] == "Not yet"
+        assert row["Installed"] == "Yes, on the machine image `ami-0300759bb382305d7`."
     names = [line.split("|")[1].strip().lower() for line in _licence_lines()]
     assert [name for name in names if "hf-xet" in name or "hf_xet" in name] == []
 

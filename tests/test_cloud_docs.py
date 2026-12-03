@@ -163,8 +163,8 @@ IMAGE_PACKAGES = (
     "jaxtyping", "wadler-lindig", "rich", "markdown-it-py", "mdurl", "pygments",
 )
 RULES_STEERING = ROOT / ".kiro" / "steering" / "rules.md"
-
-
+# The image every job runs on, built on 24 November, which has every one of these packages.
+ON_THE_IMAGE = "Yes, on the machine image `ami-0300759bb382305d7`."
 def image_package_row(package: str) -> dict[str, str]:
     """The Licence_List's one row for an image package: its Name cell is the package's name, alone
     or followed by the version the image gets."""
@@ -183,7 +183,7 @@ def test_the_licence_list_has_a_row_for_each_python_package_the_image_adds() -> 
             f"the {package!r} row should say which package pulls it in")
         assert "Cloud image only" in row["How we use it"], (
             f"the {package!r} row should say it's on the machine image only")
-        assert row["Installed"] == "Not yet"
+        assert row["Installed"] == ON_THE_IMAGE, f"the {package!r} row should say {ON_THE_IMAGE!r}"
 
 
 def test_the_nvidia_rows_and_triton_fall_under_the_exception_for_torchs_cuda_wheels() -> None:
