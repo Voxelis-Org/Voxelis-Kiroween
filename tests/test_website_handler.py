@@ -65,7 +65,7 @@ def test_signing_in_through_the_handler(deps) -> None:
     assert signed["statusCode"] == 303 and signed["headers"]["Location"] == "/jobs"
     session = next(c for c in signed["cookies"] if c.startswith(SESSION_COOKIE))
     jobs = call(deps, "GET", "/jobs", cookies={SESSION_COOKIE: session.split(";")[0].split("=", 1)[1]})
-    assert jobs["statusCode"] == 200 and "Your jobs" in text(jobs)
+    assert jobs["statusCode"] == 200 and "Your tours" in text(jobs)
     assert_safe_headers(jobs)
     assert jobs["headers"]["Cache-Control"] == "no-store"
     assert ORIGIN in jobs["headers"]["Content-Security-Policy"]
@@ -266,6 +266,7 @@ def test_the_start_page_after_the_stop_time(deps) -> None:
 # Feature: website, Property 2: A signed-out request never reaches a page or a file
 
 UPLOAD = "0123456789abcdef0123456789abcdef"
+LISTING_ID = "abcdefghjk"
 KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/download",
                f"/jobs/{JOB_ID}/share", f"/jobs/{JOB_ID}/share/off", "/showcase", "/static/app.js",
                "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout", "/voxelis.svg",
@@ -277,9 +278,15 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                f"/showcase/{JOB_ID}/viewer/embed.js", f"/showcase/{JOB_ID}/clean.ply",
                f"/showcase/{JOB_ID}/train.ply", f"/showcase/{JOB_ID}/download",
                "/owner/showcase", f"/owner/showcase/{JOB_ID}", f"/owner/showcase/{JOB_ID}/remove",
-               f"/api/showcase/{JOB_ID}/view"]
+               f"/api/showcase/{JOB_ID}/view", f"/l/{LISTING_ID}", f"/l/{LISTING_ID}/enquire",
+               f"/l/{LISTING_ID}/viewer/embed.js", "/l/short", "/listings", "/listings/new",
+               f"/listings/{LISTING_ID}", f"/listings/{LISTING_ID}/state", "/enquiries",
+               f"/enquiries/0000000000-00000000", f"/api/listings/{LISTING_ID}/rooms",
+               f"/api/listings/{LISTING_ID}/view"]
+# The landing page at / answers signed out too: a signed-in request goes on to /jobs.
 OPEN = {("GET", "/signin"), ("POST", "/signin"), ("GET", "/static/style.css"),
-        ("GET", "/favicon.ico"), ("GET", "/voxelis.svg")}
+        ("GET", "/static/public.js"), ("GET", "/favicon.ico"), ("GET", "/voxelis.svg"),
+        ("GET", "/splattr.svg"), ("GET", "/")}
 # The public showcase's routes, which Samarth approved: the only other routes with no sign-in.
 PUBLIC = {("GET", "/showcase"), ("GET", "/showcase/featured"),
           ("GET", "/showcase/(?P<job_id>[^/]+)"),
@@ -289,6 +296,9 @@ PUBLIC = {("GET", "/showcase"), ("GET", "/showcase/featured"),
           ("GET", "/showcase/(?P<job_id>[^/]+)/viewer/(?P<file>[A-Za-z0-9_./-]+)")}
 SHARED = {("GET", "/shared/(?P<token>[^/]+)"),
           ("GET", "/shared/(?P<token>[^/]+)/viewer/(?P<file>[A-Za-z0-9_./-]+)")}
+# A listing's public page, its viewer files and its enquiry form, keyed by the listing ID.
+LISTING = {("GET", "/l/(?P<listing_id>[^/]+)"), ("POST", "/l/(?P<listing_id>[^/]+)/enquire"),
+           ("GET", "/l/(?P<listing_id>[^/]+)/viewer/(?P<file>[A-Za-z0-9_./-]+)")}
 COOKIE_KINDS = ("none", "malformed", "unknown", "ended", "expired", "stale", "removed")
 SHARE_KINDS = ("random", "revoked", "malformed")
 
@@ -325,6 +335,10 @@ def signed_out_world():
     deps.aws.items[("showcase", f"job#{JOB_ID}")] = {"pk": "showcase", "sk": f"job#{JOB_ID}",
                                                     "title": "Old mill", "licence": "own",
                                                     "added_at": 0}
+    # A removed listing: its link is the same 404 as one that never was.
+    deps.aws.items[("listing", f"id#{LISTING_ID}")] = {"pk": "listing", "sk": f"id#{LISTING_ID}",
+                                                      "account": "judges", "job_id": JOB_ID,
+                                                      "state": "removed", "details": "{}"}
     deps.aws.calls.clear()
     return deps, cookies, revoked
 
@@ -364,6 +378,14 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
     assert not {"s3_download_link", "s3_part_link", "stack_outputs", "s3_list", "s3_get_text",
                 "run_instances", "table_put", "table_update", "table_transact"} & set(ops)
     route, _ = find_route(method, path)
+    if route is not None and route.kind == "listing":
+        # The world's one listing is removed, so its page, files and form are the 404, after at
+        # most the one read of its ID, or refused before that by the body limit or the origin.
+        assert answer["statusCode"] in (403, 404, 413)
+        assert set(ops) <= {"table_get"} and len(ops) <= 1
+        if answer["statusCode"] == 404:
+            assert text(answer) == pages.not_found_page()
+        return
     if route is not None and route.kind == "shared":
         assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
         assert set(ops) <= {"table_get"} and len(ops) <= 2
@@ -391,7 +413,7 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
 
 def test_every_route_is_open_shared_public_page_or_script() -> None:
     kinds = {route.kind for route in ROUTES}
-    assert kinds == {"open", "shared", "public", "page", "script"}
+    assert kinds == {"open", "shared", "public", "listing", "page", "script"}
 
     def listed(kind: str) -> set[tuple[str, str]]:
         return {(r.method, r.pattern.pattern.replace("\\", "")) for r in ROUTES if r.kind == kind}
@@ -401,6 +423,7 @@ def test_every_route_is_open_shared_public_page_or_script() -> None:
     assert listed("open") == OPEN
     assert listed("shared") == SHARED
     assert listed("public") == PUBLIC
+    assert listed("listing") == LISTING
     assert all(r.method == "GET" for r in ROUTES if r.kind == "public")
     assert all(r.pattern.pattern.startswith("/api/") for r in ROUTES if r.kind == "script")
     assert STACK["BucketName"] in ORIGIN
@@ -420,7 +443,8 @@ def test_the_lambda_entry_builds_its_deps_from_the_bundle(tmp_path: Path) -> Non
     deps = build_deps({"WEBSITE_TABLE": "table-x"}, tmp_path)
     assert deps.aws.table == "table-x" and deps.aws.region == "us-east-1"
     assert deps.baked.commit == "a" * 40 and deps.baked.code().uv_lock_hash == UV_HASH
-    assert set(deps.static) == {"/static/style.css", "/favicon.ico", "/voxelis.svg", "/static/app.js"}
+    assert set(deps.static) == {"/static/style.css", "/static/public.js", "/favicon.ico",
+                                "/voxelis.svg", "/splattr.svg", "/static/app.js"}
     logo = handle(event("GET", "/voxelis.svg"), deps, deps.clock())
     assert logo["statusCode"] == 200
     assert logo["headers"]["Content-Type"] == "image/svg+xml"

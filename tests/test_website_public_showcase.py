@@ -79,7 +79,7 @@ def test_an_entry_from_before_this_change_starts_hidden(deps) -> None:
 def test_a_shown_entry_is_public_with_its_viewer_and_scene_files(deps) -> None:
     put_entry(deps, shown=True)
     listing = text(call(deps, "GET", "/showcase"))
-    assert f'href="/showcase/{JOB_ID}">Explore</a>' in listing and "Old mill" in listing
+    assert f'<a class="tile-link" href="/showcase/{JOB_ID}">' in listing and "Old mill" in listing
     page = call(deps, "GET", f"/showcase/{JOB_ID}")
     html = text(page)
     assert page["statusCode"] == 200

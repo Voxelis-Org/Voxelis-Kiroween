@@ -222,6 +222,8 @@ The upload and reconstruction app runs on AWS. The public [Kiroween demo](https:
 
 The website is one Lambda function with a public URL, one on-demand DynamoDB table and a log group, all in the stack. Judges sign in with one shared account, upload a video straight to the job bucket's `uploads/`, pick a preset and press Start. The website checks the video, takes a reservation against its limits and starts the job through the same code as `uv run python -m cloud.start`. It shows each job's status, its 3D viewer and one download, and the job's owner can make a secret share link that shows one finished job's result and viewer to anyone who has it, without signing in, until the owner turns it off.
 
+The website also runs on [splattr.voxelis.in](https://splattr.voxelis.in/) through a Cloudflare Worker, and an account can turn a tour into a home listing with its own public link and enquiry form. [splattr.md](splattr.md) says how to set up the domain and how listings work.
+
 ### The limits and the one yes
 
 The website starts at most 10 jobs and reserves at most $52 a UTC day, and at most $500 in total, until 08:00 UTC on 4 February 2027, when it stops starting jobs. The numbers are in `[website]` in `config.toml`. Each job reserves its preset's worst case: the dearest machine on its fallback list for its time cap plus 5 minutes, $5.15 for fast, $7.62 for default and $18.41 for quality. A reservation is never settled against the real cost, so the real spend stays below the counters.
