@@ -34,7 +34,7 @@ from splatpipe.config import PRESETS
 from splatpipe.errors import PipelineError
 from splatpipe.jobs import check_job_id
 
-from app import pages, sessions, shares, uploads, website_start
+from app import pages, proxy, sessions, shares, uploads, website_start
 from app.errors import (BAD_REQUEST, FORBIDDEN, NOT_FOUND, SERVER, TOO_LARGE, PublicRefusal,
                         bad_request, not_found)
 from app.limits import is_stopped, stop_line
@@ -109,7 +109,7 @@ class Route:
 
 def handle(event: Mapping[str, Any], deps: Deps, now: datetime) -> dict[str, Any]:
     started = time.perf_counter()
-    request = parse_event(event)
+    request = proxy.through_proxy(parse_event(event), deps.website)
     route, params = find_route(request.method, request.path)
     kind = route.kind if route else ("script" if request.path.startswith("/api/") else "page")
     name = route.name if route else "unknown"
@@ -129,7 +129,8 @@ def _answer(ctx: Ctx, route: Route | None, kind: str, event: Mapping[str, Any]) 
             if ctx.session is None:
                 return _signed_out(kind)
             _try_stack(deps)
-        if kind != "shared" and body_size(event) > deps.website.max_body_bytes:
+        # Shared and public routes are GET only and never read a body.
+        if kind not in ("shared", "public") and body_size(event) > deps.website.max_body_bytes:
             raise PublicRefusal(TOO_LARGE, "too_large", "That request is too large.")
         if route is None:
             raise not_found()
@@ -199,7 +200,7 @@ def check_csrf(ctx: Ctx, kind: str, route: Route) -> None:
     origin = request.headers.get("origin")
     site = request.headers.get("sec-fetch-site")
     refusal = PublicRefusal(FORBIDDEN, "csrf", sessions.CSRF_MESSAGE)
-    if origin is not None and origin != f"https://{request.host}":
+    if origin is not None and origin not in proxy.allowed_origins(request, ctx.deps.website):
         raise refusal
     if site is not None and site not in ("same-origin", "none"):
         raise refusal
@@ -459,7 +460,7 @@ def _owned_finished(ctx: Ctx) -> tuple[str, Mapping[str, Any]]:
 def share_make(ctx: Ctx) -> Response:
     job_id, held = _owned_finished(ctx)
     token = shares.make_link(ctx.deps, _session(ctx), job_id, held, ctx.now)
-    link = f"https://{ctx.request.host}/shared/{token}"
+    link = f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
     return result(ctx, pages.ShareState(on=True, new_link=link))
 
 

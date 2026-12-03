@@ -65,20 +65,23 @@ Resources:
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
-      # Browsers on the website's own origin may send video parts (PUT, reading each part's ETag)
-      # and the viewer may read a job's splat and cameras (GET, HEAD). The origin is the function
-      # URL's host, so nothing on the function's side refers back to this bucket.
+      # Browsers on the website's own origins may send video parts (PUT, reading each part's ETag)
+      # and the viewer may read a job's splat and cameras (GET, HEAD). The origins are the function
+      # URL's host, so nothing on the function's side refers back to this bucket, and the custom
+      # domain splattr.voxelis.in, whose Worker passes requests on to that URL (docs/splattr.md).
       CorsConfiguration:
         CorsRules:
           - Id: website-part-uploads
             AllowedMethods: [PUT]
             AllowedOrigins:
               - !Join ["", ["https://", !Select [2, !Split ["/", !GetAtt WebsiteFunctionUrl.FunctionUrl]]]]
+              - https://splattr.voxelis.in
             ExposedHeaders: [ETag]
           - Id: website-viewer-reads
             AllowedMethods: [GET, HEAD]
             AllowedOrigins:
               - !Join ["", ["https://", !Select [2, !Split ["/", !GetAtt WebsiteFunctionUrl.FunctionUrl]]]]
+              - https://splattr.voxelis.in
       LifecycleConfiguration:
         # Only files under work/ are ever deleted. The abort rule stays a rule of its own with no
         # filter, so it covers the whole bucket, jobs/ included, and only aborts unfinished uploads.
