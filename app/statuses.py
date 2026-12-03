@@ -54,6 +54,7 @@ class JobView:
     result_file: str | None
     has_cameras: bool = False
     capture_warning: str | None = None
+    out_names: tuple[str, ...] = ()        # every file in out/, by its name there
 
 
 def out_prefix(job_id: str) -> str:
@@ -151,7 +152,8 @@ def _view(job_id: str, preset: str, started: datetime | None, status: str, step:
                    warnings=warnings,
                    run_seconds=float(run_seconds) if isinstance(run_seconds, (int, float)) else None,
                    step_times=step_times, result_file=result,
-                   has_cameras=cameras_done and CAMERAS in names, capture_warning=capture_warning)
+                   has_cameras=cameras_done and CAMERAS in names, capture_warning=capture_warning,
+                   out_names=tuple(names))
 
 
 def _step_details(aws: Aws, prefix: str, names: Sequence[str]

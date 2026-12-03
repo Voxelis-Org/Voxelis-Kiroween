@@ -22,6 +22,21 @@ min_placed_frames is 1 and its min_placed_share the real 0.5, so 8 Picks need 4 
   the Database, with the Req 5.5 or 6.7 warning giving the reason (Req 5.4, 5.5, 6.3 to 6.7). The
   Final_Model comes from the run that made it, with fallback_ran, kept_from_global and
   models_found to match (Req 6.9, 13.1).
+- With focal_second_pass, the Second_Pass (D23): its copy appears once the first Global_Run has
+  returned, its Calibration reads it, and its Global_Run maps it into colmap/global_second_pass/,
+  whose Kept_Model is the Final_Model. The copy's camera holds the first Kept_Model's f, trusted,
+  with the principal point kept and no distortion, for OPENCV and RADIAL, and the Database stays
+  as matched. A first pass that gives up, or a Failed_Calibration, runs the Fallback and no
+  Second_Pass, and a fisheye camera gets none either. Each way the Second_Pass gives up keeps the
+  first pass's Model with its warning, and a Timeout in it fails the step. Each pass's counts
+  are checked against the fake's focal lengths and MARKED_INVALID lines.
+- The Largest_Group check (D24): the Second_Pass's Model is the Final_Model only when its
+  Largest_Group is at least as big as the first pass's, a tie included, and otherwise the first
+  pass's Model stays with the warning that gives both sizes. With the test config's
+  group_min_shared_points of 1, a fake Model's Picks, which all see its few WALK_POINTS, make one
+  group, so each Kept_Model's Largest_Group is its Placed_Frames. A threshold above the
+  WALK_POINTS leaves every frame a group of 1, so the passes tie even when their Placed_Frames
+  don't.
 - A Timeout of each command fails, naming its Time_Limit key, with no Fallback (Req 2.8). A
   non-zero exit of the Feature_Extraction or of a Match_Run fails with the exit code and the
   Last_Error_Line (Req 2.9). The Incremental_Run's non-zero exit is the Req 6.10 failure, and its
@@ -49,7 +64,10 @@ min_placed_frames is 1 and its min_placed_share the real 0.5, so 8 Picks need 4 
   Model with as many (Req 6.8, 6.12).
 - copy_database, read_camera and calibration_failure on small SQLite files the tests write, with
   the cameras table of COLMAP 4.2.1 and RADIAL cameras, whose one focal parameter f, params[0],
-  is what calibration_failure compares bit for bit (F12, F17, O5, C1).
+  is what calibration_failure compares bit for bit (F12, F17, O5, C1). set_focal on such files,
+  for an OPENCV and a RADIAL camera with a little distortion: the params blob bit for bit, the
+  prior_focal_length, and every other table as it was, and its refusal of a fisheye camera
+  (D23).
 
 Signal 6 is SIGABRT on Linux and macOS, where COLMAP runs, but not on Windows, so the crash cases,
 exit code -6, are skipped there.
@@ -72,11 +90,13 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from conftest import CAMERAS_TABLE, FakeColmap  # COLMAP 4.2.1's cameras table (F12), the stand-in
+# COLMAP 4.2.1's cameras table (F12), the stand-in, and the numbers its runs work with.
+from conftest import (CALIBRATED_SHARE, CAMERAS, CAMERAS_TABLE, MAPPED_FOCAL, MARKED_INVALID,
+                      SECOND_MAPPED_FOCAL, FakeColmap)
 from splatpipe.cameras.colmap import ColmapRun, Deadline, RunResult, colmap_env
 from splatpipe.cameras.commands import Paths
 from splatpipe.cameras.database import (DatabaseCamera, calibration_failure, copy_database,
-                                        read_camera)
+                                        read_camera, set_focal)
 from splatpipe.cameras.frames_input import FramesInput, read_frames
 from splatpipe.cameras.model import POINT2D, Camera, Image, Model, Points, read_model, write_model
 from splatpipe.cameras.settings import CamerasSettings, read_settings
@@ -97,6 +117,15 @@ ALL_RUNS = (*RADIAL_RUNS, INCREMENTAL)  # every run for RADIAL when the Global_R
 # A cameras_job Job's Picks, and the Placed_Frames they need with the test config:
 # max(1, 0.5 × 8).
 PICKS, NEEDED = 8, 4
+# The focal lengths of a cameras_job Job's Picks of 16 × 12, in whole pixels, as the passes'
+# counts give them (D23): the Calibration's, CALIBRATED_SHARE × the starting 1.2 × 16, the first
+# pass's final f, MAPPED_FOCAL × 16, and the Second_Pass's final f, SECOND_MAPPED_FOCAL × 16. The
+# Second_Pass's Calibration holds the first pass's final f, which COLMAP trusts by then.
+LONG_EDGE = 16
+CALIBRATED_PX = round(CALIBRATED_SHARE * CAMERAS["image_reader_default_focal_length_factor"]
+                      * LONG_EDGE)
+FINAL_PX = round(MAPPED_FOCAL * LONG_EDGE)
+SECOND_FINAL_PX = round(SECOND_MAPPED_FOCAL * LONG_EDGE)
 
 # The Filming_Advice that ends the Req 6.10 failure and the Placed_Failure, as the design words it.
 ADVICE = ("Film the place again: move slower, hold the phone steadier, overlap more between "
@@ -223,30 +252,49 @@ def pick_names(numbers: Iterable[int]) -> tuple[str, ...]:
     return tuple(f"{number:06d}.jpg" for number in numbers)
 
 
+def pass_counts(label: str = "first_pass", *, calibrated: int | None = CALIBRATED_PX,
+                placed: int | None = None, final: int = FINAL_PX,
+                invalid: int | None = None, group: int | None = None) -> dict[str, int]:
+    """The counts of the pass `label` once its Global_Run has returned (D23, D24): its
+    Calibration's focal length `calibrated`, unless it's None because no Calibration ran, the
+    first MARKED_INVALID count `invalid` when its Command_Log has one, and, when the run wrote a
+    Model, its Kept_Model's Placed_Frames `placed`, final focal length `final` and Largest_Group
+    `group`, which is `placed` unless given, as the test config makes a fake Model one group."""
+    counts = {} if calibrated is None else {f"{label}_calibrated_focal_px": calibrated}
+    if invalid is not None:
+        counts[f"{label}_invalid_pairs"] = invalid
+    if placed is not None:
+        counts |= {f"{label}_placed_frames": placed, f"{label}_final_focal_px": final,
+                   f"{label}_largest_group": placed if group is None else group}
+    return counts
+
+
 def assert_final_model(job: SolveJob, solved: Solved, *, from_global: bool,
                        models: tuple[ModelCount, ...], final: ModelCount,
-                       names: Sequence[str]) -> None:
+                       names: Sequence[str], passes: Mapping[str, int]) -> None:
     """Check that the Final_Model is `final`, the Kept_Model of `models`, the Models of the
     Global_Run when `from_global` is true and of the Incremental_Run otherwise, read whole from
-    its folder with the Placed_Frames `names`, and that the report's counts say so (Req 6.8, 6.9,
-    13.1)."""
+    its folder with the Placed_Frames `names`, and that the report's counts say so, with `passes`,
+    the passes' counts (Req 6.8, 6.9, 13.1, D23)."""
     output = job.paths.global_models if from_global else job.paths.incremental_models
     folder = output / str(final.number)
     assert solved.mapper == ("global" if from_global else "incremental")
     assert (solved.models, solved.final, solved.folder) == (models, final, folder)
+    assert solved.second_pass is False
     assert [image.name for image in solved.model.images] == list(names)
     assert solved.placed_names == frozenset(names)
-    assert job.step.counts == {"fallback_ran": int(not from_global),
+    assert job.step.counts == {**passes, "fallback_ran": int(not from_global),
                                "kept_from_global": int(from_global),
                                "models_found": len(models), "placed_frames": final.placed,
                                "points3d": len(read_model(folder).points.ids)}
 
 
-def assert_fallback_model(job: SolveJob, solved: Solved) -> None:
-    """Check that the Final_Model is Model 1 of the Incremental_Run's FALLBACK_MODELS."""
+def assert_fallback_model(job: SolveJob, solved: Solved, passes: Mapping[str, int]) -> None:
+    """Check that the Final_Model is Model 1 of the Incremental_Run's FALLBACK_MODELS, with the
+    passes' counts `passes`."""
     assert_final_model(job, solved, from_global=False,
                        models=(ModelCount(0, 2), ModelCount(1, 6)), final=ModelCount(1, 6),
-                       names=pick_names(range(2, 8)))
+                       names=pick_names(range(2, 8)), passes=passes)
 
 
 # The COLMAP databases the tests write
@@ -369,7 +417,8 @@ def test_a_global_run_that_passes_gives_the_final_model_from_its_kept_model(
     solved = job.solve(fake.run)
     assert run_names(fake) == list(RADIAL_RUNS)
     assert_final_model(job, solved, from_global=True, models=(ModelCount(0, 2), ModelCount(1, 6)),
-                       final=ModelCount(1, 6), names=pick_names(range(2, 8)))
+                       final=ModelCount(1, 6), names=pick_names(range(2, 8)),
+                       passes=pass_counts(placed=6))
 
 
 # The Fallback (Req 5.4, 5.5, 6.3 to 6.7, 6.9)
@@ -398,28 +447,29 @@ def test_each_failed_calibration_runs_no_global_mapper_and_the_mapper_once_on_th
     assert ran(fake, INCREMENTAL).value("--database_path") == str(job.paths.database)
     assert job.step.warnings == [calibration_warning(reason)]
     assert (solved.calibration_failure, solved.fallback_reason) == (reason, reason)
-    assert_fallback_model(job, solved)
+    assert_fallback_model(job, solved, passes={})  # no Global_Run, so no pass's counts
     assert set(job.step.timings) == {*MATCHED, CALIBRATE, INCREMENTAL, "matching", "mapping"}
 
 
-# Each way the Global_Run gives up: FakeColmap's script, and the reason the Req 6.7 warning gives.
+# Each way the Global_Run gives up: FakeColmap's script, the reason the Req 6.7 warning gives,
+# and the Kept_Model's Placed_Frames, None when the run wrote no Model.
 GLOBAL_GIVE_UPS = [
     pytest.param({"exits": {GLOBAL: (1, "Failed to create sparse model")}},
-                 "stopped with exit code 1 (Failed to create sparse model)", id="exit 1"),
+                 "stopped with exit code 1 (Failed to create sparse model)", None, id="exit 1"),
     pytest.param({"exits": {GLOBAL: (-6, "Check failed: num_frames > 0")}},
                  "stopped with exit code -6 (signal SIGABRT) (Check failed: num_frames > 0)",
-                 id="exit -6", marks=POSIX_ONLY),
-    pytest.param({"global_models": None}, "wrote no model", id="no model"),
+                 None, id="exit -6", marks=POSIX_ONLY),
+    pytest.param({"global_models": None}, "wrote no model", None, id="no model"),
     # Models 0 and 2 tie on 3 Picks, under the 4 that 8 Picks need.
-    pytest.param({"global_models": (3, 2, 3)}, short_reason(3, PICKS, NEEDED),
+    pytest.param({"global_models": (3, 2, 3)}, short_reason(3, PICKS, NEEDED), 3,
                  id="a kept model under the limit"),
 ]
 
 
-@pytest.mark.parametrize(("script", "reason"), GLOBAL_GIVE_UPS)
+@pytest.mark.parametrize(("script", "reason", "placed"), GLOBAL_GIVE_UPS)
 def test_each_way_the_global_mapper_gives_up_runs_the_mapper_once_on_the_database(
         solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
-        script: dict[str, Any], reason: str) -> None:
+        script: dict[str, Any], reason: str, placed: int | None) -> None:
     job = solve_job()
     fake = fake_colmap(incremental_models=FALLBACK_MODELS, **script)
     solved = job.solve(fake.run)
@@ -427,8 +477,242 @@ def test_each_way_the_global_mapper_gives_up_runs_the_mapper_once_on_the_databas
     assert ran(fake, INCREMENTAL).value("--database_path") == str(job.paths.database)
     assert job.step.warnings == [global_warning(reason)]
     assert (solved.calibration_failure, solved.fallback_reason) == (None, reason)
-    assert_fallback_model(job, solved)
+    # The first pass's counts went in when the Global_Run returned (D23).
+    assert_fallback_model(job, solved, passes=pass_counts(placed=placed))
     assert set(job.step.timings) == {*ALL_RUNS, "matching", "mapping"}
+
+
+# The Second_Pass (D23)
+
+# The Second_Pass's runs, by their names, and every run for OPENCV when both passes pass.
+CALIBRATE_2, GLOBAL_2 = "view_graph_calibrator_second_pass", "global_mapper_second_pass"
+SECOND_RUNS = (*RADIAL_RUNS, CALIBRATE_2, GLOBAL_2)
+
+
+def second_calibration_warning(reason: str) -> str:
+    """The warning for a Second_Pass whose Calibration stopped with `reason` (D23)."""
+    return (f"The second pass's focal length calibration {reason}, so the first pass's cameras "
+            "were kept.")
+
+
+def second_global_warning(reason: str) -> str:
+    """The warning for a Second_Pass whose Global_Run gave up with `reason` (D23)."""
+    return f"The second pass's global mapper {reason}, so the first pass's cameras were kept."
+
+
+def test_the_second_pass_copies_after_the_first_global_run_and_its_kept_model_is_the_final(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None]) -> None:
+    """After a Global_Run that passed, the Second_Pass_Copy is made once that run has returned,
+    the Second_Pass's Calibration reads it, and its Global_Run maps it into
+    colmap/global_second_pass/, whose Kept_Model is the Final_Model. Each pass's counts give its
+    Calibration's focal length, the first MARKED_INVALID count of its global mapper's log, and
+    its Kept_Model's Placed_Frames, final focal length and Largest_Group, the same 6 for both
+    passes, a tie that keeps the Second_Pass (D23, D24)."""
+    set_cameras(focal_second_pass=True)
+    job = solve_job()
+    fake = fake_colmap(global_models=(2, 6), second_global_models=(2, 6),
+                       invalid_pairs={GLOBAL: (223, 211, 0), GLOBAL_2: (99, 0)})
+    events: list[tuple[str, str, bool]] = []  # (moment, run, whether the second copy exists)
+
+    def watched(colmap_run: ColmapRun) -> RunResult:
+        events.append(("starts", colmap_run.name, job.paths.second_pass.exists()))
+        result = fake.run(colmap_run)
+        events.append(("returns", colmap_run.name, job.paths.second_pass.exists()))
+        return result
+
+    solved = job.solve(watched)
+    assert run_names(fake) == list(SECOND_RUNS)
+    assert [event for event in events if event[1] in (GLOBAL, CALIBRATE_2)] == [
+        ("starts", GLOBAL, False), ("returns", GLOBAL, False),
+        ("starts", CALIBRATE_2, True), ("returns", CALIBRATE_2, True)]
+    assert ran(fake, CALIBRATE_2).value("--database_path") == str(job.paths.second_pass)
+    assert ran(fake, GLOBAL_2).value("--database_path") == str(job.paths.second_pass)
+    assert ran(fake, GLOBAL_2).value("--output_path") == str(job.paths.second_global_models)
+    folder = job.paths.second_global_models / "1"
+    assert (solved.mapper, solved.second_pass, solved.fallback_reason) == ("global", True, None)
+    assert (solved.models, solved.final, solved.folder) == (
+        (ModelCount(0, 2), ModelCount(1, 6)), ModelCount(1, 6), folder)
+    assert solved.model.cameras[0].params[0] == SECOND_MAPPED_FOCAL * LONG_EDGE
+    assert job.step.counts == {
+        **pass_counts(placed=6, invalid=223),
+        **pass_counts("second_pass", calibrated=FINAL_PX, placed=6, final=SECOND_FINAL_PX,
+                      invalid=99),
+        "fallback_ran": 0, "kept_from_global": 1, "models_found": 2, "placed_frames": 6,
+        "points3d": len(read_model(folder).points.ids)}
+    assert set(job.step.timings) == {*SECOND_RUNS, "matching", "mapping"}
+    assert job.step.warnings == []
+
+
+# The Database's camera and the Second_Pass_Copy's once set_focal has run, for each Camera_Model
+# that has a Calibration: the starting focal length, 1.2 × 16, and the first pass's final f,
+# MAPPED_FOCAL × 16, trusted, with the principal point kept and every distortion parameter 0.
+SECOND_COPIES = [
+    pytest.param("OPENCV", (19.2, 19.2, 8.0, 6.0, 0.0, 0.0, 0.0, 0.0),
+                 (MAPPED_FOCAL * LONG_EDGE, MAPPED_FOCAL * LONG_EDGE, 8.0, 6.0, 0.0, 0.0, 0.0, 0.0),
+                 id="OPENCV"),
+    pytest.param("RADIAL", (19.2, 8.0, 6.0, 0.0, 0.0),
+                 (MAPPED_FOCAL * LONG_EDGE, 8.0, 6.0, 0.0, 0.0), id="RADIAL"),
+]
+
+
+@pytest.mark.parametrize(("camera_model", "database_params", "second_params"), SECOND_COPIES)
+def test_the_second_copy_starts_from_the_first_models_focal_trusted_and_the_database_stays(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], camera_model: str,
+        database_params: tuple[float, ...], second_params: tuple[float, ...]) -> None:
+    set_cameras(focal_second_pass=True, camera_model=camera_model)
+    job = solve_job()
+    fake = fake_colmap()
+    started: list[tuple[Rows, Rows]] = []  # the Database's and the second copy's camera rows
+
+    def watched(colmap_run: ColmapRun) -> RunResult:
+        if colmap_run.name == CALIBRATE_2:
+            started.append((camera_rows(job.paths.database), camera_rows(job.paths.second_pass)))
+        return fake.run(colmap_run)
+
+    job.solve(watched)
+    model_id = 4 if camera_model == "OPENCV" else 3
+    ((database, second),) = started
+    assert database == [(1, model_id, 16, 12, blob(database_params), 0)]  # as matched
+    assert second == [(1, model_id, 16, 12, blob(second_params), 1)]
+    assert camera_rows(job.paths.database) == database  # still, once both passes are done
+
+
+@pytest.mark.parametrize("script", [
+    pytest.param({"global_models": None}, id="a first global run with no model"),
+    pytest.param({"calibration": "rejected"}, id="a failed calibration"),
+])
+def test_a_first_pass_that_gives_up_runs_the_fallback_and_no_second_pass(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], script: dict[str, Any]) -> None:
+    set_cameras(focal_second_pass=True)
+    job = solve_job()
+    fake = fake_colmap(incremental_models=FALLBACK_MODELS, **script)
+    solved = job.solve(fake.run)
+    names = run_names(fake)
+    assert names[-1] == INCREMENTAL and not {CALIBRATE_2, GLOBAL_2} & set(names)
+    assert not job.paths.second_pass.exists()
+    assert (solved.mapper, solved.second_pass) == ("incremental", False)
+
+
+def test_a_fisheye_camera_has_no_calibration_so_no_second_pass_either(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None]) -> None:
+    set_cameras(focal_second_pass=True, camera_model="RADIAL_FISHEYE")
+    job = solve_job()
+    fake = fake_colmap()
+    solved = job.solve(fake.run)
+    assert run_names(fake) == [*MATCHED, GLOBAL]
+    assert (solved.mapper, solved.second_pass) == ("global", False)
+    assert not job.paths.second_pass.exists()
+
+
+# Each way the Second_Pass gives up: FakeColmap's script, the warning, the Second_Pass's runs,
+# and the Second_Pass's counts, which go in only once its Global_Run has returned.
+SECOND_GIVE_UPS = [
+    pytest.param({"exits": {CALIBRATE_2: (1, "View graph calibration failed")}},
+                 second_calibration_warning(
+                     "stopped with exit code 1 (View graph calibration failed)"),
+                 (CALIBRATE_2,), {}, id="the calibration's exit 1"),
+    pytest.param({"exits": {GLOBAL_2: (1, "Failed to create sparse model")}},
+                 second_global_warning("stopped with exit code 1 (Failed to create sparse model)"),
+                 (CALIBRATE_2, GLOBAL_2), pass_counts("second_pass", calibrated=FINAL_PX),
+                 id="the global mapper's exit 1"),
+    pytest.param({"second_global_models": ()}, second_global_warning("wrote no model"),
+                 (CALIBRATE_2, GLOBAL_2), pass_counts("second_pass", calibrated=FINAL_PX),
+                 id="no model"),
+    pytest.param({"second_global_models": (3,)},
+                 second_global_warning(short_reason(3, PICKS, NEEDED)), (CALIBRATE_2, GLOBAL_2),
+                 pass_counts("second_pass", calibrated=FINAL_PX, placed=3, final=SECOND_FINAL_PX),
+                 id="a kept model under the limit"),
+]
+
+
+@pytest.mark.parametrize(("script", "warning", "second_runs", "second_counts"), SECOND_GIVE_UPS)
+def test_a_second_pass_that_gives_up_keeps_the_first_pass_model_with_a_warning(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], script: dict[str, Any], warning: str,
+        second_runs: tuple[str, ...], second_counts: dict[str, int]) -> None:
+    set_cameras(focal_second_pass=True)
+    job = solve_job()
+    fake = fake_colmap(global_models=(2, 6), **script)
+    solved = job.solve(fake.run)
+    assert run_names(fake) == [*RADIAL_RUNS, *second_runs]
+    assert job.step.warnings == [warning]
+    assert_final_model(job, solved, from_global=True, models=(ModelCount(0, 2), ModelCount(1, 6)),
+                       final=ModelCount(1, 6), names=pick_names(range(2, 8)),
+                       passes={**pass_counts(placed=6), **second_counts})
+
+
+def smaller_group_warning(shared: int, second: int, first: int) -> str:
+    """The warning for a Second_Pass whose Largest_Group, `second` frames, is smaller than the
+    first pass's `first`, with groups joined from `shared` points (D24)."""
+    return (f"The second pass's largest group of frames joined by {shared} or more shared "
+            f"points holds {second} frames, fewer than the first pass's {first}, so the first "
+            "pass's cameras were kept.")
+
+
+def test_a_second_pass_whose_largest_group_is_smaller_keeps_the_first_pass_model(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None]) -> None:
+    """D24: the Second_Pass's Kept_Model places 6 of the 8 Picks, which passes the Placed_Check,
+    but its Largest_Group of 6 is smaller than the first pass's 8, so the first pass's Model is
+    the Final_Model, with the warning, and the report gives both sizes."""
+    set_cameras(focal_second_pass=True)
+    job = solve_job()
+    fake = fake_colmap(second_global_models=(6, 2))
+    solved = job.solve(fake.run)
+    assert run_names(fake) == list(SECOND_RUNS)
+    assert job.step.warnings == [smaller_group_warning(1, 6, PICKS)]
+    assert_final_model(job, solved, from_global=True, models=(ModelCount(0, PICKS),),
+                       final=ModelCount(0, PICKS), names=pick_names(range(PICKS)),
+                       passes={**pass_counts(placed=PICKS),
+                               **pass_counts("second_pass", calibrated=FINAL_PX, placed=6,
+                                             final=SECOND_FINAL_PX)})
+
+
+# The Second_Pass kept by the Largest_Group check (D24): the test config's changes, each pass's
+# global mapper's Models, the Final_Model, and the first and second passes' Largest_Groups.
+SECOND_KEPT = [
+    pytest.param({}, (2, 6), (PICKS,), ModelCount(0, PICKS), (6, PICKS), id="a bigger group"),
+    pytest.param({"group_min_shared_points": 5}, (PICKS,), (6, 2), ModelCount(0, 6), (1, 1),
+                 id="frames sharing fewer points than the join are groups of 1, a tie"),
+]
+
+
+@pytest.mark.parametrize(("settings", "first", "second", "final", "groups"), SECOND_KEPT)
+def test_a_second_pass_whose_largest_group_is_at_least_the_first_passs_is_kept(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], settings: dict[str, Any], first: tuple[int, ...],
+        second: tuple[int, ...], final: ModelCount, groups: tuple[int, int]) -> None:
+    set_cameras(focal_second_pass=True, **settings)
+    job = solve_job()
+    fake = fake_colmap(global_models=first, second_global_models=second)
+    solved = job.solve(fake.run)
+    assert (solved.mapper, solved.second_pass, solved.final) == ("global", True, final)
+    assert solved.folder == job.paths.second_global_models / str(final.number)
+    assert job.step.warnings == []
+    assert (job.step.counts["first_pass_largest_group"],
+            job.step.counts["second_pass_largest_group"]) == groups
+
+
+@pytest.mark.parametrize(("name", "command", "key"), [
+    pytest.param(CALIBRATE_2, "view_graph_calibrator", "view_graph_calibrator_timeout_seconds",
+                 id=CALIBRATE_2),
+    pytest.param(GLOBAL_2, "global_mapper", "global_mapper_timeout_seconds", id=GLOBAL_2),
+])
+def test_a_timeout_in_the_second_pass_fails_naming_its_time_limit_key(
+        solve_job: Callable[..., SolveJob], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], name: str, command: str, key: str) -> None:
+    set_cameras(focal_second_pass=True, **{key: 75.5})
+    job = solve_job()
+    fake = fake_colmap(timeouts=(name,))
+    assert job.failure(fake.run) == (
+        f"COLMAP's {command} ran longer than its limit of 75.5 seconds, so the step stopped it. "
+        f"Raise {key} in [cameras] in config.toml, then run the step again.")
+    assert run_names(fake) == list(SECOND_RUNS[:SECOND_RUNS.index(name) + 1])
+    assert job.step.counts == pass_counts(placed=PICKS)  # the first pass's, and nothing more
 
 
 # Timeouts and non-zero exits (Req 2.8, 2.9, 6.10, 6.11, 7.2, 7.3, 13.3)
@@ -468,7 +752,8 @@ def test_a_timeout_of_each_command_fails_naming_its_time_limit_key_with_no_fallb
     # stage's, whose block failed.
     assert set(job.step.timings) == {*runs, *(() if name in MATCHED else ("matching",))}
     assert job.step.timings[name] == 75.5  # FakeColmap's Timeout lasts the Time_Limit
-    assert job.step.counts == {}
+    # Only a Global_Run that returned adds the first pass's counts (D23).
+    assert job.step.counts == (pass_counts() if name == INCREMENTAL else {})
     assert job.step.warnings == warnings
 
 
@@ -513,7 +798,7 @@ def test_the_mappers_non_zero_exit_fails_saying_it_stopped_with_an_error_with_th
         f"couldn't be solved. {ADVICE}")
     assert run_names(fake) == list(ALL_RUNS)
     assert set(job.step.timings) == {*ALL_RUNS, "matching"}
-    assert job.step.counts == {}
+    assert job.step.counts == pass_counts()  # the Global_Run returned, with no Model
     assert job.step.warnings == [global_warning("wrote no model")]
 
 
@@ -524,8 +809,8 @@ def test_the_mappers_exit_0_with_no_model_is_the_placed_failure_with_0_placed(
     assert job.failure(fake.run) == placed_failure(0, PICKS, NEEDED)
     assert run_names(fake) == list(ALL_RUNS)
     assert set(job.step.timings) == {*ALL_RUNS, "matching"}
-    assert job.step.counts == {"fallback_ran": 1, "kept_from_global": 0, "models_found": 0,
-                               "placed_frames": 0}
+    assert job.step.counts == {**pass_counts(), "fallback_ran": 1, "kept_from_global": 0,
+                               "models_found": 0, "placed_frames": 0}
     assert job.step.warnings == [global_warning("wrote no model")]
 
 
@@ -698,7 +983,8 @@ def test_a_final_model_one_short_of_the_placed_frames_needed_is_the_placed_failu
     fake = fake_colmap(global_models=(needed - 1,), incremental_models=(needed - 1,))
     assert job.failure(fake.run) == placed_failure(needed - 1, picks, needed)
     assert run_names(fake) == list(ALL_RUNS)
-    assert job.step.counts == {"fallback_ran": 1, "kept_from_global": 0, "models_found": 1,
+    assert job.step.counts == {**pass_counts(placed=needed - 1), "fallback_ran": 1,
+                               "kept_from_global": 0, "models_found": 1,
                                "placed_frames": needed - 1}
 
 
@@ -819,3 +1105,63 @@ def test_calibration_failure_compares_the_copys_camera_with_the_databases(
         connection.execute("UPDATE cameras SET params = ?, prior_focal_length = ?",
                            (blob((focal, *START_PARAMS[1:])), prior))
     assert calibration_failure(read_camera(database), read_camera(copy)) == reason
+
+
+# The Database's OPENCV camera for the same Pick, model id 4, with fx = fy = 1.2 × 16 and every
+# distortion parameter at 0 (D22): fx, fy, cx, cy, k1, k2, p1, p2.
+OPENCV_START_PARAMS = (19.2, 19.2, 8.0, 6.0, 0.0, 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("focal", "prior", "reason"), CALIBRATED)
+def test_calibration_failure_reads_an_opencv_cameras_fx_and_fy_like_radials_f(
+        tmp_path: Path, focal: float, prior: int, reason: str | None) -> None:
+    """D22: the Calibration sets OPENCV's fx and fy to its one estimate together, as COLMAP's
+    SetFocalLength does, so params[0] tells a Calibration that worked from one that didn't."""
+    database, copy = tmp_path / "database.db", tmp_path / "database_calibrated.db"
+    write_database(database, (4, 16, 12, OPENCV_START_PARAMS, 0))
+    copy_database(database, copy)
+    with closing(sqlite3.connect(copy)) as connection, connection:
+        connection.execute("UPDATE cameras SET params = ?, prior_focal_length = ?",
+                           (blob((focal, focal, *OPENCV_START_PARAMS[2:])), prior))
+    assert calibration_failure(read_camera(database), read_camera(copy)) == reason
+
+
+# set_focal readies the Second_Pass_Copy (D23)
+
+# A Database camera with a little distortion, for each Camera_Model that has a Calibration, the
+# focal lengths set_focal is given, and the params it must leave: fx and fy for OPENCV, fx as
+# RADIAL's one f, the principal point as it was, and every distortion parameter 0.
+FOCAL_SETS = [
+    pytest.param((4, 16, 12, (19.2, 19.2, 8.25, 6.5, 0.02, -0.01, 0.001, -0.002), 0), 17.5, 16.75,
+                 (17.5, 16.75, 8.25, 6.5, 0.0, 0.0, 0.0, 0.0), id="OPENCV"),
+    pytest.param((3, 16, 12, (19.2, 8.25, 6.5, 0.02, -0.01), 0), 17.5, 16.75,
+                 (17.5, 8.25, 6.5, 0.0, 0.0), id="RADIAL"),
+]
+
+
+@pytest.mark.parametrize(("camera", "fx", "fy", "params"), FOCAL_SETS)
+def test_set_focal_writes_the_focal_trusted_keeps_the_principal_point_and_zeroes_distortion(
+        tmp_path: Path, camera: tuple[int, int, int, Sequence[float], int], fx: float,
+        fy: float, params: tuple[float, ...]) -> None:
+    path = tmp_path / "database_second_pass.db"
+    write_database(path, camera)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE two_view_geometries (pair_id INTEGER PRIMARY KEY "
+                           "NOT NULL, rows INTEGER NOT NULL)")
+        connection.executemany("INSERT INTO two_view_geometries VALUES (?, ?)",
+                               [(1, 279), (2, 629)])
+    others = [line for line in dump(path) if "cameras" not in line]
+    set_focal(path, fx, fy)
+    # The params blob holds the new parameters as little-endian doubles in the model's order,
+    # bit for bit, and prior_focal_length is 1, so COLMAP trusts the focal length (F12).
+    assert camera_rows(path) == [(1, camera[0], 16, 12, blob(params), 1)]
+    assert read_camera(path) == DatabaseCamera(camera_id=1, model_id=camera[0], width=16,
+                                               height=12, params=params, prior_focal_length=True)
+    assert [line for line in dump(path) if "cameras" not in line] == others  # nothing else
+
+
+def test_set_focal_refuses_a_fisheye_camera_which_has_no_second_pass(tmp_path: Path) -> None:
+    path = tmp_path / "database_second_pass.db"
+    write_database(path, (9, 16, 12, (19.2, 8.0, 6.0, 0.0, 0.0), 1))
+    with pytest.raises(ValueError, match="RADIAL or OPENCV"):
+        set_focal(path, 17.5, 17.5)

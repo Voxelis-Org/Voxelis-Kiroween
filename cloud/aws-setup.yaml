@@ -65,20 +65,23 @@ Resources:
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
-      # Browsers on the website's own origin may send video parts (PUT, reading each part's ETag)
-      # and the viewer may read a job's splat and cameras (GET, HEAD). The origin is the function
-      # URL's host, so nothing on the function's side refers back to this bucket.
+      # Browsers on the website's own origins may send video parts (PUT, reading each part's ETag)
+      # and the viewer may read a job's splat and cameras (GET, HEAD). The origins are the function
+      # URL's host, so nothing on the function's side refers back to this bucket, and the custom
+      # domain splattr.voxelis.in, whose Worker passes requests on to that URL (docs/splattr.md).
       CorsConfiguration:
         CorsRules:
           - Id: website-part-uploads
             AllowedMethods: [PUT]
             AllowedOrigins:
               - !Join ["", ["https://", !Select [2, !Split ["/", !GetAtt WebsiteFunctionUrl.FunctionUrl]]]]
+              - https://splattr.voxelis.in
             ExposedHeaders: [ETag]
           - Id: website-viewer-reads
             AllowedMethods: [GET, HEAD]
             AllowedOrigins:
               - !Join ["", ["https://", !Select [2, !Split ["/", !GetAtt WebsiteFunctionUrl.FunctionUrl]]]]
+              - https://splattr.voxelis.in
       LifecycleConfiguration:
         # Only files under work/ are ever deleted. The abort rule stays a rule of its own with no
         # filter, so it covers the whole bucket, jobs/ included, and only aborts unfinished uploads.
@@ -580,9 +583,11 @@ Resources:
           Value: voxelis-kiroween
 
   # Everything the website may do. It launches job machines under the runner's own conditions, but
-  # only from our tagged image, and it stops, terminates, images and deletes nothing. Its writes
-  # reach uploads/ and jobs/<job id>/input/ only, never a job's out/: each ? matches one
-  # character, so the pattern holds a job id's exact shape.
+  # only from our tagged image, and it stops, terminates and images nothing. The one thing it
+  # deletes is an item of its own table: the showcase manager's Remove takes an entry out. The
+  # Description below still says it deletes nothing, because CloudFormation replaces a managed
+  # policy whose Description changes. Its writes reach uploads/ and jobs/<job id>/input/ only,
+  # never a job's out/: each ? matches one character, so the pattern holds a job id's exact shape.
   WebsitePolicy:
     Type: AWS::IAM::ManagedPolicy
     Metadata:
@@ -602,6 +607,7 @@ Resources:
               - dynamodb:GetItem
               - dynamodb:PutItem
               - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
               - dynamodb:Query
             Resource: !GetAtt WebsiteTable.Arn
           - Sid: WriteWebsiteLogs
@@ -705,6 +711,20 @@ Resources:
             Resource:
               - !Sub "${JobBucket.Arn}/jobs/*"
               - !Sub "${JobBucket.Arn}/uploads/*"
+          # Our sample video for judges, which the account owner puts under samples/: the Start
+          # page checks it's there, links to its download and copies it into a new job's input/.
+          - Sid: ListSamples
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt JobBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - "samples/*"
+          - Sid: ReadSamples
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub "${JobBucket.Arn}/samples/*"
           - Sid: WriteUploadsAndJobInputs
             Effect: Allow
             Action:

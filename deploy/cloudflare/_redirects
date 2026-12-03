@@ -1,4 +1,4 @@
-/app  https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws/  302
-/app/*  https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws/:splat  302
-/showcase  https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws/showcase  302
-/showcase/*  https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws/showcase/:splat  302
+/app  https://splattr.voxelis.in/  302
+/app/*  https://splattr.voxelis.in/:splat  302
+/showcase  https://splattr.voxelis.in/showcase  302
+/showcase/*  https://splattr.voxelis.in/showcase/:splat  302

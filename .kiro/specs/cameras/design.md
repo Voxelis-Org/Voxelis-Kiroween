@@ -8,13 +8,13 @@ The step runs these COLMAP_Commands one at a time, each at most once:
 
 1. `feature_extractor` on the Grey_Copies, with one camera for every Pick, and with the Mask when the Frames_Record has `mask_used`.
 2. `sequential_matcher` twice on the same Database: the Near_Match_Run, then the Far_Match_Run.
-3. For `"RADIAL"`: a copy of the Database, then `view_graph_calibrator` on the copy.
+3. For `"OPENCV"` and `"RADIAL"`: a copy of the Database, then `view_graph_calibrator` on the copy.
 4. `global_mapper`, and `mapper` once when the Calibration fails or the global mapper gives up.
 5. `image_undistorter` on the Final_Model, then `image_undistorter_standalone` on `mask.png` when `mask_used` is true.
 
 Then the step levels and centres the scene with one rigid move in its own numpy code, writes the Levelled_Model with its own Model_Writer, and writes `solve.json`, then `out/cameras.json`, last.
 
-The camera is one shared RADIAL camera (f, cx, cy, k1, k2), or RADIAL_FISHEYE for very wide lenses (D19), and the Undistortion turns it into the one PINHOLE camera of the hand-off, with fx = fy = f (F18). Each COLMAP command's Time_Limit is capped at the time left before the Cap_Deadline (D17). The same code runs on the machine image as the Cameras_Smoke_Check, from `splatpipe/cameras/smoke.py` (D15).
+The camera is one shared OPENCV camera (fx, fy, cx, cy, k1, k2, p1, p2), as the reference solve of IMG_0653 used (D22), or a RADIAL camera (f, cx, cy, k1, k2), or RADIAL_FISHEYE for very wide lenses (D19), and the Undistortion turns it into the one PINHOLE camera of the hand-off, with OPENCV's fx and fy, or fx = fy = f for RADIAL (F18). Each COLMAP command's Time_Limit is capped at the time left before the Cap_Deadline (D17). The same code runs on the machine image as the Cameras_Smoke_Check, from `splatpipe/cameras/smoke.py` (D15).
 
 The code has three layers, so nearly all of it is tested on a laptop with no COLMAP, and one smoke module on top:
 
@@ -30,7 +30,7 @@ Each fact was read in the source at the `4.2.1` tag, from `https://raw.githubuse
 | # | Fact | Source | What the design does with it |
 |---|---|---|---|
 | F1 | The three Model_Files are little-endian with no padding. `camera_t`, `image_t` and `point2D_t` are `uint32_t`, `point3D_t` is `uint64_t`, the camera model id is an `int`, width and height are `uint64_t`, every coordinate is a `double`. An image's name is its bytes followed by one `\0`. `kInvalidPoint3DId` is the largest `uint64_t`. | `scene/reconstruction_io_binary.cc`, `util/types.h`, `util/endian.h` | The layout under "The Model_Files", our reader and our writer. |
-| F2 | PINHOLE is model id 1 with 4 parameters (fx, fy, cx, cy). RADIAL is 3 with 5 (f, cx, cy, k1, k2): `RadialCameraModel` derives from `BasePerspectivePinholeCameraModel`, with the focal index {0}, the principal point {1, 2} and the distortion {3, 4}. RADIAL_FISHEYE is 9 with 5 in the same order: `RadialFisheyeCameraModel` derives from `BasePerspectiveFisheyeCameraModel`, with the same three index lists. The upper-left image corner is (0, 0), so the upper-left pixel's centre is (0.5, 0.5). | `sensor/models.h` (`CameraModelId`, `RadialCameraModel`, `RadialFisheyeCameraModel` and their `InitializeParamsInfo`, `InitializeFocalLengthIdxs`, `InitializePrincipalPointIdxs` and `InitializeExtraParamsIdxs`) | The reader accepts these three models. The Fisheye_Start is (f, width / 2, height / 2, 0, 0). |
+| F2 | PINHOLE is model id 1 with 4 parameters (fx, fy, cx, cy). RADIAL is 3 with 5 (f, cx, cy, k1, k2): `RadialCameraModel` derives from `BasePerspectivePinholeCameraModel`, with the focal index {0}, the principal point {1, 2} and the distortion {3, 4}. RADIAL_FISHEYE is 9 with 5 in the same order: `RadialFisheyeCameraModel` derives from `BasePerspectiveFisheyeCameraModel`, with the same three index lists. OPENCV is 4 with 8 (fx, fy, cx, cy, k1, k2, p1, p2): `OpenCVCameraModel` derives from `BasePerspectivePinholeCameraModel`, with the focal indices {0, 1}, the principal point {2, 3} and the distortion {4, 5, 6, 7} (D22). The upper-left image corner is (0, 0), so the upper-left pixel's centre is (0.5, 0.5). | `sensor/models.h` (`CameraModelId`, `RadialCameraModel`, `RadialFisheyeCameraModel` and their `InitializeParamsInfo`, `InitializeFocalLengthIdxs`, `InitializePrincipalPointIdxs` and `InitializeExtraParamsIdxs`) | The reader accepts these four models. The Fisheye_Start is (f, width / 2, height / 2, 0, 0). |
 | F3 | `images.bin` holds only registered images: `WriteImagesBinary` writes `NumRegImages()` records from `RegImageIds()`, which lists the images of the registered frames in the order they were registered. `frames.bin` holds only frames with a pose. Cameras and points are written in increasing id order. | `scene/reconstruction_io_binary.cc`, `scene/reconstruction.cc` | A Model registers exactly the images in its `images.bin` (O10). Our writer sorts cameras and points by id and keeps the images' order. |
 | F4 | `ReadBinary` needs `cameras.bin`, `images.bin` and `points3D.bin`, and reads `rigs.bin` and `frames.bin` only when they exist. Without them it makes one rig per camera and one frame per image, registered in `images.bin`'s order. | `scene/reconstruction.cc`, `scene/reconstruction_io_utils.cc` | Our three-file Levelled_Model reads in COLMAP, and our reader ignores `rigs.bin` and `frames.bin`. |
 | F5 | A camera that is its rig's reference sensor gets its frame's pose as it is, with no arithmetic (`Frame::SensorFromWorld`). So a model that COLMAP reads and writes again keeps every pose's bytes. | `scene/frame.h` | The integration test can compare our files with COLMAP's rewrite byte for byte. |
@@ -45,8 +45,8 @@ Each fact was read in the source at the `4.2.1` tag, from `https://raw.githubuse
 | F14 | `RotationAveragingReweighting` is `UNIFORM` or `INLIER_MATCH_COUNT`. `BundleAdjustmentBackend` is `CERES` or `CASPAR`, and CASPAR needs CUDA. `ba_skip_fixed_rotation_stage` and `ba_skip_joint_optimization_stage` can't both be on. | `estimators/rotation_averaging.h`, `estimators/bundle_adjustment.h`, `sfm/global_mapper.h` | O7 and the settings checks. |
 | F15 | A point's `error` is -1 when it has none, and `ComputeMeanReprojectionError` averages the errors that aren't -1. | `scene/point3d.h`, `scene/reconstruction.cc` | The Solve_Record's mean reprojection error. |
 | F16 | `colmap <command> -h` lists exactly the options of `references/options.md` plus the ones its notes leave out, and exits with 0. `--Group.name value` parses with negative values like `-1`. glog starts each line with a prefix like `I20261123 04:19:19.624758 0x1705ab000 sift.cc:764] `. | Homebrew's COLMAP 4.2.1, run on a laptop for the six commands with a block in `options.md` | The A16 test, the Option_Check, the command lines, and C3. |
-| F17 | `view_graph_calibrator` fits each camera for which `Camera::IsPerspectivePinhole()` is true, which `CameraModelIsPerspectivePinhole` gives for every model derived from `BasePerspectivePinholeCameraModel`, RADIAL included, and it skips fisheye models, RADIAL_FISHEYE included. It starts from `MeanFocalLength()`, which for RADIAL is f, and writes the estimate back with `SetFocalLength`, which sets every focal parameter, here the one f. | `estimators/view_graph_calibration.cc`, `scene/camera.h`, `scene/camera.cc`, `sensor/models.h` | The Calibration runs for RADIAL and is skipped for RADIAL_FISHEYE. `calibration_failure` compares f, `params[0]`. |
-| F18 | `UndistortCamera` makes a PINHOLE camera and sets its fx to `FocalLengthX()` and its fy to `FocalLengthY()`. For a model with one focal parameter, like RADIAL and RADIAL_FISHEYE, both give `params[0]`, so fx = fy = f. The crop and scale for `blank_pixels` change only the width, the height and the principal point. Only a `max_image_size` above 0 rescales fx and fy, each by its own rounded factor, and the step passes -1. | `image/undistortion.cc`, `scene/camera.h`, `scene/camera.cc` | The Undistorted_Camera has fx = fy (D19). The fake undistorter does the same. |
+| F17 | `view_graph_calibrator` fits each camera for which `Camera::IsPerspectivePinhole()` is true, which `CameraModelIsPerspectivePinhole` gives for every model derived from `BasePerspectivePinholeCameraModel`, RADIAL and OPENCV included, and it skips fisheye models, RADIAL_FISHEYE included. It starts from `MeanFocalLength()`, which for RADIAL is f and for OPENCV the mean of fx and fy, and writes the estimate back with `SetFocalLength`, which sets every focal parameter: RADIAL's one f, or OPENCV's fx and fy together. | `estimators/view_graph_calibration.cc`, `scene/camera.h`, `scene/camera.cc`, `sensor/models.h` | The Calibration runs for RADIAL and OPENCV and is skipped for RADIAL_FISHEYE. `calibration_failure` compares `params[0]`, RADIAL's f or OPENCV's fx. |
+| F18 | `UndistortCamera` makes a PINHOLE camera and sets its fx to `FocalLengthX()` and its fy to `FocalLengthY()`. For a model with one focal parameter, like RADIAL and RADIAL_FISHEYE, both give `params[0]`, so fx = fy = f. For OPENCV they give `params[0]` and `params[1]`, its own fx and fy. The crop and scale for `blank_pixels` change only the width, the height and the principal point. Only a `max_image_size` above 0 rescales fx and fy, each by its own rounded factor, and the step passes -1. | `image/undistortion.cc`, `scene/camera.h`, `scene/camera.cc` | The Undistorted_Camera has fx = fy for RADIAL (D19) and OPENCV's fx and fy (D22). The fake undistorter does the same. |
 
 ## Design choices to review
 
@@ -57,14 +57,14 @@ Each item is a proposal for the user to confirm or change. O1 to O11 are the ope
 | Command | Key | Limit (s) | What the guess is based on |
 |---|---|---|---|
 | `feature_extractor` | `feature_extractor_timeout_seconds` | 900 | CPU SIFT on 400 picks, each doubled to 3200 px by `first_octave = -1`: a few seconds per pick per core, so a few minutes on 8 vCPUs. |
-| `sequential_matcher` (each run) | `sequential_matcher_timeout_seconds` | 1800 | About 5,880 near pairs at a `near_overlap` of 15 and about 9,700 at quality's 25, and at most about 1,500 far pairs. Brute-force matching of up to 8,192 by 8,192 descriptors costs a fraction of a second per pair per core, plus RANSAC: up to about ten minutes on 8 vCPUs, for quality's near run. |
-| `view_graph_calibrator` | `view_graph_calibrator_timeout_seconds` | 600 | One focal length fit and a RANSAC refit of up to about 10,800 pairs at quality's overlap: a few minutes at most. |
-| `global_mapper` | `global_mapper_timeout_seconds` | 1800 | Global mapping of 400 frames takes minutes, on 8 vCPUs too. The fixed seed turns off a solver ordering, which can make positioning slower. |
+| `sequential_matcher` (each run) | `sequential_matcher_timeout_seconds` | 1800 | 399 near pairs at a `near_overlap` of 1, and at most 2,690 far pairs, those 2, 4 ... 256 Picks ahead. Brute-force matching of up to 8,192 by 8,192 descriptors costs a fraction of a second per pair per core, plus RANSAC: a few minutes on 8 vCPUs, for the far run. |
+| `view_graph_calibrator` | `view_graph_calibrator_timeout_seconds` | 600 | One focal length fit and a RANSAC refit of up to 3,089 pairs: a few minutes at most. |
+| `global_mapper` | `global_mapper_timeout_seconds` | 1800 | Global mapping of 400 frames takes minutes, on 8 vCPUs too. A fixed seed would turn off a solver ordering, which can make positioning slower, but the seed is COLMAP's default, -1, since D21. |
 | `mapper` | `mapper_timeout_seconds` | 3600 | Incremental mapping of 400 frames with repeated global bundle adjustment on the CPU, the slowest command: ten to twenty minutes on 8 vCPUs. |
 | `image_undistorter` | `image_undistorter_timeout_seconds` | 600 | 400 warps and JPEG writes at quality 100: a few minutes at most. |
 | `image_undistorter_standalone` | `image_undistorter_standalone_timeout_seconds` | 120 | One PNG: seconds. |
 
-These are guesses, not measurements. They take the largest job the settings allow, 400 picks (`max_picks` in `[frames]`) of 1600 px on the long edge (`long_edge`), on an 8-vCPU type: g5.2xlarge or g6.2xlarge, the smallest types on the fast Fallback_List, or g6e.2xlarge, the smallest on quality's. A Job can land on one of them because `min_vcpus` is a soft need. Quality's `near_overlap` of 25 gives about 9,700 near pairs, so the matching and calibration rows count quality's pairs. Each limit leaves a few times the expected time.
+These are guesses, not measurements. They take the largest job the settings allow, 400 picks (`max_picks` in `[frames]`) of 1600 px on the long edge (`long_edge`), on an 8-vCPU type: g5.2xlarge or g6.2xlarge, the smallest types on the fast Fallback_List, or g6e.2xlarge, the smallest on quality's. A Job can land on one of them because `min_vcpus` is a soft need. Every Preset's `near_overlap` is 1 (D6), so the matching and calibration rows count the 3,089 pairs that 400 Picks get, each Pick with the Picks 2^k ahead. Each limit leaves a few times the expected time.
 
 The limits also have to fit inside the cloud's Time_Cap. Otherwise a hung command would meet the Time_Cap before its own Time_Limit, and the step's failed Cameras_Report would never be written. Since D17 the step reads the Cap_Deadline, `SPLATPIPE_CAP_DEADLINE`, with `read_cap_deadline`, as the Training_Step does, and caps each command's Time_Limit at the seconds left before it (Requirement 17). So a hung command fails the step at the Cap_Deadline at the latest, whatever its key holds, and several long commands can no longer reach the Time_Cap together either: the fast preset's Cap_Deadline comes 110 minutes after the machine starts, the fast Time_Cap of 120 minutes minus `upload_margin_minutes = 10`, and that leaves the step's failed report and the upload their 10 minutes. The Time_Cap stays the cloud's backstop (cloud-jobs Req 10.8). The seven keys keep the values above (D17), and the first real cloud runs should replace these guesses with measured times plus a margin.
 
@@ -91,7 +91,7 @@ After the Calibration exits with 0, the step reads the one camera row of the Dat
 | `prior_focal_length` 1, and f, the first parameter, bit for bit the same | Failed_Calibration: it rejected its focal length estimate and kept the starting one. |
 | `prior_focal_length` 1, and a new focal length | The Calibration worked. |
 
-This reads what the Calibration did to the camera, not its log text, so a reworded log line can't turn a failure into a success. A camera with no pair to fit (`No cameras to optimize`) would look rejected too, which can't happen here, because our RADIAL camera's focal length starts untrusted. RADIAL has one focal parameter, f, which the Calibration reads and writes (F17), so the comparison is of f alone. With OPENCV it was fx and fy.
+This reads what the Calibration did to the camera, not its log text, so a reworded log line can't turn a failure into a success. A camera with no pair to fit (`No cameras to optimize`) would look rejected too, which can't happen here, because our RADIAL camera's focal length starts untrusted. RADIAL has one focal parameter, f, which the Calibration reads and writes (F17), so the comparison is of f alone. OPENCV's fx and fy are set together to the Calibration's one estimate (F17, D22), so its fx, `params[0]`, tells as well.
 
 ### O6: Our own Model_Writer writes the Levelled_Model
 
@@ -144,7 +144,7 @@ These settle what D15 to D20 leave open, each the simplest choice that fits the 
 - **C15.** The Req 17.6 message names the command, gives the seconds that were left, rounded to a whole second, and the Cap_Deadline in ISO 8601 UTC, and says to give the Job more time with a larger `cap_minutes` for its Preset under `[cloud.presets]` in `config.toml`. It names no `[cameras]` key, because a larger key wouldn't help. The Req 2.8 message, for a limit that the key set, stays as it is.
 - **C16.** Tests give the step a clock through a third field of `Tools`, `now`, which is `splatpipe.train.deadline.utc_now` in `TOOLS`. `work` reads it with the other two tools and passes `Deadline(read_cap_deadline(os.environ), tools.now)` to `solve` and to the undistorters' `run_or_fail`. `FakeColmap` takes an optional `now` and installs it with its other two tools, so a test sets `SPLATPIPE_CAP_DEADLINE` with `monkeypatch.setenv` and moves the clock as it likes. `run_timed`, `run_or_fail` and `solve` take `deadline=NO_DEADLINE` by default, so a solve test that passes no deadline runs uncapped, as before.
 - **C17.** The Smoke_Solve runs the step's own `work()` on a `StepContext` that `smoke.py` builds itself, with no Step_Runner: an in-memory `Job` whose folder is `<scratch>/job/` and whose `JobRecord` names the Smoke_Picks and is never written, because the Cameras_Step never reads it. So it needs no video, no ffprobe and no Jobs_Folder, writes only inside the scratch folder, and can't clash with the Cloud_Runner check, which makes its Job under the smoke run's Job_Id in the real Jobs_Folder. The Smoke_Solve is done when `work()` returns. Its Job_Id is the one the caller passes: the smoke run's own on the machine, and `FIXED_ID` in the tests. `work()` reads `SPLATPIPE_CAP_DEADLINE` as in any run. The User_Data exports it for the smoke role too (`cloud/userdata.py`), 20 minutes after the smoke machine starts with the real `[cloud.smoke]` (`cap_minutes = 30` minus `upload_margin_minutes = 10`), so on the machine the Smoke_Solve's commands are capped like a Job's, and on a laptop the autouse `no_cap_deadline` leaves them uncapped.
-- **C18.** The Smoke_Solve's settings are the `[cameras]` settings of `[jobs].default_preset`, as the training check takes `[train]`'s (training spec, A11), with the seven Time_Limit keys at `cameras_timeout_seconds`, checked by the step's own `read_settings`. So `min_placed_frames` stays the real 20. The Smoke_Picks' JPEGs take `jpeg_quality` from `[frames]` for that Preset, as the Frames_Step writes its Picks.
+- **C18.** The Smoke_Solve's settings are the `[cameras]` settings of `[jobs].default_preset`, as the training check takes `[train]`'s (training spec, A11), with the seven Time_Limit keys at `cameras_timeout_seconds` and, since D22, `camera_model` at `"RADIAL"`, checked by the step's own `read_settings`. So `min_placed_frames` stays the real 20. The Smoke_Picks' level path leaves an OPENCV camera's fy free, since scaling the world's height and fy together changes no projection (D19), so the Smoke_Solve keeps RADIAL's one f, which the path pins down, while jobs solve with OPENCV. The Smoke_Picks' JPEGs take `jpeg_quality` from `[frames]` for that Preset, as the Frames_Step writes its Picks.
 - **C19.** The Smoke_Solve's pass check reads the Final_Model's f from the `cameras.bin` of the Model that `solve.json` names, `colmap/global/<final_model>/` or `colmap/incremental/<final_model>/`, and fx and fy from the Levelled_Model's `cameras.bin`. All three are checked against `cameras_focal_pixels`, so the check covers both the solve and the hand-off's fx = fy (F18). The placed share is checked with `placed_needed(frames, 0, cameras_placed_share)`, the exact fraction of C7.
 - **C20.** The Option_Check runs each `colmap <command> -h` through `run_colmap`, with a `ColmapRun` whose Command_Log is `<scratch>/help/<command>.log`, so `run_colmap` stays the only code that starts COLMAP. Its time limit is the Smoke_Test's `check_timeout_seconds`, 60 s, the limit of the image's other command checks, and the tests pass 60 s too. The Cap_Deadline doesn't cap these runs, because they aren't the step's.
 - **C21.** The seven numbers go in `[cloud.smoke]` and `cloud/config.py` reads them with `_whole` (`cameras_frames`, `cameras_width`, `cameras_height`) and `_number` (`cameras_focal_pixels`, `cameras_placed_share`, `cameras_focal_tolerance`, `cameras_timeout_seconds`), which refuse a value of 0 or less, as for the training check's numbers. A share above 1 passes that check and then fails every Smoke_Solve with the check's own message. `cameras_timeout_seconds = 600` is the integration test's limit until now. The Smoke_Test's `expected_minutes = 10` stays as it is, and the first smoke run with the cameras check shows whether it needs more.
@@ -185,8 +185,14 @@ stateDiagram-v2
     Calibrate --> IncrementalMap: Failed_Calibration
     GlobalMap --> ChooseGlobal: exit 0
     GlobalMap --> IncrementalMap: non-zero exit
-    ChooseGlobal --> Solved: Kept_Model passes the Placed_Check
+    ChooseGlobal --> Solved: Kept_Model passes, with no Second_Pass
+    ChooseGlobal --> SecondCalibrate: Kept_Model passes, focal_second_pass, OPENCV or RADIAL
     ChooseGlobal --> IncrementalMap: no Model, or the Kept_Model fails
+    SecondCalibrate --> SecondMap: exit 0, on the Second_Pass_Copy
+    SecondCalibrate --> Solved: non-zero exit, from the first Global_Run
+    SecondMap --> ChooseSecond: exit 0
+    SecondMap --> Solved: non-zero exit, from the first Global_Run
+    ChooseSecond --> Solved: from the Second_Pass when its Kept_Model passes with a Largest_Group no smaller than the first, else the first
     IncrementalMap --> ChooseIncremental: exit 0
     IncrementalMap --> Failed: non-zero exit
     ChooseIncremental --> Solved: Kept_Model passes the Placed_Check
@@ -204,7 +210,10 @@ Not drawn: a Timeout in any state goes to Failed (Req 2.8, 17.6), and so does a 
 | FarMatch | `sequential_matcher_far` | The same, then Calibrate for `"RADIAL"`, or GlobalMap on the Database with the Req 5.3 warning for `"RADIAL_FISHEYE"`. |
 | Calibrate | the copy, then `view_graph_calibrator` on it | Timeout: Failed. Non-zero exit, rejected camera or no pairs: the Req 5.5 warning, then IncrementalMap. Worked: GlobalMap on the Calibration_Copy. |
 | GlobalMap | `global_mapper` | Timeout: Failed. Non-zero exit: the Req 6.7 warning, then IncrementalMap. 0: ChooseGlobal. |
-| ChooseGlobal | reads `colmap/global/` | No Model, or a Kept_Model that fails the Placed_Check: the Req 6.7 warning, then IncrementalMap. Otherwise: Solved, from the global mapper. |
+| ChooseGlobal | reads `colmap/global/` | No Model, or a Kept_Model that fails the Placed_Check: the Req 6.7 warning, then IncrementalMap. Otherwise: SecondCalibrate with `focal_second_pass` for `"OPENCV"` and `"RADIAL"`, else Solved, from the global mapper. |
+| SecondCalibrate | the Second_Pass_Copy with `set_focal`, then `view_graph_calibrator_second_pass` on it (D23) | Timeout: Failed. Non-zero exit: the Req 6.15 warning, then Solved from the first Global_Run. 0: SecondMap. |
+| SecondMap | `global_mapper_second_pass` on the Second_Pass_Copy, into `colmap/global_second_pass/` | Timeout: Failed. Non-zero exit: the Req 6.15 warning, then Solved from the first Global_Run. 0: ChooseSecond. |
+| ChooseSecond | reads `colmap/global_second_pass/` | A Kept_Model that passes, with a Largest_Group at least as big as the first Kept_Model's: Solved, from the Second_Pass. No Model, or one that fails: the Req 6.15 warning, then Solved from the first Global_Run. A smaller Largest_Group: the Req 6.17 warning, then Solved from the first Global_Run (D24). |
 | IncrementalMap | `mapper` on the Database | Timeout: Failed. Non-zero exit: Failed (Req 6.10). 0: ChooseIncremental. |
 | ChooseIncremental | reads `colmap/incremental/` | A Kept_Model that passes: Solved, from the incremental mapper. No Model counts 0 Placed_Frames (Req 6.11), so it and a failing Kept_Model are the Placed_Failure (Req 7.2). |
 
@@ -293,7 +302,7 @@ TIMEOUT_KEYS: Mapping[str, str]       # COLMAP command -> its Time_Limit key
 
 @dataclass(frozen=True)
 class CamerasSettings:
-    camera_model: str                 # "RADIAL" or "RADIAL_FISHEYE" (D19)
+    camera_model: str                 # "OPENCV", "RADIAL" or "RADIAL_FISHEYE" (D19, D22)
     fisheye_fov_degrees: float
     near_overlap: int                 # the Preset_Setting
     far_overlap: int
@@ -409,7 +418,9 @@ class Paths:
     logs: Path                   # colmap/logs/
     database: Path               # colmap/database.db
     calibrated: Path             # colmap/database_calibrated.db, the Calibration_Copy
+    second_pass: Path            # colmap/database_second_pass.db, the Second_Pass_Copy (D23)
     global_models: Path          # colmap/global/
+    second_global_models: Path   # colmap/global_second_pass/, the Second_Pass's Models (D23)
     incremental_models: Path     # colmap/incremental/
     undistorted: Path            # colmap/undistorted/
     mask_camera: Path            # colmap/mask_camera.txt
@@ -444,7 +455,9 @@ def image_undistorter_standalone(cfg: CamerasSettings, paths: Paths, env: Mappin
 | `sequential_matcher(far=False)` | `sequential_matcher_near` | `--database_path` the Database | `--FeatureMatching.type SIFT_BRUTEFORCE`, `--FeatureMatching.use_gpu 0`, `--SequentialMatching.loop_detection 0`, `--SequentialMatching.quadratic_overlap 0` | `--SequentialMatching.overlap` from `near_overlap` (Req 4.1). |
 | `sequential_matcher(far=True)` | `sequential_matcher_far` | the same | the same, with `--SequentialMatching.quadratic_overlap 1` | `--SequentialMatching.overlap` from `far_overlap` (Req 4.2). |
 | `view_graph_calibrator` | `view_graph_calibrator` | `--database_path` the Calibration_Copy | none | |
+| `view_graph_calibrator(second_pass=True)` | `view_graph_calibrator_second_pass` | `--database_path` the Second_Pass_Copy | none | (D23) |
 | `global_mapper` | `global_mapper` | `--database_path` as given, `--image_path` `work/frames/images`, `--output_path` `colmap/global` | `--GlobalMapper.gp_use_gpu 0`, `--GlobalMapper.ba_ceres_use_gpu 0`, `--GlobalMapper.ba_backend CERES` | |
+| `global_mapper(second_pass=True)` | `global_mapper_second_pass` | the same, with `--output_path` `colmap/global_second_pass` | the same | (D23) |
 | `mapper` | `mapper` | `--database_path` the Database, `--image_path` `work/frames/images`, `--output_path` `colmap/incremental` | `--Mapper.ba_use_gpu 0`, `--Mapper.ba_local_backend CERES`, `--Mapper.ba_global_backend CERES` | |
 | `image_undistorter` | `image_undistorter` | `--image_path` `work/frames/images`, `--input_path` the Final_Model's folder, `--output_path` `colmap/undistorted` | `--output_type COLMAP` | |
 | `image_undistorter_standalone` | `image_undistorter_standalone` | `--image_path` `work/frames`, `--input_file` `colmap/mask_camera.txt`, `--output_path` `colmap/mask_undistorted` | none | |
@@ -460,16 +473,18 @@ class DatabaseCamera:
     model_id: int
     width: int
     height: int
-    params: tuple[float, ...]        # the params blob, read as little-endian doubles, f first for RADIAL
+    params: tuple[float, ...]        # the params blob, read as little-endian doubles, f first for RADIAL, fx for OPENCV
     prior_focal_length: bool
 
 def copy_database(source: Path, target: Path) -> None
 def read_camera(path: Path) -> DatabaseCamera
+def set_focal(path: Path, fx: float, fy: float) -> None
 def calibration_failure(before: DatabaseCamera, after: DatabaseCamera) -> str | None
 ```
 
 - **`copy_database`** opens `source` and `target` with `sqlite3.connect` and copies with `source.backup(target)` (C1). It runs after the Far_Match_Run has exited, so no COLMAP process has the Database open (Req 2.11). A `sqlite3.Error` or `OSError` is the Req 11.12 failure naming the Calibration_Copy.
 - **`read_camera`** runs `SELECT camera_id, model, width, height, params, prior_focal_length FROM cameras` (F12). Anything but exactly one row, or a database that can't be read, fails, naming the file and saying to check that COLMAP 4.2.1 is installed and to run the step again. The step gives every Pick one camera, so one row is the only right answer.
+- **`set_focal`** readies the Second_Pass_Copy (D23): it reads the one camera, builds its params as 0s, puts `fx` and `fy` at OPENCV's places 0 and 1, or `fx` at RADIAL's place 0, keeps cx and cy at their places, and writes the blob back as little-endian doubles with `prior_focal_length` 1, in one transaction. Any other camera model is a `ValueError`, a bug, because only OPENCV and RADIAL have a Second_Pass. A `sqlite3.Error` is the Req 11.12 failure naming the file.
 - **`calibration_failure`** is pure: `"found no image pairs to calibrate"` when `after.prior_focal_length` is false, `"rejected its focal length estimate and kept the starting one"` when f, `params[0]`, is bit for bit the same as `before`'s, and `None` when the Calibration worked (O5, F17).
 
 ### solve.py
@@ -518,10 +533,13 @@ def solve(report: Report, run: Callable[[ColmapRun], RunResult], cfg: CamerasSet
 - **`solve`** follows the state table:
   1. `run_or_fail` the Feature_Extraction, then, `with timed("matching")`, the Near_Match_Run and the Far_Match_Run.
   2. `with timed("mapping")`:
-     1. For `"RADIAL"`: `copy_database(paths.database, paths.calibrated)`, then `run_timed` the Calibration. A non-zero exit gives the reason `"stopped with <exit_text> (<last line>)"` (A3). An exit of 0 gives `calibration_failure(read_camera(paths.database), read_camera(paths.calibrated))`. With a reason, the Req 5.5 warning and the Fallback. Without one, the Global_Run reads the Calibration_Copy (Req 6.1).
+     1. For `"OPENCV"` and `"RADIAL"`: `copy_database(paths.database, paths.calibrated)`, then `run_timed` the Calibration. A non-zero exit gives the reason `"stopped with <exit_text> (<last line>)"` (A3). An exit of 0 gives `calibration_failure(read_camera(paths.database), read_camera(paths.calibrated))`. With a reason, the Req 5.5 warning and the Fallback. Without one, the Global_Run reads the Calibration_Copy (Req 6.1).
      2. For `"RADIAL_FISHEYE"`: the Req 5.3 warning, and the Global_Run reads the Database (Req 6.2, O9).
      3. `paths.global_models.mkdir()`, then `run_timed` the Global_Run. A non-zero exit gives the reason `"stopped with <exit_text> (<last line>)"` (Req 6.3). An exit of 0 lists `model_counts(paths.global_models, frames.numbers)`: none gives `"wrote no model"` (Req 6.4), and a Kept_Model under `placed_needed` gives `"placed only <k> of the <n> picks in its best model, fewer than the <needed> the step needs"` (Req 6.5). With a reason, the Req 6.7 warning and the Fallback.
      4. The Fallback: `paths.incremental_models.mkdir()`, then `run_timed` the Incremental_Run on the Database (Req 6.6). A non-zero exit fails with the Req 6.10 message. An exit of 0 lists its Models, and none counts 0 Placed_Frames (Req 6.11).
+     4a. The Second_Pass (Req 6.13 to 6.16, D23), with `focal_second_pass`, for `"OPENCV"` and `"RADIAL"`, after a Global_Run that passed: the first Kept_Model's fx and fy from its `cameras.bin`, OPENCV's `params[0]` and `params[1]` or RADIAL's `params[0]` twice; `copy_database(paths.database, paths.second_pass)`; `set_focal`; then `run_timed` the Second_Pass's Calibration. A non-zero exit gives the warning "The second pass's focal length calibration `<reason>`, so the first pass's cameras were kept." and keeps the first Global_Run's Models. Otherwise `paths.second_global_models.mkdir()` and the Second_Pass's Global_Run, with the Global_Run's three ways to give up, each with the warning "The second pass's global mapper `<reason>`, so the first pass's cameras were kept." When its Kept_Model passes and its Largest_Group is at least the first Kept_Model's, a tie included, its Models make the Final_Model and `Solved.second_pass` is true. A smaller Largest_Group gives the Req 6.17 warning and keeps the first Global_Run's Models (D24).
+     4b. When each Global_Run returns, its pass's counts go in, under `first_pass_` or `second_pass_`: `calibrated_focal_px`, the pass's Calibration copy's `params[0]` after the Calibration, when one ran; `invalid_pairs`, `colmap.first_invalid_pairs` of its Command_Log, when it finds the line; and `placed_frames`, `final_focal_px` and `largest_group`, the Kept_Model's Placed_Frames, its camera's `params[0]` and `groups.largest_group` of the Kept_Model read whole, when the run wrote a Model. Each focal length is rounded to a whole pixel, and one that isn't finite and 0 or more isn't added.
+     4c. `groups.largest_group(model, names, min_shared)` is pure (D24). It takes the images of `model` whose names are in `names`, the Picks' files (C11), builds a float32 table with a row per such frame and a column per point, 1 where the point's track holds the frame, and multiplies it by itself turned, which gives every pair's shared points, exact for any count below 2^24 and still past `min_shared` above it. Two frames are joined when that's at least `min_shared`, `group_min_shared_points`, and a walk over the joins gives the groups. It gives the biggest group's size: 1 when no frame is joined, and 0 with no such frame.
      5. Adds `fallback_ran`, `kept_from_global`, `models_found` and `placed_frames` for the run that made the Final_Model (Req 6.9, 13.1). A Kept_Model that fails the Placed_Check, or no Model, raises the Placed_Failure (Req 7.2, 7.3), before any Undistortion.
      6. Reads the Final_Model whole with `read_model` and adds `points3d`.
 - Each COLMAP_Command runs at most once and only after the one before has returned (Req 2.11, 2.12). Nothing is retried.
@@ -532,11 +550,14 @@ The warnings, with the values filled in:
 - Req 5.3: "The camera model is RADIAL_FISHEYE, so the focal length calibration was skipped, because COLMAP's view_graph_calibrator only fits pinhole cameras. The fisheye camera starts from fisheye_fov_degrees = `<θ>` in [cameras]."
 - Req 5.5: "The focal length calibration `<reason>`, so the global mapper didn't run and the incremental mapper ran instead."
 - Req 6.7: "The global mapper `<reason>`, so the incremental mapper ran instead."
+- Req 6.15: "The second pass's focal length calibration `<reason>`, so the first pass's cameras were kept." or "The second pass's global mapper `<reason>`, so the first pass's cameras were kept."
+- Req 6.17: "The second pass's largest group of frames joined by `<group_min_shared_points>` or more shared points holds `<second>` frames, fewer than the first pass's `<first>`, so the first pass's cameras were kept."
 
 ### model.py
 
 ```python
-CAMERA_MODELS: Mapping[int, tuple[str, int]] = {1: ("PINHOLE", 4), 3: ("RADIAL", 5), 9: ("RADIAL_FISHEYE", 5)}
+CAMERA_MODELS: Mapping[int, tuple[str, int]] = {1: ("PINHOLE", 4), 3: ("RADIAL", 5), 4: ("OPENCV", 8),
+                                                9: ("RADIAL_FISHEYE", 5)}
 NO_POINT3D = 2**64 - 1                   # kInvalidPoint3DId
 NO_ERROR = -1.0                          # a point's error when it has none
 POINT2D = np.dtype([("x", "<f8"), ("y", "<f8"), ("point3d_id", "<u8")])
@@ -604,8 +625,8 @@ def undistorted_mask(image: np.ndarray) -> np.ndarray
 def read_warped_mask(path: Path, width: int, height: int) -> np.ndarray
 ```
 
-- **`check_undistorted`** (Req 8.2) gives the Undistorted_Camera after checking that the Undistorted_Model has exactly one camera, that it's PINHOLE, that every image uses it, that its image names are exactly `placed`, and that `images/<name>` is a file for each one. Each refusal says what the Undistortion got wrong and to run the step again. For a camera that isn't PINHOLE, it also says that COLMAP keeps a camera's own model when the camera's distortion came out as 0, and no longer names the two `ba_refine_extra_params` keys, which the settings check keeps true (C8, F9, D20). For an image that uses another camera, it names the image, its camera id and the one camera's id. From a RADIAL Final_Model the camera it gives has fx = fy (F18).
-- **`mask_camera_line`** (Req 8.3, F8) gives `"mask.png <MODEL> <width> <height> <p1> … <pN>\n"`, with the Final_Model's camera's model name and each parameter as `repr(float)`, like `mask.png RADIAL 320 240 259.7 160.0 120.0 0.01 -0.002` with full precision.
+- **`check_undistorted`** (Req 8.2) gives the Undistorted_Camera after checking that the Undistorted_Model has exactly one camera, that it's PINHOLE, that every image uses it, that its image names are exactly `placed`, and that `images/<name>` is a file for each one. Each refusal says what the Undistortion got wrong and to run the step again. For a camera that isn't PINHOLE, it also says that COLMAP keeps a camera's own model when the camera's distortion came out as 0, and no longer names the two `ba_refine_extra_params` keys, which the settings check keeps true (C8, F9, D20). For an image that uses another camera, it names the image, its camera id and the one camera's id. From a RADIAL Final_Model the camera it gives has fx = fy (F18), and from an OPENCV one, OPENCV's fx and fy (D22).
+- **`mask_camera_line`** (Req 8.3, F8) gives `"mask.png <MODEL> <width> <height> <p1> … <pN>\n"`, with the Final_Model's camera's model name and each parameter as `repr(float)`, like `mask.png RADIAL 320 240 259.7 160.0 120.0 0.01 -0.002` with full precision, or eight parameters for OPENCV, fx, fy, cx, cy, k1, k2, p1, p2.
 - **`undistorted_mask`** (Req 8.4) is pure. It takes a `uint8` image of 2 dimensions, or of 3 with 1, 3 or 4 channels, and gives one `uint8` channel: 255 where every channel is 255, 0 everywhere else. One channel covers the copy that COLMAP makes for a camera with no distortion (F9).
 - **`read_warped_mask`** (Req 8.5) reads the file with `Path.read_bytes` and `cv2.imdecode(..., cv2.IMREAD_UNCHANGED)`. A file that can't be read or decoded, that isn't 8-bit, or that isn't `width` × `height` fails, naming the file and what's wrong and saying to run the step again. Then it gives `undistorted_mask` of it.
 
@@ -784,14 +805,18 @@ work/cameras/
       feature_extractor.log
       sequential_matcher_near.log
       sequential_matcher_far.log
-      view_graph_calibrator.log        RADIAL only
+      view_graph_calibrator.log        OPENCV and RADIAL only
       global_mapper.log                unless the Calibration failed
+      view_graph_calibrator_second_pass.log  only when the Second_Pass ran
+      global_mapper_second_pass.log    only when the Second_Pass's Calibration worked
       mapper.log                       only when the Fallback ran
       image_undistorter.log
       image_undistorter_standalone.log only with mask_used
     database.db                        the Database
-    database_calibrated.db             the Calibration_Copy, RADIAL only
+    database_calibrated.db             the Calibration_Copy, OPENCV and RADIAL only
+    database_second_pass.db            the Second_Pass_Copy, only when the Second_Pass ran
     global/                            the Global_Run's output: 0/, 1/, ... and project.ini
+    global_second_pass/                the Second_Pass's Global_Run's output, when it ran
     incremental/                       the Incremental_Run's output, only when the Fallback ran
     undistorted/                       the Undistortion's output
       images/000000.jpg ...            the warped Colour_Picks
@@ -822,11 +847,11 @@ This is the contract the Training_Step's reader parses (D2, O10). It's COLMAP 4.
 |---|---|---|
 | `num_cameras` | `uint64` | 1 in the Levelled_Model. |
 | then, per camera: `camera_id` | `uint32` | |
-| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 9 RADIAL_FISHEYE. The Levelled_Model holds PINHOLE only. |
+| `model_id` | `int32` | 1 PINHOLE, 3 RADIAL, 4 OPENCV, 9 RADIAL_FISHEYE. The Levelled_Model holds PINHOLE only. |
 | `width`, `height` | `uint64`, `uint64` | In pixels. |
-| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, with fx = fy in the Levelled_Model (F18). RADIAL: f, cx, cy, k1, k2. RADIAL_FISHEYE: f, cx, cy, k1, k2. |
+| `params` | `float64` × the model's count | PINHOLE: fx, fy, cx, cy, with fx = fy in the Levelled_Model of a RADIAL solve (F18). RADIAL: f, cx, cy, k1, k2. OPENCV: fx, fy, cx, cy, k1, k2, p1, p2. RADIAL_FISHEYE: f, cx, cy, k1, k2. |
 
-Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, and a RADIAL or RADIAL_FISHEYE record 64.
+Cameras are in increasing `camera_id` order. A PINHOLE record is 56 bytes, a RADIAL or RADIAL_FISHEYE record 64, and an OPENCV record 88.
 
 **`images.bin`**
 
@@ -865,10 +890,11 @@ Points are in increasing `point3D_id` order. A point record is 51 bytes plus 8 p
 
 ```json
 {
-  "camera_model": "RADIAL",
+  "camera_model": "OPENCV",
   "calibration_ran": true,
   "calibration_failure": null,
   "mapper": "global",
+  "second_pass": true,
   "fallback_reason": null,
   "models": [{"number": 0, "placed_frames": 118}, {"number": 1, "placed_frames": 4}],
   "final_model": 0,
@@ -885,12 +911,13 @@ Points are in increasing `point3D_id` order. A point record is 51 bytes plus 8 p
 
 | Field | What it holds | Requirement |
 |---|---|---|
-| `camera_model` | The Camera_Model, `"RADIAL"` or `"RADIAL_FISHEYE"`. | 11.7 |
+| `camera_model` | The Camera_Model, `"OPENCV"`, `"RADIAL"` or `"RADIAL_FISHEYE"`. | 11.7 |
 | `calibration_ran` | Whether the Calibration ran: `false` for `"RADIAL_FISHEYE"`. | 11.7 |
 | `calibration_failure` | Why the Calibration was a Failed_Calibration, like `"rejected its focal length estimate and kept the starting one"`, else `null`. | 11.7 |
 | `mapper` | Which mapper made the Final_Model: `"global"` or `"incremental"`. | 11.7 |
+| `second_pass` | Whether the Final_Model came from the Second_Pass, in `colmap/global_second_pass/`. | 11.7, D23 |
 | `fallback_reason` | Why the Fallback ran: the Failed_Calibration's reason or the Global_Run's, as in the warning. `null` when it didn't run. | 11.7 |
-| `models` | Each Model of the run that made the Final_Model, in number order: `number` and `placed_frames`. | 11.7 |
+| `models` | Each Model of the run that made the Final_Model, the Second_Pass's when `second_pass` is true, in number order: `number` and `placed_frames`. | 11.7 |
 | `final_model` | The Final_Model's number. | 11.7 |
 | `mean_reprojection_error` | The mean of the Final_Model's point errors that aren't -1, in pixels, `null` with none. | 11.7 |
 | `levelled` | Whether the Levelling moved the scene. | 11.7 |
@@ -940,13 +967,18 @@ The Step_Runner's ordinary report at `out/reports/cameras.json` (Req 13.6). Its 
 | `counts.fallback_ran` | 1 when the Fallback ran, else 0. |
 | `counts.kept_from_global` | 1 when the Final_Model came from the Global_Run, 0 when it came from the Incremental_Run. |
 | `counts.levelled` | 1 when the Levelling moved the scene, 0 when it kept the COLMAP_Frame. |
-| `timings.feature_extractor`, `timings.sequential_matcher_near`, `timings.sequential_matcher_far`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.mapper`, `timings.image_undistorter`, `timings.image_undistorter_standalone` | Each COLMAP_Command that ran, in seconds, also when it failed or ran past its Time_Limit. |
+| `counts.first_pass_calibrated_focal_px`, `counts.second_pass_calibrated_focal_px` | The pass's Calibration copy's fx, or f, after its Calibration, in whole pixels, when one ran (D23). |
+| `counts.first_pass_invalid_pairs`, `counts.second_pass_invalid_pairs` | N of the first "Marked N image pairs as invalid" line of the pass's Global_Run's Command_Log, when it has one (D23). |
+| `counts.first_pass_placed_frames`, `counts.second_pass_placed_frames` | The Placed_Frames of the pass's Kept_Model, when its Global_Run wrote a Model (D23). |
+| `counts.first_pass_final_focal_px`, `counts.second_pass_final_focal_px` | That Kept_Model's fx, or f, in whole pixels (D23). |
+| `counts.first_pass_largest_group`, `counts.second_pass_largest_group` | That Kept_Model's Largest_Group, with `group_min_shared_points` (D24). |
+| `timings.feature_extractor`, `timings.sequential_matcher_near`, `timings.sequential_matcher_far`, `timings.view_graph_calibrator`, `timings.global_mapper`, `timings.view_graph_calibrator_second_pass`, `timings.global_mapper_second_pass`, `timings.mapper`, `timings.image_undistorter`, `timings.image_undistorter_standalone` | Each COLMAP_Command that ran, in seconds, also when it failed or ran past its Time_Limit. |
 | `timings.matching` | Both Match_Runs. |
-| `timings.mapping` | The Calibration_Copy, the Calibration, the mappers, choosing the Final_Model and reading it. |
+| `timings.mapping` | The Calibration_Copy, the Calibration, the mappers, the Second_Pass, choosing the Final_Model and reading it. |
 | `timings.undistortion` | The Undistortion, its checks, the Mask_Warp and the Undistorted_Mask. |
 | `timings.levelling` | Working out and applying the Level_Move. |
 | `timings.writing` | The Training_Images, the Training_Masks, the Levelled_Model, the Solve_Record and the Viewer_Cameras. |
-| `warnings` | The Req 5.3, 5.5, 6.7, 9.3, 9.7, 9.10 and 9.12 warnings, when they apply. |
+| `warnings` | The Req 5.3, 5.5, 6.7, 6.15, 9.3, 9.7, 9.10 and 9.12 warnings, when they apply. |
 
 The mean reprojection error, the Level_Move and the reasons are in `solve.json`, because the report's counts are whole numbers (A8).
 
@@ -957,8 +989,8 @@ Appended after `[frames.quality]`, with a comment above every key (Req 12.1 to 1
 ```toml
 [cameras]
 # The step's own settings.
-# --ImageReader.camera_model: the camera every pick shares, "RADIAL" (one focal length, for square pixels), or "RADIAL_FISHEYE" for very wide lenses.
-camera_model = "RADIAL"
+# --ImageReader.camera_model: the camera every pick shares, "OPENCV" (fx, fy, cx, cy, k1, k2, p1, p2), as the reference solve of IMG_0653 used, "RADIAL" (one focal length, for square pixels), or "RADIAL_FISHEYE" for very wide lenses.
+camera_model = "OPENCV"
 # Field of view across the long edge, in degrees, that a RADIAL_FISHEYE camera starts from.
 fisheye_fov_degrees = 120.0
 # --SequentialMatching.overlap of the far match run: pick i meets pick i + 2^k for k from 0 to this - 1.
@@ -967,6 +999,10 @@ far_overlap = 10
 min_placed_frames = 20
 # Smallest share of the picks the solved cameras must place, from 0 to 1.
 min_placed_share = 0.5
+# Solve twice: the second global mapper starts from the first's final focal length, trusted, because view_graph_calibrator's focal can start it far off. false solves once.
+focal_second_pass = true
+# Two placed frames are joined when they share at least this many camera-solve points. The second pass is kept only when its largest group of joined frames is at least as big as the first pass's.
+group_min_shared_points = 30
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.
@@ -1117,8 +1153,8 @@ global_mapper_min_num_matches = 15
 global_mapper_ignore_watermarks = false
 # --GlobalMapper.num_threads: threads, -1 for every core.
 global_mapper_num_threads = -1
-# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1 uses the clock.
-global_mapper_random_seed = 0
+# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1, COLMAP's default and the reference solve's, uses the clock.
+global_mapper_random_seed = -1
 # --GlobalMapper.decompose_relative_pose: work out each pair's relative pose from its geometry first.
 global_mapper_decompose_relative_pose = true
 # --GlobalMapper.multiple_models: one model per connected part of the view graph.
@@ -1353,16 +1389,16 @@ undistortion_jpeg_quality = 100
 undistortion_num_threads = -1
 
 [cameras.fast]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.default]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.quality]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 25
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 ```
 
 That's 173 Option_Keys, `camera_model` included: 1 for every command, 19 for `feature_extractor`, 26 for `sequential_matcher`, 9 for `view_graph_calibrator`, 44 for `global_mapper`, 63 for `mapper` and 11 for the undistorters. With the 17 other Shared_Settings, `[cameras]` holds 190 keys, and each Preset table holds `near_overlap`. D19 and D20 change only `camera_model`'s value and comment, the comment of `fisheye_fov_degrees` and the comments of the two `ba_refine_extra_params` keys, so the count stays.
@@ -1402,7 +1438,7 @@ cameras_timeout_seconds = 600
 | `mapper` | `--Mapper.ba_use_gpu 0`, `--Mapper.ba_local_backend CERES`, `--Mapper.ba_global_backend CERES` | D4, O7. |
 | `image_undistorter` | `--output_type COLMAP` | A1: the step reads COLMAP's own layout. |
 | The paths | as in `commands.py` | D4. |
-| The Camera_Model names | `RADIAL`, `RADIAL_FISHEYE` | D5, D19. |
+| The Camera_Model names | `OPENCV`, `RADIAL`, `RADIAL_FISHEYE` | D5, D19, D22. |
 | The Cap_Deadline's variable | `SPLATPIPE_CAP_DEADLINE`, as `CAP_DEADLINE_ENV` in `splatpipe/train/deadline.py` | D17: the Cloud_Runner sets it. |
 | The Smoke_Picks' scene | the room corner's three 4 m rectangles, their seeds 1, 2 and 3, the texture's texel, noise scales and shapes, the level path 2 m long at 1.2 m, and the painted corner of a tenth of each side, in `smoke.py` | D15: the scene's shape, like the training check's radius and half-side. Its size, f and number of Picks come from `[cloud.smoke]`. |
 | The Levelled_Model's camera | PINHOLE | D2. |
@@ -1433,7 +1469,7 @@ A Range has a kind and a range. Each whole number must also fit a 32-bit signed 
 | A number of degrees from 0 to 180 | `global_mapper_tri_min_angle`, `global_mapper_ra_max_rotation_error_deg`, `global_mapper_min_tri_angle_deg`, `mapper_init_min_tri_angle`, `mapper_filter_min_tri_angle`, `mapper_ba_local_min_tri_angle`, `mapper_tri_min_angle` |
 | A number from 0, below 1 | `undistortion_roi_min_x`, `undistortion_roi_min_y` |
 | A number above 0, at most 1 | `undistortion_roi_max_x`, `undistortion_roi_max_y` |
-| One of these names | `camera_model`: `"RADIAL"`, `"RADIAL_FISHEYE"`. `feature_extractor_descriptor_normalization`: `"l1_root"`, `"l2"`. `global_mapper_ra_reweighting`: `"UNIFORM"`, `"INLIER_MATCH_COUNT"`. `undistortion_copy_policy`: `"COPY"`, `"SOFT_LINK"`, `"HARD_LINK"`. |
+| One of these names | `camera_model`: `"OPENCV"`, `"RADIAL"`, `"RADIAL_FISHEYE"`. `feature_extractor_descriptor_normalization`: `"l1_root"`, `"l2"`. `global_mapper_ra_reweighting`: `"UNIFORM"`, `"INLIER_MATCH_COUNT"`. `undistortion_copy_policy`: `"COPY"`, `"SOFT_LINK"`, `"HARD_LINK"`. |
 
 The kinds follow each option's C++ type in 4.2.1 (F13): a `bool` takes a TOML bool, an `int` a TOML integer, a `double` a TOML integer or float, and an enum or string a TOML string from the names this build can run. The ranges are our own sanity bounds. COLMAP's own checks still run, and a value COLMAP refuses fails its command with exit 1, which Req 2.9 reports.
 
@@ -1442,7 +1478,7 @@ The kinds follow each option's C++ type in 4.2.1 (F13): a `bool` takes a TOML bo
 | Key | Kind and range |
 |---|---|
 | `fisheye_fov_degrees` | A number above 0 and at most 360. |
-| `near_overlap`, `far_overlap`, `min_placed_frames` | A whole number above 0. |
+| `near_overlap`, `far_overlap`, `min_placed_frames`, `group_min_shared_points` | A whole number above 0. |
 | `min_placed_share`, `axis_point_min_front_share` | A number from 0 to 1. |
 | `up_agreement`, `axis_point_min_eigen_share` | A number above 0 and at most 1. |
 | `heading_min_degrees` | A number above 0 and below 90. |
@@ -1494,13 +1530,13 @@ The update for D15 to D20 changes these files outside `splatpipe/cameras/` too:
 
 | File | Change | Requirement |
 |---|---|---|
-| `config.toml` | `camera_model = "RADIAL"` and the four comments of "The `[cameras]` section", and the seven `cameras_*` keys in `[cloud.smoke]`. | 12.3, 12.16, 18.9 |
+| `config.toml` | `camera_model = "RADIAL"` (`"OPENCV"` since D22) and the four comments of "The `[cameras]` section", and the seven `cameras_*` keys in `[cloud.smoke]`. | 12.3, 12.16, 18.9 |
 | `cloud/config.py` | `SmokeChecks` gains the seven `cameras_*` fields, which `_read_smoke_checks` reads and checks. | 18.9 |
 | `cloud/smoke_runner.py` | `_check_cameras` and `SmokeCheck("cameras", _check_cameras)` right after the colmap check, and the module docstring's list of checks. It imports `splatpipe.cameras.smoke` as a module. | 18.2, 18.8 |
 | `tests/fake_aws.py` | `cloud_config()`'s `"smoke"` table gains the seven `cameras_*` values. | 18.9 |
 | `tests/test_cloud_config.py` | Its own smoke tables, the example and the Hypothesis strategy's, gain the seven values, and the real `[cloud.smoke]` holds them with their types. | 18.9, 16.14 |
 | `tests/test_cloud_smoke_runner.py` | `test_the_smoke_checks_cover_the_image_in_order` lists `cameras` right after `colmap`. A new test runs `CHECKS["cameras"]` with a stand-in for `run_cameras_smoke` and checks the numbers, the scratch folder and the Job_Id it gets, and the line it gives back. | 18.2, 16.14 |
-| `tests/conftest.py` | `FakeColmap` writes RADIAL cameras and takes an optional `now`, which `fake_colmap` installs as `Tools.now`. | 16.5 |
+| `tests/conftest.py` | `FakeColmap` writes RADIAL cameras, and OPENCV ones for an OPENCV Database since D22, and takes an optional `now`, which `fake_colmap` installs as `Tools.now`. | 16.5 |
 | `tests/test_cameras_smoke.py` | New: the Cameras_Smoke_Check's parts that need no COLMAP. | 16.14 |
 | `docs/pipeline.md` | The `## Step: cameras` section for RADIAL, the refine keys, the Cap_Deadline and the stopped runs of Req 15.6, "The cap deadline" and "The smoke test" parts. | 15.6, 15.9 to 15.11 |
 | `docs/third-party-licences.md` | The COLMAP row's Homebrew sentence. | 15.8 |
@@ -1598,9 +1634,9 @@ Each property is one Hypothesis test with at least 100 examples, tagged in its d
 
 ### Property 1: Command lines hold the Fixed_Constants and every option once
 
-*For any* settings that `read_settings` accepts, either value of `mask_used`, either Camera_Model and any Pick_Size from 1 × 1 to 4000 × 4000, each of the eight command lines the builders give starts with `colmap` and its command; holds each Fixed_Constant of its command at its fixed value; holds every other option that `references/options.md` lists for its command exactly once, with the text `format_value` gives for its Option_Key's value, which reads back as the same value (a bool as `1` or `0`, an int through `int()`, a float through `float()`, a name as it is); holds `--SequentialMatching.overlap` at `near_overlap` in the Near_Match_Run and `far_overlap` in the Far_Match_Run; holds `--ImageReader.camera_params` only for RADIAL_FISHEYE, with five numbers, and `--ImageReader.camera_mask_path` only with `mask_used`; gives both undistorters the same value for each undistortion setting; and holds no option twice, and no `--help`, `--project_path`, `--log_path`, GPU index, image list, vocabulary tree, `--SequentialMatching.loop_detection_*` setting, or ALIKED, LoMa or LightGlue option.
+*For any* settings that `read_settings` accepts, either value of `mask_used`, any Camera_Model and any Pick_Size from 1 × 1 to 4000 × 4000, each of the eight command lines the builders give starts with `colmap` and its command; holds each Fixed_Constant of its command at its fixed value; holds every other option that `references/options.md` lists for its command exactly once, with the text `format_value` gives for its Option_Key's value, which reads back as the same value (a bool as `1` or `0`, an int through `int()`, a float through `float()`, a name as it is); holds `--SequentialMatching.overlap` at `near_overlap` in the Near_Match_Run and `far_overlap` in the Far_Match_Run; holds `--ImageReader.camera_params` only for RADIAL_FISHEYE, with five numbers, and `--ImageReader.camera_mask_path` only with `mask_used`; gives both undistorters the same value for each undistortion setting; and holds no option twice, and no `--help`, `--project_path`, `--log_path`, GPU index, image list, vocabulary tree, `--SequentialMatching.loop_detection_*` setting, or ALIKED, LoMa or LightGlue option.
 
-Strategy: each Option_Key's value drawn from its Range, the 32-bit ends of whole numbers and floats like 1e-300 and 1e300 included where the range allows, with the cross-checked pairs put in order, `camera_model` drawn from `"RADIAL"` and `"RADIAL_FISHEYE"`, and the two `ba_refine_extra_params` keys always true (D20). The test parses its oracle from `options.md`'s code blocks itself.
+Strategy: each Option_Key's value drawn from its Range, the 32-bit ends of whole numbers and floats like 1e-300 and 1e300 included where the range allows, with the cross-checked pairs put in order, `camera_model` drawn from `"OPENCV"`, `"RADIAL"` and `"RADIAL_FISHEYE"` (D22), and the two `ba_refine_extra_params` keys always true (D20). The test parses its oracle from `options.md`'s code blocks itself.
 
 **Validates: Requirements 2.3, 2.4, 2.5, 2.6, 2.13, 3.2, 3.3, 3.5, 3.6, 4.1, 4.2, 4.3, 8.3**
 
@@ -1640,7 +1676,7 @@ Strategy: channel values drawn mostly from 0, 1, 254 and 255, so pixels with one
 
 ### Property 7: The Model_Files round trip
 
-*For any* model with cameras of the models PINHOLE, RADIAL and RADIAL_FISHEYE, images with any Poses, names and 2D points, and points with any positions, colours, errors and tracks, decoding what the encoders write gives back the same model, with the cameras and the points in id order and every float equal bit for bit.
+*For any* model with cameras of the models PINHOLE, RADIAL, OPENCV and RADIAL_FISHEYE, images with any Poses, names and 2D points, and points with any positions, colours, errors and tracks, decoding what the encoders write gives back the same model, with the cameras and the points in id order and every float equal bit for bit.
 
 Strategy: unique ids across the whole `uint32` and `uint64` ranges; camera model ids 1, 3 and 9 with 4, 5 and 5 parameters; any `float64`, NaN payloads and infinities included; names of up to 30 Unicode characters that UTF-8 can encode, with no `\0`; 0 to 20 2D points per image, with `NO_POINT3D` common; 0 to 8 track elements per point.
 
@@ -1664,11 +1700,11 @@ All tests run with `uv run pytest` on the CPU, with no network. Every Job is mad
   - a name in `timeouts` gives `RunResult(None, ...)`;
   - a name in `exits`, mapped to `(code, line)`, writes the line to the Command_Log and gives that code;
   - every other run exits with 0, after writing what the real command would write:
-    - `feature_extractor`: a SQLite `database.db` whose `cameras` table holds one camera of the Camera_Model at the Pick_Size: RADIAL (f, cx, cy, 0, 0) with f = 1.2 × the long edge and `prior_focal_length` 0, or RADIAL_FISHEYE with the Fisheye_Start and 1.
+    - `feature_extractor`: a SQLite `database.db` whose `cameras` table holds one camera of the Camera_Model at the Pick_Size: RADIAL (f, cx, cy, 0, 0) with f = 1.2 × the long edge and `prior_focal_length` 0, OPENCV (f, f, cx, cy, 0, 0, 0, 0) the same way (D22), or RADIAL_FISHEYE with the Fisheye_Start and 1.
     - `sequential_matcher_near` and `sequential_matcher_far`: nothing.
     - `view_graph_calibrator`: with `calibration="worked"`, a new f and `prior_focal_length` 1 in the copy; with `"rejected"`, only `prior_focal_length` 1; with `"no_pairs"`, nothing.
     - `global_mapper` and `mapper`: one Model folder per count in `global_models` or `incremental_models`, written with our Model_Writer. Model k places the next that many Picks of `--image_path`, with Poses along a walk seen through a fixed rigid move, so the Levelling has a tilt to remove, a RADIAL camera with a little distortion, k1 and k2 not 0, and a few points. `None` writes no Model.
-    - `image_undistorter`: reads `--input_path` with our reader and writes `undistorted/sparse/` with the camera turned PINHOLE, fx = fy = the RADIAL camera's f (F18), and 2 pixels smaller each way, and a tiny JPEG per image in `undistorted/images/`. Flags make it keep the camera's model, add a second camera, or leave out an image.
+    - `image_undistorter`: reads `--input_path` with our reader and writes `undistorted/sparse/` with the camera turned PINHOLE, fx = fy = the RADIAL camera's f (F18) or the OPENCV camera's fx and fy (D22), and 2 pixels smaller each way, and a tiny JPEG per image in `undistorted/images/`. Flags make it keep the camera's model, add a second camera, or leave out an image.
     - `image_undistorter_standalone`: reads `mask_camera.txt` and writes `mask_undistorted/mask.png` as a three-channel PNG at the size the fake undistorter gives, with a grey edge around every black region, like bilinear sampling.
 - **Fake processes** for `colmap.py`: `monkeypatch` on `subprocess.run` as `splatpipe.cameras.colmap` sees it, recording each call or raising `TimeoutExpired` or `FileNotFoundError`. One test runs a real child, `sys.executable -c` that prints a line and sleeps, with a Time_Limit of 0.2 s, so the real timeout path runs without COLMAP.
 - **Missing COLMAP.** The tests that need it use `pytest.mark.skipif(shutil.which("colmap") is None, reason="COLMAP isn't installed")` (Req 16.8). Every other test passes on a machine without COLMAP.
@@ -1677,12 +1713,13 @@ All tests run with `uv run pytest` on the CPU, with no network. Every Job is mad
 
 | File | What it tests |
 |---|---|
-| `tests/test_cameras_settings.py` | The real config's `[cameras]` holds exactly the keys of this design. Each Option_Key's value equals the value in `options.md`, which the test parses itself, but for `camera_model`, which is `"RADIAL"`, and the other keys hold the values of O1 to O4 and Req 12.3 and 12.4 (Req 12.1 to 12.5, 4.4, 8.6). Every key, given a value of the wrong kind (a bool for a number, a float for a whole number, a str for a number, an unknown name like `"OPENCV"` for `camera_model`) or just outside its range, is refused with a message naming the key, its table and, for an Option_Key, its option (12.8 to 12.10). Each of the two `ba_refine_extra_params` keys refuses false with its reason and takes true (12.16). Each cross check names both settings. A missing key gives the Step_Runner's message (12.7). `set_cameras` changes one key for one test, and leaves one out (12.15). |
+| `tests/test_cameras_settings.py` | The real config's `[cameras]` holds exactly the keys of this design. Each Option_Key's value equals the value in `options.md`, which the test parses itself, but for `camera_model`, which is `"OPENCV"` (D22), and the other keys hold the values of O1 to O4 and Req 12.3 and 12.4 (Req 12.1 to 12.5, 4.4, 8.6). Every key, given a value of the wrong kind (a bool for a number, a float for a whole number, a str for a number, an unknown name like `"OPENCV_FISHEYE"` for `camera_model`) or just outside its range, is refused with a message naming the key, its table and, for an Option_Key, its option (12.8 to 12.10). Each of the two `ba_refine_extra_params` keys refuses false with its reason and takes true (12.16). Each cross check names both settings. A missing key gives the Step_Runner's message (12.7). `set_cameras` changes one key for one test, and leaves one out (12.15). |
 | `tests/test_cameras_frames_input.py` | The missing record (1.2). Each Req 1.3 fault: a record that isn't JSON, each field missing, a bool where an int belongs, an empty `picks`, a `file` that isn't `pick_name(number)`, a number given twice. Each missing file of Req 1.4. Every message names its field or file and the frames command with the Job_Id. A good record gives the Picks and `numbers` (1.6). |
-| `tests/test_cameras_model.py` | Property 7. A hand-built model with one camera of each of the three models, PINHOLE, RADIAL and RADIAL_FISHEYE, whose records are 56, 64 and 64 bytes, two images (one with no 2D points, one with NaN coordinates and `NO_POINT3D`) and three points (one with an empty track), encoded and compared with bytes the test assembles from the layout tables with `struct.pack` (10.2). Decoding those bytes gives the model back. `read_model` ignores `rigs.bin` and `frames.bin` beside the three files (10.1). Each Req 10.4 fault names the file and what's wrong: a missing file, a file that ends inside each kind of record, an unknown model id, OPENCV's 4 and OPENCV_FISHEYE's 5 among them, a name with no `\0`, a name that isn't UTF-8, an id given twice, bytes after the last record. |
+| `tests/test_cameras_model.py` | Property 7. A hand-built model with one camera of each of the three models, PINHOLE, RADIAL and RADIAL_FISHEYE, whose records are 56, 64 and 64 bytes, two images (one with no 2D points, one with NaN coordinates and `NO_POINT3D`) and three points (one with an empty track), encoded and compared with bytes the test assembles from the layout tables with `struct.pack` (10.2). Decoding those bytes gives the model back. `read_model` ignores `rigs.bin` and `frames.bin` beside the three files (10.1). Each Req 10.4 fault names the file and what's wrong: a missing file, a file that ends inside each kind of record, an unknown model id, OPENCV_FISHEYE's 5 among them, while OPENCV's 4 reads since D22 and has its own 88-byte record test, a name with no `\0`, a name that isn't UTF-8, an id given twice, bytes after the last record. |
 | `tests/test_cameras_level.py` | Properties 4, 5 and 6. The Req 16.1 cases: cameras that agree; cameras that don't, half of them upside down, with the warning; a first Placed_Frame that looks straight down, so the next becomes the Heading_Camera; every frame looking straight down, with the warning; cameras on a circle looking at its centre, whose Axis_Point is that centre; parallel cameras, whose Axis_Point fails the eigenvalue test, so the Point_Median is used; outward-looking cameras, whose Axis_Point lies behind them; no points and no well defined Axis_Point, with the warning; a Mean_Up along (0, 1, 0), which takes the half turn; a NaN in a Pose, and an error raised inside the maths with `monkeypatch` on `numpy.linalg.solve`, each with the Req 9.12 warning. `rotation_onto` for a = g, a = −g and random a. Shepperd's method against the quaternion formula. A kept COLMAP_Frame leaves every Pose and point bit for bit as it was (9.13, C10). |
 | `tests/test_cameras_colmap.py` | Property 1. Each builder's command line for the real config against `options.md`: the A1 values, the conditional options, and every path absolute and in its folder (1.5, 2.2, 3.1, 4.1 to 4.3, 6.1, 6.2, 6.6, 8.1). `format_value` and `fisheye_start` examples: 1600 × 900 at 120° gives (f, 800, 450, 0, 0) with f = 800 / (π / 3) ≈ 763.944, and the text reads back as the same five floats. Property 8, and `capped` at the edges: no Cap_Deadline, exactly the key's value left, a second less, a microsecond left, exactly 0 and a minute past, each with its result or its message (17.3 to 17.5). `colmap_env` drops `TEST_TMPDIR` and the `GLOG_` keys and sets `TMPDIR` and `TMP`. `run_colmap` with the fake `subprocess.run`: an argument list, `stdin=DEVNULL`, stdout to the log with stderr into it, the cwd and the env (2.2); `TimeoutExpired` gives `exit_code=None`; `FileNotFoundError` gives the Req 2.7 message; a log that can't be opened gives the Req 11.12 message. The real child stopped at 0.2 s, with its line in the log (2.10). `last_error_line` on glog lines with both date forms and with decimal and hex thread ids, on a crash's stack trace, and on an empty log. The `-h` test, which calls `smoke.check_options` with the real config and the real `[cloud.smoke]` numbers, both read by path, whose `check_timeout_seconds` is 60 s, skipped without COLMAP (16.7, D15). |
 | `tests/test_cameras_solve.py` | Property 2. With `FakeColmap` and a real `StepContext`: the order of runs for RADIAL and for RADIAL_FISHEYE (5.1, 5.3, 6.2); with a `Deadline` and a stand-in clock, every run's `timeout_seconds` capped at the seconds left, a Timeout under a capped limit giving the Req 17.6 message with no Fallback, and a clock past the Cap_Deadline running nothing more and giving the Req 17.5 message (17.3 to 17.6); each Failed_Calibration kind (exit 1, exit -6, rejected, no pairs) runs no Global_Run and runs the mapper on the Database, with the warning (5.4, 5.5); each way the Global_Run gives up (exit 1, exit -6, no Model, a Kept_Model under the limit) runs the mapper once, on the Database, with the warning (6.3 to 6.7); the Final_Model comes from the right run (6.9); a Timeout of each command fails with its key and no Fallback (2.8); a non-zero exit of the extractor and of each Match_Run fails (2.9); the mapper's non-zero exit (6.10) and its exit 0 with no Model (6.11); the Calibration reads the copy and the Database's camera row is unchanged (5.2); the counts and timings in each case, the failing command's timing included (13.3); every run at most once (2.12). `placed_needed` at the edges: exactly `min_placed_frames` and one fewer, exactly `min_placed_share` of the Picks and one fewer, and 0.3 of 10 needing 3 (7.1, C7). `model_counts` ignores folders that aren't numbers and images that aren't Picks. `copy_database`, `read_camera` and `calibration_failure` on small SQLite files the test writes, with RADIAL cameras whose f is the same bit for bit or changed (5.4, F17). |
+| `tests/test_cameras_groups.py` | New (D24): `largest_group` on hand-built Models, two frames joined at exactly `min_shared` shared points and not one fewer, a chain of joins making one group where its ends share no point, a point seen by three frames counting for each of its pairs, an image that isn't a Pick neither counted nor joining two Picks (C11), and Models with no points or no Placed_Frame. The solve tests cover the Second_Pass kept with a bigger or equal Largest_Group, the first pass's kept with a smaller one and the Req 6.17 warning, and both counts. |
 | `tests/test_cameras_undistort.py` | Property 3. `check_undistorted`'s refusals: two cameras, a RADIAL camera that COLMAP kept (saying the distortion came out as 0, with no word of the two refine keys), an image that uses another camera than the one camera (16.15), an image that isn't a Placed_Frame, a Placed_Frame missing from the model, a missing image file (8.2). `mask_camera_line` for a RADIAL and a RADIAL_FISHEYE camera reads back to the same camera with `float()`. `read_warped_mask`: a missing file, bytes that aren't an image, a 16-bit PNG and a wrong size each fail, naming the file (8.5), and a one-channel PNG works. |
 | `tests/test_cameras_step.py` | Through `splatpipe.cameras.run` with `FakeColmap`: the Work_Folder holds exactly the Req 11.1 layout, with and without `mask_used` (11.1 to 11.5); `images/` names match `images.bin`; `masks/` holds one PNG per Placed_Frame at the Undistorted_Camera's size, with only 0 and 255; `sparse/` holds exactly three files, which read as one PINHOLE camera and the Placed_Frames, with the undistorted model's ids, 2D points, colours, errors and tracks (10.5 to 10.8); `solve.json` and `out/cameras.json` hold every field as JSON_Values (11.7, 11.9); every count, timing and warning (13.1 to 13.6); an earlier `out/cameras.json` is removed at the start, also when the step then fails on a setting (11.10); a failure in the Placed_Check, in the Undistortion, and in writing a Training_Image (a write patched to raise `ENOSPC`) leaves no `solve.json` and no `out/cameras.json` (11.6, 16.11); a failed `out/cameras.json` write removes `solve.json` (C6); nothing else in `out/` changes but the report (11.11); `work/frames/` is unchanged, by hash (1.7); a second run on the same Job leaves nothing of the first (11.13); each Readable_Error names what its requirement says, has no "Traceback" and has `expected: true` (14.10, 16.9); `__main__.main` prints `cameras: done` and returns 0, or prints the error and returns 1 (14.2); a bad `SPLATPIPE_CAP_DEADLINE`, set with `monkeypatch.setenv`, fails the step with `read_cap_deadline`'s message after a bad setting would and before `frames.json` is read or any run starts, also when `work/frames/` is broken; with a good one and `fake_colmap(now=...)`, the runs get capped limits, and with none, the keys' values (17.1 to 17.4); `solve.json` says `"RADIAL"`, and the Mask_Warp's camera line is the RADIAL camera's; and `run_job` runs the Frames_Step and then the Cameras_Step in the Step_List's order, with `FakeTools` and `FakeColmap`, and both are done, either with the whole Step_List and the stand-ins that the Training_Step and the Clean_Step need, so the Job is done, or with only the Step_List's frames and cameras entries (14.4). |
 | `tests/test_cameras_real.py` | The real COLMAP tests below (16.6, 16.8). |

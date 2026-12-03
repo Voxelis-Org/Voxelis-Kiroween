@@ -49,7 +49,7 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 - **Where things go:** a scene's Layout (`game/lantern-room.json` for the Lantern Room, or a showcase entry's own) lists pumpkin spots with their surface normals, candy bowl spots, where Wisp floats in from, where a game starts and the play bounds. A pumpkin sits one radius out from its spot along the normal. With no Layout, the spots come from `smash-place.js`: near the filmed path, short of the first wall and spread out, and the game starts, looking level, at the point of the filmed path that sees furthest before any splats.
 - **Wisp** lives on the page, never in the scene, so a throw can never reach it. There's no shooting, no guns and no killing: you throw candy corn and smash pumpkins.
 - **Walls and light:** the splat's centres are counted into a grid of cubes, and a cube with enough splats in it is solid, leaving out floaters and fog; outside the grid is open. You bump into walls, a candy corn stops at the first one, and gravity holds you to the floor. A body that ends up inside something walks straight out of it, and one held still for half a second with a move key down slips free, so you're never stuck. A jump pressed up to 0.15 s early, or just after stepping off a bump, still happens, and fog overhead doesn't stop it. The room is dimmed and lit through the engine's `gsplatModifyVS` chunk with steady orange light from every pumpkin, no flicker and no flash: a pumpkin's light fades in as it appears and out over half a second once it's smashed, and the room warms only slowly as you get fired up.
-- **Shapes and sound:** the pumpkins, lanterns, bowls, candy corn, bursts and your body are made in code as instanced meshes, and the throw, smash and glass sounds with Web Audio. The voice is mp3 clips in `audio/`, played through one audio element after the Play click, with every line also captioned along the bottom in time with the voice, and with the sound off too.
+- **Shapes and sound:** the pumpkins, lanterns, bowls, candy corn, bursts and your body are made in code as instanced meshes, and the throw, smash and glass sounds with Web Audio. There's no recorded voice: Wisp's lines are words on the paper.
 
 ## Files
 
@@ -71,9 +71,9 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 | `smash-play.js` | Pumpkin smash's motion: the throw and what it reaches, the pieces' gravity, spin and fading, the pools, and the light |
 | `smash-rules.js` | Pumpkin smash's rules: the three levels, countdown, clock, the chase, respawns, catches, score, combo, candy and bowls, lanterns' two hits, the golden pumpkin, stars and the local best, from `game/rounds.json` |
 | `smash-layout.js` | Where things go: a scene's Layout read and checked, spots for a scene with none, dealing spots, hops and the play bounds |
-| `smash-story.js` | Wisp, the haunted paper, the voice and its words, the countdown, Wisp between rounds and the score sheet |
+| `smash-story.js` | Wisp, the haunted paper and its words, the countdown, Wisp between rounds and the score sheet |
 | `game/rounds.json`, `game/lantern-room.json` | The round settings for every scene, and the Lantern Room's Layout |
-| `audio/lines.json`, `audio/*.mp3` | Wisp's lines, the paper's words and subtitles, and their clips from `scripts/make_voice.py` |
+| `audio/lines.json` | Wisp's lines, the paper's words |
 | `smash-place.js` | The grid of open and solid space from the splat's centres, without floaters and fog, and where pumpkins and lanterns go |
 | `smash-physics.js` | Your body bumping into walls, standing, stepping, jumping and flying, the pumpkins' chase, line of sight, mouse look and the camera over your shoulder |
 | `smash-human.js` | The person you play, made in code, and their walk, jump, flight and throw |
@@ -170,6 +170,10 @@ For a Done or Done with warnings Job with a Result_File, the Viewer_Slot gets th
 - The website design makes links only for the Result_File. These two GET links widen that rule, and its property test, to the Result_File and `out/cameras.json` of the same Jobs: the Account's held job or a Showcase_Entry.
 - The viewer draws only while it's on screen. It keeps the keyboard to itself only while it has focus, which it takes on the first tap or click.
 - A Job with no Result_File gets no viewer element, and so no viewer.
+
+### A listing's rooms
+
+A listing's page (docs/splattr.md) adds two attributes. `data-rooms` is a JSON list of `{ "name", "view" }`, each view `{ position, yaw, pitch }` in degrees as `currentView()` gives it, and becomes a **Jump to** row of buttons under the viewer that call the handle's `goToView(view)`: it stops the tour and gives the camera to the controls at that view. On the owner's page `data-rooms-url` adds a box to name the room the camera is in, which posts `{ name, view }` there with the page's CSRF token. A listing's settings set `ghosts` to false, so H and the logo taps leave haunted mode off.
 
 ## Phones
 

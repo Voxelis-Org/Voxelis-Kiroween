@@ -9,7 +9,9 @@ the Mask_Files, and this module only works on the arrays and numbers it's given.
 - world_to_camera (Req 3.5): an Image_Pose's world-to-camera matrix, with the quaternion scaled
   to length 1, and camera_centres gives each image's Camera_Centre, −Rᵀt.
 - scene_extent (Req 3.6, 3.7): scene_extent_factor × the largest distance from a Camera_Centre
-  to their mean, refusing cameras that all sit in one place.
+  to their mean, with kept_centres leaving out each Stray_Camera, farther from the median
+  centre than stray_camera_factor times the median distance, and refusing cameras that all sit
+  in one place.
 - median_scene_depth (Req 3.8, 3.9): the Median_Scene_Depth, leaving out each camera with no
   Sparse_Point in front of it, and refusing when no camera has one.
 - keep_mask (Req 3.4): a grey Mask_File scaled to the Training_Size, each training pixel taking
@@ -128,23 +130,41 @@ def camera_centres(world_to_cameras: np.ndarray) -> np.ndarray:
     return -np.einsum("vji,vj->vi", rotations, translations)
 
 
-def scene_extent(centres: np.ndarray, factor: float) -> float:
-    """The Scene_Extent (Req 3.6): `factor` × the largest distance from a Camera_Centre to the
-    mean of the `centres`, (V, 3).
+def scene_extent(centres: np.ndarray, factor: float, stray_factor: float) -> float:
+    """The Scene_Extent (Req 3.6): `factor` × the largest distance from a kept Camera_Centre to
+    the mean of the kept centres, of the `centres`, (V, 3).
 
+    A Stray_Camera is left out first, as kept_centres says, so one frame the camera solve placed
+    far from the rest can't blow up the Scene_Extent and the position learning rate with it.
     The centres are first taken relative to the first one, which moves their mean with them and
     leaves every distance as it is. So centres that all sit in one place give offsets of exactly
     0 and a largest distance of exactly 0, which a mean taken in place can miss by a rounding:
     three centres at x = 0.1 have a mean of 0.10000000000000002. A largest distance of 0 is
     refused with the Req 3.7 message.
     """
-    offsets = centres - centres[0]
+    offsets = kept_centres(centres - centres[0], stray_factor)
     largest = float(np.max(np.linalg.norm(offsets - offsets.mean(axis=0), axis=1)))
     if largest == 0:
         raise ExpectedFailure("The camera didn't move: every image was taken from the same place, "
                               "so no splat can be trained. Film while you move through the place, "
                               "then make a new job from that video.")
     return factor * largest
+
+
+def kept_centres(centres: np.ndarray, stray_factor: float) -> np.ndarray:
+    """The (V, 3) `centres` less the Stray_Cameras (Req 3.6).
+
+    Each centre's distance is taken from the median centre, the median of each axis on its own.
+    When the median of those distances is above 0, every centre farther than `stray_factor`
+    times it is a Stray_Camera and is left out. When it's 0, or when no centre would be left,
+    every centre is kept.
+    """
+    distances = np.linalg.norm(centres - np.median(centres, axis=0), axis=1)
+    typical = float(np.median(distances))
+    if typical == 0:
+        return centres
+    kept = distances <= stray_factor * typical
+    return centres[kept] if kept.any() else centres
 
 
 def median_scene_depth(world_to_cameras: np.ndarray, points: np.ndarray) -> float:
@@ -205,7 +225,8 @@ def build_scene(model: SparseModel, pixels: Sequence[ImagePixels], width: int, h
                                _view_prior(image_pixels, named.get(image.name)))
                   for image, image_pixels in zip(model.images, pixels, strict=True))
     matrices = np.stack([view.world_to_camera for view in views])
-    extent = scene_extent(camera_centres(matrices), settings.scene_extent_factor)
+    extent = scene_extent(camera_centres(matrices), settings.scene_extent_factor,
+                          settings.stray_camera_factor)
     median_depth = median_scene_depth(matrices, model.points)
     return Scene(views, width, height, extent, median_depth,
                  settings.near_plane_factor * median_depth, _taps(priors, width, height))

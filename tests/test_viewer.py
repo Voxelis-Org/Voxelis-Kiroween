@@ -187,6 +187,12 @@ def test_the_engine_pin_is_a_release_that_reads_splat_transform_3_8_0s_sog() -> 
     assert fetch_engine.VENDOR_IMPORT == b"} from './playcanvas.min.mjs';"
 
 
+def test_git_ignores_dotenv_and_samarths_own_recordings() -> None:
+    for path in (".env", ".voice/intro_1.mp3", ".voice/audition/x.mp3"):
+        ignored = subprocess.run(["git", "check-ignore", "-q", path], cwd=REPO_ROOT)
+        assert ignored.returncode == 0, path
+
+
 def test_git_ignores_the_engine_folder_and_the_viewer_imports_its_files() -> None:
     for name in ("playcanvas.min.mjs", "camera-controls.mjs"):
         ignored = subprocess.run(["git", "check-ignore", "-q", f"app/viewer/vendor/{name}"], cwd=REPO_ROOT)

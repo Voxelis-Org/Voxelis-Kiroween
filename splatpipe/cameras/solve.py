@@ -8,23 +8,36 @@ run one at a time, each after the one before has returned, and none runs twice o
 (Req 2.11, 2.12):
 
 1. The Feature_Extraction, then the Near_Match_Run and the Far_Match_Run on the same Database.
-2. For RADIAL, the Calibration_Copy, then the Calibration on it, so the Database stays as the
-   Match_Runs left it (Req 5.1, 5.2). A non-zero exit, a crash included, a rejected camera and no
-   image pairs are each a Failed_Calibration (Req 5.4, A3). After an exit of 0, the copy's camera
-   row next to the Database's tells the last two from a Calibration that worked (O5). For
+2. For OPENCV and RADIAL, the Calibration_Copy, then the Calibration on it, so the Database stays
+   as the Match_Runs left it (Req 5.1, 5.2). A non-zero exit, a crash included, a rejected camera
+   and no image pairs are each a Failed_Calibration (Req 5.4, A3). After an exit of 0, the copy's
+   camera row next to the Database's tells the last two from a Calibration that worked (O5). For
    RADIAL_FISHEYE there's no Calibration, because view_graph_calibrator skips fisheye cameras
    (F17), only the Req 5.3 warning.
-3. Unless the Calibration failed, the Global_Run: on the Calibration_Copy for RADIAL, and on the
-   Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9). It gives up on a non-zero exit, a crash
-   included, on an exit of 0 with no Model, and on a Kept_Model that fails the Placed_Check
-   (Req 6.3 to 6.5).
+3. Unless the Calibration failed, the Global_Run: on the Calibration_Copy for OPENCV and RADIAL,
+   and on the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9). It gives up on a non-zero exit, a
+   crash included, on an exit of 0 with no Model, and on a Kept_Model that fails the
+   Placed_Check (Req 6.3 to 6.5).
 4. After a Failed_Calibration, with the Req 5.5 warning, or when the Global_Run gives up, with the
    Req 6.7 warning, the Fallback: the one Incremental_Run, on the Database (Req 5.5, 6.6, 6.7).
    Its non-zero exit fails the step with the Filming_Advice (Req 6.10), and when it writes no
    Model, the Final_Model counts 0 Placed_Frames (Req 6.11).
-5. The Final_Model is the Kept_Model of the run that made it (Req 6.9). One that fails the
+5. With focal_second_pass, for OPENCV and RADIAL, after a Global_Run that passed, the
+   Second_Pass (D23): the Database copied again, to the Second_Pass_Copy, its camera given the
+   first Kept_Model's final fx and fy, trusted, with its principal point kept and its distortion
+   0, then the Calibration and the Global_Run on it, into colmap/global_second_pass/. Its run
+   makes the Final_Model when its Kept_Model passes the Placed_Check and its Largest_Group is at
+   least as big as the first Kept_Model's (D24). A non-zero exit of either, no Model, a
+   Kept_Model that fails or a smaller Largest_Group keeps the first Global_Run's, with a warning
+   that says why.
+6. The Final_Model is the Kept_Model of the run that made it (Req 6.9). One that fails the
    Placed_Check is the Placed_Failure, before any Undistortion (Req 7.2, 7.3). Otherwise it's read
    whole and given back.
+
+When a Global_Run returns, its pass's counts go in at once: the pass's Calibration focal length,
+the pairs its global mapper's first rotation averaging marked invalid, read from its
+Command_Log, and its Kept_Model's Placed_Frames, final focal length and Largest_Group, under
+first_pass_ or second_pass_, each focal length in whole pixels (D23, D24).
 
 Every command goes through run_timed, which caps its Time_Limit at the seconds left before the
 Cap_Deadline in solve's `deadline` just before it starts, and fails the step with no process
@@ -43,7 +56,7 @@ of min_placed_share, so 0.3 of 10 Picks needs exactly 3 (Req 7.1, C7). An image 
 Placed_Frame when its name is a Pick's file (C11).
 
 From splatpipe, this module imports only splatpipe.errors and the step's colmap, commands,
-database, frames_input, model and settings.
+database, frames_input, groups, model and settings.
 """
 
 from __future__ import annotations
@@ -57,14 +70,18 @@ from dataclasses import dataclass
 from datetime import timezone
 from fractions import Fraction
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from splatpipe.cameras import commands
-from splatpipe.cameras.colmap import NO_DEADLINE, ColmapRun, Deadline, RunResult, capped, exit_text
+from splatpipe.cameras.colmap import (NO_DEADLINE, ColmapRun, Deadline, RunResult, capped,
+                                      exit_text, first_invalid_pairs)
 from splatpipe.cameras.commands import RADIAL_FISHEYE, Paths
-from splatpipe.cameras.database import calibration_failure, copy_database, read_camera
+from splatpipe.cameras.database import (calibration_failure, copy_database, read_camera,
+                                        set_focal)
 from splatpipe.cameras.frames_input import FramesInput
-from splatpipe.cameras.model import Model, read_images, read_model
+from splatpipe.cameras.groups import largest_group
+from splatpipe.cameras.model import (CAMERA_MODELS, Camera, Model, read_cameras, read_images,
+                                     read_model)
 from splatpipe.cameras.settings import CamerasSettings
 from splatpipe.errors import ExpectedFailure
 
@@ -72,6 +89,10 @@ from splatpipe.errors import ExpectedFailure
 # 2 and so on, with no sign and no leading zero, so each number names one folder.
 _MODEL_NUMBER = re.compile(r"0|[1-9][0-9]*")
 _IMAGES = "images.bin"  # the Model_File that holds exactly the images a Model registers (F3)
+_CAMERAS = "cameras.bin"  # the Model_File that holds a Model's camera (F2)
+_OPENCV = "OPENCV"  # the Camera_Model whose fx and fy are params[0] and params[1] (D22)
+# What the counts of each pass start with (D23).
+FIRST_PASS, SECOND_PASS = "first_pass", "second_pass"
 
 # The Filming_Advice, which ends the Req 6.10 failure and the Placed_Failure (Req 7.3).
 _FILMING_ADVICE = ("Film the place again: move slower, hold the phone steadier, overlap more "
@@ -84,6 +105,16 @@ _FISHEYE = ("The camera model is RADIAL_FISHEYE, so the focal length calibration
 _CALIBRATION_FAILED = ("The focal length calibration {reason}, so the global mapper didn't run "
                        "and the incremental mapper ran instead.")
 _GLOBAL_GAVE_UP = "The global mapper {reason}, so the incremental mapper ran instead."
+# The Second_Pass's warnings, when its Calibration or its Global_Run doesn't give a Final_Model
+# (D23).
+_SECOND_CALIBRATION_FAILED = ("The second pass's focal length calibration {reason}, so the first "
+                              "pass's cameras were kept.")
+_SECOND_GLOBAL_GAVE_UP = ("The second pass's global mapper {reason}, so the first pass's cameras "
+                          "were kept.")
+# The Second_Pass's warning when its Largest_Group is smaller than the first pass's (D24).
+_SECOND_SMALLER_GROUP = ("The second pass's largest group of frames joined by {shared} or more "
+                         "shared points holds {second} frames, fewer than the first pass's "
+                         "{first}, so the first pass's cameras were kept.")
 
 
 class Report(Protocol):
@@ -117,6 +148,21 @@ class Solved:
     folder: Path  # the Final_Model's folder
     model: Model  # the Final_Model, read whole
     placed_names: frozenset[str]  # its Placed_Frames' names
+    second_pass: bool = False  # the Final_Model came from the Second_Pass's Global_Run (D23)
+
+
+@dataclass(frozen=True)
+class _Mapped:
+    """A mapper run whose Kept_Model can make the Final_Model: its mapper, its Models, the folder
+    they're in, whether it's the Second_Pass's Global_Run, why the Fallback ran, or None, and a
+    Global_Run's Kept_Model's Largest_Group, 0 with no Model (D24)."""
+
+    mapper: Literal["global", "incremental"]
+    models: tuple[ModelCount, ...]
+    output: Path  # colmap/global/, colmap/global_second_pass/ or colmap/incremental/
+    second_pass: bool
+    fallback_reason: str | None
+    largest_group: int = 0  # a Global_Run's only; the Incremental_Run's isn't worked out
 
 
 @dataclass(frozen=True)
@@ -238,26 +284,34 @@ def solve(report: Report, run: Callable[[ColmapRun], RunResult], cfg: CamerasSet
 
 
 def _mapping(flow: _Flow) -> Solved:
-    """The mapping stage, steps 2 to 5 of the module's list: the Calibration for RADIAL, or the
-    Req 5.3 warning for RADIAL_FISHEYE, then the mappers, then the Final_Model."""
+    """The mapping stage, steps 2 to 6 of the module's list: the Calibration for OPENCV and
+    RADIAL, or the Req 5.3 warning for RADIAL_FISHEYE, then the mappers, the Second_Pass, then
+    the Final_Model."""
     calibration_ran = flow.cfg.camera_model != RADIAL_FISHEYE
+    focal: float | None = None
     if calibration_ran:
-        failure, database = _calibrate(flow), flow.paths.calibrated
+        failure, focal = _calibrate(flow)
+        database = flow.paths.calibrated
     else:
         flow.report.add_warning(_FISHEYE.format(degrees=flow.cfg.fisheye_fov_degrees))
         failure, database = None, flow.paths.database
-    mapper, models, fallback_reason = _mappers(flow, failure, database)
-    final, folder, model = _final_model(flow, mapper, models)
+    mapped = _mappers(flow, failure, database, focal)
+    if mapped.mapper == "global" and calibration_ran and flow.cfg.focal_second_pass:
+        mapped = _second_pass(flow, mapped)
+    final, folder, model = _final_model(flow, mapped)
     numbers = flow.frames.numbers
-    return Solved(calibration_ran=calibration_ran, calibration_failure=failure, mapper=mapper,
-                  fallback_reason=fallback_reason, models=models, final=final, folder=folder,
-                  model=model, placed_names=frozenset(image.name for image in model.images
-                                                      if image.name in numbers))
+    return Solved(calibration_ran=calibration_ran, calibration_failure=failure,
+                  mapper=mapped.mapper, fallback_reason=mapped.fallback_reason,
+                  models=mapped.models, final=final, folder=folder, model=model,
+                  placed_names=frozenset(image.name for image in model.images
+                                         if image.name in numbers),
+                  second_pass=mapped.second_pass)
 
 
-def _calibrate(flow: _Flow) -> str | None:
+def _calibrate(flow: _Flow) -> tuple[str | None, float | None]:
     """The Calibration_Copy, then the Calibration on it: why it's a Failed_Calibration, or None
-    when it worked (Req 5.1, 5.2, 5.4).
+    when it worked, and the copy's focal length after it, params[0], or None after a non-zero
+    exit (Req 5.1, 5.2, 5.4, D23).
 
     The copy is made once the Far_Match_Run has returned, so no COLMAP process has the Database
     open (Req 2.11). A non-zero exit gives the reason "stopped with <exit code> (<line>)" (A3).
@@ -269,52 +323,97 @@ def _calibrate(flow: _Flow) -> str | None:
                        commands.view_graph_calibrator(flow.cfg, flow.paths, flow.env),
                        deadline=flow.deadline)
     if result.exit_code != 0:
-        return _stopped_with(result)
-    return calibration_failure(read_camera(flow.paths.database),
-                               read_camera(flow.paths.calibrated))
+        return _stopped_with(result), None
+    calibrated = read_camera(flow.paths.calibrated)
+    return calibration_failure(read_camera(flow.paths.database), calibrated), calibrated.params[0]
 
 
-def _mappers(flow: _Flow, failure: str | None, database: Path
-             ) -> tuple[Literal["global", "incremental"], tuple[ModelCount, ...], str | None]:
+def _mappers(flow: _Flow, failure: str | None, database: Path, focal: float | None) -> _Mapped:
     """The Global_Run on `database`, unless `failure` says why the Calibration failed, then the
     Fallback after a Failed_Calibration or when the Global_Run gives up, each with its warning
-    (Req 5.5, 6.7).
+    (Req 5.5, 6.7). `focal` is the Calibration's focal length, for the first pass's counts.
 
-    Gives the mapper whose run makes the Final_Model, that run's Models, and why the Fallback
-    ran, or None when it didn't (Req 6.9).
+    Gives the run whose Kept_Model makes the Final_Model, unless the Second_Pass replaces it, and
+    why the Fallback ran, or None when it didn't (Req 6.9).
     """
     if failure is not None:
         reason = failure
         flow.report.add_warning(_CALIBRATION_FAILED.format(reason=reason))
     else:
-        models, reason = _global_run(flow, database)
+        mapped, reason = _global_run(flow, database, focal)
         if reason is None:
-            return "global", models, None
+            return mapped
         flow.report.add_warning(_GLOBAL_GAVE_UP.format(reason=reason))
-    return "incremental", _incremental_run(flow), reason
+    return _Mapped("incremental", _incremental_run(flow), flow.paths.incremental_models, False,
+                   reason)
 
 
-def _global_run(flow: _Flow, database: Path) -> tuple[tuple[ModelCount, ...], str | None]:
-    """The Global_Run on `database`, into colmap/global/, which is made first: its Models, and
-    why it gave up, or None when its Kept_Model passes the Placed_Check (Req 6.1 to 6.5).
+def _second_pass(flow: _Flow, first: _Mapped) -> _Mapped:
+    """The Second_Pass after `first`, a Global_Run whose Kept_Model passed the Placed_Check
+    (D23): the Database copied to the Second_Pass_Copy, once no COLMAP process has it open, its
+    camera given that Kept_Model's final fx and fy, trusted, with its principal point kept and
+    its distortion 0, then the Calibration and the Global_Run on it.
 
-    It gives up on a non-zero exit, a crash included, on an exit of 0 with no Model, and on a
-    Kept_Model under placed_needed. A Timeout fails the step, with no Fallback (Req 2.8).
+    Gives the Second_Pass's run when its Kept_Model passes the Placed_Check too and its
+    Largest_Group is at least as big as `first`'s (D24). A non-zero exit of either, no Model, a
+    Kept_Model that fails or a smaller Largest_Group gives `first` back, with the warning that
+    says why the first pass's cameras were kept. A Timeout fails the step, as for every command
+    (Req 2.8).
     """
-    flow.paths.global_models.mkdir()
+    paths = flow.paths
+    kept = cast(ModelCount, kept_model(first.models))  # it passed, so it has a Kept_Model
+    fx, fy = _focal_lengths(_model_camera(first.output, kept))
+    copy_database(paths.database, paths.second_pass)
+    set_focal(paths.second_pass, fx, fy)
     result = run_timed(flow.report, flow.run,
-                       commands.global_mapper(flow.cfg, flow.paths, flow.env, database),
+                       commands.view_graph_calibrator(flow.cfg, paths, flow.env, second_pass=True),
                        deadline=flow.deadline)
     if result.exit_code != 0:
-        return (), _stopped_with(result)
-    models = model_counts(flow.paths.global_models, flow.frames.numbers)
+        flow.report.add_warning(_SECOND_CALIBRATION_FAILED.format(reason=_stopped_with(result)))
+        return first
+    calibrated = read_camera(paths.second_pass).params[0]
+    second, reason = _global_run(flow, paths.second_pass, calibrated, second_pass=True)
+    if reason is not None:
+        flow.report.add_warning(_SECOND_GLOBAL_GAVE_UP.format(reason=reason))
+        return first
+    if second.largest_group < first.largest_group:
+        flow.report.add_warning(_SECOND_SMALLER_GROUP.format(
+            shared=flow.cfg.group_min_shared_points, second=second.largest_group,
+            first=first.largest_group))
+        return first
+    return second
+
+
+def _global_run(flow: _Flow, database: Path, calibrated: float | None, *,
+                second_pass: bool = False) -> tuple[_Mapped, str | None]:
+    """The Global_Run on `database`, into colmap/global/, or the Second_Pass's into
+    colmap/global_second_pass/ with `second_pass`, which is made first: the run, with its Models
+    and its Kept_Model's Largest_Group, and why it gave up, or None when its Kept_Model passes
+    the Placed_Check (Req 6.1 to 6.5, D23, D24).
+
+    It gives up on a non-zero exit, a crash included, on an exit of 0 with no Model, and on a
+    Kept_Model under placed_needed. A Timeout fails the step, with no Fallback (Req 2.8). Once it
+    has returned, its pass's counts go in, with `calibrated`, the pass's Calibration focal length,
+    or None when no Calibration ran.
+    """
+    output = flow.paths.second_global_models if second_pass else flow.paths.global_models
+    output.mkdir()
+    colmap_run = commands.global_mapper(flow.cfg, flow.paths, flow.env, database,
+                                        second_pass=second_pass)
+    result = run_timed(flow.report, flow.run, colmap_run, deadline=flow.deadline)
+    models = model_counts(output, flow.frames.numbers) if result.exit_code == 0 else ()
+    group = _pass_counts(flow, SECOND_PASS if second_pass else FIRST_PASS, calibrated,
+                         colmap_run.log, output, models)
+    mapped = _Mapped("global", models, output, second_pass, None, group)
+    if result.exit_code != 0:
+        return mapped, _stopped_with(result)
     kept, needed = kept_model(models), flow.needed()
     if kept is None:
-        return models, "wrote no model"
+        return mapped, "wrote no model"
     if kept.placed < needed:
-        return models, (f"placed only {kept.placed} of the {len(flow.frames.picks)} picks in its "
+        return mapped, (f"placed only {kept.placed} of the {len(flow.frames.picks)} picks in its "
                         f"best model, fewer than the {needed} the step needs")
-    return models, None
+    return mapped, None
 
 
 def _incremental_run(flow: _Flow) -> tuple[ModelCount, ...]:
@@ -334,29 +433,74 @@ def _incremental_run(flow: _Flow) -> tuple[ModelCount, ...]:
     return model_counts(flow.paths.incremental_models, flow.frames.numbers)
 
 
-def _final_model(flow: _Flow, mapper: Literal["global", "incremental"],
-                 models: tuple[ModelCount, ...]) -> tuple[ModelCount, Path, Model]:
-    """The Final_Model, the Kept_Model of `models` from `mapper`'s run, with its folder, read
-    whole (Req 6.9).
+def _pass_counts(flow: _Flow, label: str, calibrated: float | None, log: Path,
+                 output: Path, models: Sequence[ModelCount]) -> int:
+    """The counts of the pass `label`, first_pass or second_pass, added once its Global_Run has
+    returned (D23, D24): its Calibration's focal length `calibrated`, when one ran, the N of the
+    first "Marked N image pairs as invalid" line of the Global_Run's Command_Log `log`, when it
+    has one, and the Placed_Frames, the final focal length, params[0], and the Largest_Group of
+    the Kept_Model of `models` in `output`, when there's one. Each focal length is in whole
+    pixels. Gives that Largest_Group, or 0 with no Kept_Model."""
+    report = flow.report
+    if calibrated is not None:
+        _add_pixels(report, f"{label}_calibrated_focal_px", calibrated)
+    with log.open(encoding="utf-8", errors="replace") as lines:
+        invalid = first_invalid_pairs(lines)
+    if invalid is not None:
+        report.add_count(f"{label}_invalid_pairs", invalid)
+    kept = kept_model(models)
+    if kept is None:
+        return 0
+    report.add_count(f"{label}_placed_frames", kept.placed)
+    _add_pixels(report, f"{label}_final_focal_px", _model_camera(output, kept).params[0])
+    group = largest_group(read_model(output / str(kept.number)), flow.frames.numbers,
+                          flow.cfg.group_min_shared_points)
+    report.add_count(f"{label}_largest_group", group)
+    return group
+
+
+def _add_pixels(report: Report, name: str, focal: float) -> None:
+    """Add the focal length `focal` as the count `name`, rounded to a whole pixel, when it's a
+    finite number of 0 or more, as every count must be."""
+    if math.isfinite(focal) and focal >= 0:
+        report.add_count(name, round(focal))
+
+
+def _model_camera(output: Path, kept: ModelCount) -> Camera:
+    """The camera of the Model `kept` in the mapper's output folder `output`, from its
+    cameras.bin. The step gives every Pick one camera, so a Model has one."""
+    return read_cameras(output / str(kept.number) / _CAMERAS)[0]
+
+
+def _focal_lengths(camera: Camera) -> tuple[float, float]:
+    """A Model's camera's fx and fy: OPENCV's params[0] and params[1], or RADIAL's one f,
+    params[0], for both (F2, D22)."""
+    if CAMERA_MODELS[camera.model_id][0] == _OPENCV:
+        return camera.params[0], camera.params[1]
+    return camera.params[0], camera.params[0]
+
+
+def _final_model(flow: _Flow, mapped: _Mapped) -> tuple[ModelCount, Path, Model]:
+    """The Final_Model, the Kept_Model of the Models of `mapped`, the run that made it, with its
+    folder, read whole (Req 6.9).
 
     The counts fallback_ran, kept_from_global, models_found and placed_frames go into the report
     first, with 0 Placed_Frames for no Model (Req 6.11, 13.1). No Model, or a Kept_Model that
     fails the Placed_Check, is then the Placed_Failure, which gives the placed Picks, all the
     Picks, the number needed and the Filming_Advice (Req 7.2, 7.3). Then points3d.
     """
-    from_global = mapper == "global"
-    kept = kept_model(models)
+    from_global = mapped.mapper == "global"
+    kept = kept_model(mapped.models)
     placed = 0 if kept is None else kept.placed
     flow.report.add_count("fallback_ran", int(not from_global))
     flow.report.add_count("kept_from_global", int(from_global))
-    flow.report.add_count("models_found", len(models))
+    flow.report.add_count("models_found", len(mapped.models))
     flow.report.add_count("placed_frames", placed)
     needed = flow.needed()
     if kept is None or placed < needed:
         raise ExpectedFailure(f"Only {placed} of the {len(flow.frames.picks)} picks could be "
                               f"placed, but the step needs at least {needed}. {_FILMING_ADVICE}")
-    output = flow.paths.global_models if from_global else flow.paths.incremental_models
-    folder = output / str(kept.number)
+    folder = mapped.output / str(kept.number)
     model = read_model(folder)
     flow.report.add_count("points3d", len(model.points.ids))
     return kept, folder, model

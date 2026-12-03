@@ -2,9 +2,9 @@
 5, 6.1 and 6.2).
 
 Every test runs on numbers and tiny arrays it builds itself, with the real [depth] settings,
-DEPTH, checked by read_settings: fit_min_points 10, fit_miss_ratio 3 and fit_max_median_error
-0.15. The hand-made sets below are built for those values, and one test checks them, so a change
-of them shows there.
+DEPTH, checked by read_settings: fit_min_points 10, fit_miss_ratio 3, fit_max_median_error 0.15,
+fit_baseline_error 0.05 and fit_baseline_ratio 0.5. The hand-made sets below are built for those
+values, and one test checks them, so a change of them shows there.
 
 fit_points and the Metres_Per_Unit run on tests/camera_files.py's plane scene, written into the
 test's tmp_path by write_model and read back with read_model: four cameras of 16 x 12 pixels that
@@ -28,7 +28,11 @@ The boundary set's median error is the error of a point whose Target is 69 and w
 is 60, so in exact arithmetic it's 69 / 60 - 1 = 0.15. 0.15 has no float64, and depth_fit works
 the error out as |t / p - 1| and compares it with `>` against the setting's float, as the test
 does: float64 gives 0.14999999999999991, which is at most the setting, so the Frame fits. Its
-Target one float64 step above 69 gives 0.15000000000000013, so that Frame's fit is poor.
+Target one float64 step above 69 gives 0.15000000000000013, so that Frame's fit is poor. Those
+sets' Constant_Guess_Error is 6 / 23, the error of the Targets 17 and 29 against their median of
+23, so with the real settings a fit there must also have a median error of at most 0.5 × 6 / 23,
+about 0.13. The tests of the 0.15 boundary run with GUESS_CHECK_OFF, a fit_baseline_error of 1,
+so only fit_max_median_error decides, and one test runs the boundary set with the real settings.
 
 prior_arrays runs on MoGe_Outputs of one row of two pixels: one pixel that keeps its prior and
 one that doesn't, under the same fitted scale and offset.
@@ -74,14 +78,18 @@ from splatpipe.depth.fit import (
     FEW_POINTS,
     FITTED,
     FLAT,
+    NO_DEPTH_ERROR,
     POOR_FIT,
     FitOutcome,
+    constant_guess_error,
     depth_fit,
     field_of_view,
     fit_points,
     geometry_pixels,
+    good_fit,
     job_metres_per_unit,
     prior_arrays,
+    relative_depth_errors,
 )
 from splatpipe.depth.gpu_api import MoGeOutput
 from splatpipe.depth.settings import read_settings
@@ -95,6 +103,9 @@ from conftest import DEPTH
 
 # The real [depth] settings, checked. Every [depth] setting is shared, so the Preset is any.
 SETTINGS = read_settings(DEPTH, "depth", "default")
+# The real settings with the Constant_Guess check out of the way: a fit_baseline_error of 1, above
+# the hand-made sets' Constant_Guess_Error of 6 / 23, so only fit_max_median_error decides.
+GUESS_CHECK_OFF = replace(SETTINGS, fit_baseline_error=1.0)
 
 # The plane scene's Prior_Size: its camera's own 16 x 12, below [depth]'s long_edge of 512.
 PRIOR_WIDTH, PRIOR_HEIGHT = PLANE_CAMERA.width, PLANE_CAMERA.height
@@ -156,9 +167,11 @@ def test_fit_points_keep_only_the_points_in_front_inside_the_frame_and_on_geomet
 
 def test_the_hand_made_sets_are_built_for_the_real_settings() -> None:
     """The sets below count points against fit_min_points 10, keep them with fit_miss_ratio 3 and
-    put their errors round fit_max_median_error 0.15, the real values of Req 8.2."""
-    assert (SETTINGS.fit_min_points, SETTINGS.fit_miss_ratio,
-            SETTINGS.fit_max_median_error) == (10, 3.0, 0.15)
+    put their errors round fit_max_median_error 0.15 and round fit_baseline_ratio 0.5 times a
+    Constant_Guess_Error of fit_baseline_error 0.05 or more, the real values of Req 8.2."""
+    assert (SETTINGS.fit_min_points, SETTINGS.fit_miss_ratio, SETTINGS.fit_max_median_error,
+            SETTINGS.fit_baseline_error, SETTINGS.fit_baseline_ratio) == (10, 3.0, 0.15, 0.05, 0.5)
+    assert GUESS_CHECK_OFF.fit_baseline_error > 6 / 23
 
 
 def test_depth_fit_leaves_out_9_points_as_too_few() -> None:
@@ -167,13 +180,16 @@ def test_depth_fit_leaves_out_9_points_as_too_few() -> None:
     assert outcome == FitOutcome(FEW_POINTS, 9, 0, None, None, None, None)
 
 
-def test_depth_fit_leaves_out_a_second_fit_left_with_9_points_as_too_few() -> None:
+def test_depth_fit_keeps_the_first_fit_when_a_second_would_have_9_points() -> None:
     """11 Fit_Points, 9 on t = m and 2 moved 2 off it, (10, 8) towards the median of 6 and
-    (11, 13) away. The first fit is t = m exactly, so the median Miss is 0 and the second fit
-    keeps only the 9 with a Miss of 0: "few_points" (Req 5.6)."""
+    (11, 13) away. The first fit is t = m exactly, so the median Miss is 0 and only the 9 with a
+    Miss of 0 are left, too few for a second fit. So the first fit stays, over all 11, as in the
+    reference run of IMG_0653, where the Frame used to be left out with too few points:
+    "fitted", with the scale 1, the offset 0, a median error of 0 and a Metres_Per_Unit of 1,
+    the median of all 11 points' t / m (Req 5.6, 6.1)."""
     pairs = [(m, m) for m in range(1, 10)] + [(10, 8), (11, 13)]
     outcome = depth_fit(*fit_arrays(pairs), SETTINGS)
-    assert outcome == FitOutcome(FEW_POINTS, 11, 0, None, None, None, None)
+    assert outcome == FitOutcome(FITTED, 11, 11, 1.0, 0.0, 0.0, 1.0)
 
 
 def test_depth_fit_leaves_out_equal_moge_values_as_flat() -> None:
@@ -217,7 +233,7 @@ def test_depth_fit_gives_a_poor_fit_when_the_dropped_points_push_the_median_erro
     pairs = ON_LINE + NEAR + FAR_TOWARDS + FAR_AWAY_POOR
     assert median_error_on_the_line(ON_LINE + NEAR) == 0.0
     assert median_error_on_the_line(pairs) == pytest.approx(0.1875, rel=1e-12)
-    outcome = depth_fit(*fit_arrays(pairs), SETTINGS)
+    outcome = depth_fit(*fit_arrays(pairs), GUESS_CHECK_OFF)
     assert outcome == FitOutcome(POOR_FIT, 21, 13, None, None, None, None)
 
 
@@ -229,7 +245,7 @@ def test_depth_fit_keeps_a_median_error_of_exactly_0_15() -> None:
     error = abs(69.0 / 60.0 - 1.0)  # as depth_fit works it out: |t / p - 1|, with p = 1 × 60 + 0
     assert not error > SETTINGS.fit_max_median_error
     assert median_error_on_the_line(pairs) == error
-    outcome = depth_fit(*fit_arrays(pairs), SETTINGS)
+    outcome = depth_fit(*fit_arrays(pairs), GUESS_CHECK_OFF)
     assert outcome == FitOutcome(FITTED, 21, 13, 1.0, 0.0, error, 1.0)
 
 
@@ -240,8 +256,63 @@ def test_depth_fit_gives_a_poor_fit_for_a_median_error_just_above_0_15() -> None
     *others, (moge_value, target) = ON_LINE + NEAR + FAR_TOWARDS + FAR_AWAY_BOUNDARY
     pairs = (*others, (moge_value, float(np.nextafter(float(target), math.inf))))
     assert median_error_on_the_line(pairs) > SETTINGS.fit_max_median_error
-    outcome = depth_fit(*fit_arrays(pairs), SETTINGS)
+    outcome = depth_fit(*fit_arrays(pairs), GUESS_CHECK_OFF)
     assert outcome == FitOutcome(POOR_FIT, 21, 13, None, None, None, None)
+
+
+def test_depth_fit_gives_a_poor_fit_no_better_than_half_one_depth_for_the_whole_frame() -> None:
+    """The boundary set's fit has a median error of 0.15, at most fit_max_median_error. But one
+    depth for the whole Frame, the Targets' median 23, has a median error of 6 / 23, the 11th
+    smallest of the 21 |t / 23 - 1|. That's 0.05 or more, and 0.15 is above 0.5 × 6 / 23, so with
+    the real settings the fit is poor, as in the reference run of IMG_0653 (Req 5.9)."""
+    pairs = ON_LINE + NEAR + FAR_TOWARDS + FAR_AWAY_BOUNDARY
+    targets, moge_values = fit_arrays(pairs)
+    assert constant_guess_error(targets) == pytest.approx(6 / 23, rel=1e-15)
+    assert 0.5 * 6 / 23 < median_error_on_the_line(pairs) <= SETTINGS.fit_max_median_error
+    outcome = depth_fit(targets, moge_values, SETTINGS)
+    assert outcome == FitOutcome(POOR_FIT, 21, 13, None, None, None, None)
+
+
+# --- The Relative_Depth_Error, the Constant_Guess_Error and the rule for a good fit ---------------
+
+def test_a_fitted_depth_of_0_or_less_counts_as_an_error_of_1() -> None:
+    """The fit t = m - 2 gives p = 2, 0, -1 and 4 at the MoGe_Values 4, 2, 1 and 6: |t / p - 1|
+    at 2 and 4, and at 0 and -1, a depth at infinity or behind the camera, an error of 1.0, as in
+    the reference run of IMG_0653. It used to be infinite (Req 5.8)."""
+    errors = relative_depth_errors(np.array([1.0, 5.0, 5.0, 4.0]),
+                                   np.array([4.0, 2.0, 1.0, 6.0]), 1.0, -2.0)
+    assert errors.dtype == np.float64
+    assert errors.tolist() == [0.5, 1.0, 1.0, 0.0]
+    assert NO_DEPTH_ERROR == 1.0
+
+
+def test_the_constant_guess_error_is_the_median_error_of_the_targets_median() -> None:
+    """The Targets 8, 1, 4, 2 and 5 have the median 4, and |t / 4 - 1| is 1, 0.75, 0, 0.5 and
+    0.25, each exact in float64, whose median is 0.5 (Req 5.9)."""
+    assert constant_guess_error(np.array([8.0, 1.0, 4.0, 2.0, 5.0])) == 0.5
+
+
+# Each case: a fit's median error, its Frame's Constant_Guess_Error and whether the real settings
+# keep the fit. 0.025 is half of 0.05 exactly in float64 too, because halving is exact.
+GOOD_FIT_CASES = [
+    pytest.param(0.15, 0.04, True, id="0.15 with a guess below 0.05, which isn't checked"),
+    pytest.param(float(np.nextafter(0.15, 1.0)), 0.04, False, id="just above 0.15"),
+    pytest.param(0.15, float(np.nextafter(0.05, 0.0)), True, id="a guess just below 0.05"),
+    pytest.param(0.15, 0.05, False, id="0.15 against a guess of 0.05, which is checked"),
+    pytest.param(0.025, 0.05, True, id="exactly half a guess of 0.05"),
+    pytest.param(float(np.nextafter(0.025, 1.0)), 0.05, False, id="just above half of 0.05"),
+    pytest.param(0.12, 0.25, True, id="0.12 against a guess of 0.25"),
+    pytest.param(0.13, 0.25, False, id="0.13 against a guess of 0.25"),
+]
+
+
+@pytest.mark.parametrize(("median_error", "guess_error", "good"), GOOD_FIT_CASES)
+def test_a_good_fit_is_at_most_0_15_and_at_most_half_a_guess_of_0_05_or_more(
+        median_error: float, guess_error: float, good: bool) -> None:
+    """Req 5.9, with the real settings: a fit is good when its median error is at most 0.15 and,
+    whenever one depth for the whole Frame has a median error of 0.05 or more, at most 0.5 × that
+    one's, as in the reference run of IMG_0653."""
+    assert good_fit(median_error, guess_error, SETTINGS) is good
 
 
 # --- prior_arrays ------------------------------------------------------------------------------------

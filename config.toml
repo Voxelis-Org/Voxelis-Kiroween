@@ -277,8 +277,13 @@ mask_max_coverage = 0.25
 jpeg_quality = 95
 # Longest edge of the picks, in pixels. A smaller video isn't scaled up.
 long_edge = 1600
-# Seconds of kept video per pick, when that gives more than the preset's base_picks.
-seconds_per_pick = 2
+# Seconds of kept video per pick, when that gives more than the preset's base_picks. It was 2: on
+# the 259 s room video of job 20261201-151810-29e9b7 that gave 150 picks, a median 1.3 s and up to
+# 6.3 s apart. Picks under 1 s apart shared a median 205 of the camera solve's points, picks more
+# than 2.5 s apart only 12, 12 picks weren't placed, and the splat smeared. Job
+# 20261129-105457-d0e425 had one pick every 0.39 s and came out sharp. At 0.6, a clip of 4 minutes
+# or more gets max_picks.
+seconds_per_pick = 0.6
 # Most picks a job gets.
 max_picks = 400
 # Fewest picks a job can go on with.
@@ -306,8 +311,8 @@ base_picks = 200
 
 [cameras]
 # The step's own settings.
-# --ImageReader.camera_model: the camera every pick shares, "RADIAL" (one focal length, for square pixels), or "RADIAL_FISHEYE" for very wide lenses.
-camera_model = "RADIAL"
+# --ImageReader.camera_model: the camera every pick shares, "OPENCV" (fx, fy, cx, cy, k1, k2, p1, p2), as the reference solve of IMG_0653 used, "RADIAL" (one focal length, for square pixels), or "RADIAL_FISHEYE" for very wide lenses.
+camera_model = "OPENCV"
 # Field of view across the long edge, in degrees, that a RADIAL_FISHEYE camera starts from.
 fisheye_fov_degrees = 120.0
 # --SequentialMatching.overlap of the far match run: pick i meets pick i + 2^k for k from 0 to this - 1.
@@ -316,6 +321,10 @@ far_overlap = 10
 min_placed_frames = 20
 # Smallest share of the picks the solved cameras must place, from 0 to 1.
 min_placed_share = 0.5
+# Solve twice: the second global mapper starts from the first's final focal length, trusted, because view_graph_calibrator's focal can start it far off. false solves once.
+focal_second_pass = true
+# Two placed frames are joined when they share at least this many camera-solve points. The second pass is kept only when its largest group of joined frames is at least as big as the first pass's.
+group_min_shared_points = 30
 # Shortest mean up vector, from 0 to 1, at which the cameras agree on which way is up.
 up_agreement = 0.5
 # The point nearest the view lines counts when its system's smallest eigenvalue is at least this share of the largest.
@@ -468,8 +477,8 @@ global_mapper_min_num_matches = 15
 global_mapper_ignore_watermarks = false
 # --GlobalMapper.num_threads: threads, -1 for every core.
 global_mapper_num_threads = -1
-# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1 uses the clock.
-global_mapper_random_seed = 0
+# --GlobalMapper.random_seed: seed of rotation averaging, positioning and retriangulation. -1, COLMAP's default and the reference solve's, uses the clock.
+global_mapper_random_seed = -1
 # --GlobalMapper.decompose_relative_pose: work out each pair's relative pose from its geometry first.
 global_mapper_decompose_relative_pose = true
 # --GlobalMapper.multiple_models: one model per connected part of the view graph.
@@ -704,16 +713,16 @@ undistortion_jpeg_quality = 100
 undistortion_num_threads = -1
 
 [cameras.fast]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.default]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 15
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [cameras.quality]
-# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks.
-near_overlap = 25
+# --SequentialMatching.overlap of the near match run: each pick meets the next this many picks. With far_overlap, 1 pairs each pick with the picks 1, 2, 4 ... 2^(far_overlap - 1) ahead, the pairs of the reference solve of IMG_0653.
+near_overlap = 1
 
 [depth]
 # Longest edge of the depth priors, in pixels. A smaller camera isn't scaled up.
@@ -730,6 +739,10 @@ fit_min_points = 10
 fit_miss_ratio = 3
 # A frame gets no depth prior when its median relative depth error is above this.
 fit_max_median_error = 0.15
+# When one depth for the whole frame has a median relative depth error of this or more, the fit must beat it, as in the reference run of IMG_0653.
+fit_baseline_error = 0.05
+# Then a frame gets a depth prior only when its median error is at most this times that one depth's.
+fit_baseline_ratio = 0.5
 # Least GPU memory the job's machine needs for this step, in GB. The step never checks it.
 min_gpu_memory_gb = 16
 
@@ -753,6 +766,8 @@ seed = 42
 sh_degree_interval = 1000
 # The scene's size is this times the cameras' largest distance from their mean position.
 scene_extent_factor = 1.1
+# A camera farther from the cameras' median position than this times their median distance from it is a stray, left out of the scene's size.
+stray_camera_factor = 5
 # The renderer leaves out splats nearer a camera than this times the points' median depth.
 near_plane_factor = 0.03
 # Opacity every splat starts at, above 0 and below 1.
@@ -787,7 +802,7 @@ l1_weight = 0.8
 ssim_weight = 0.2
 # Weight of the splats' mean opacity, which fades splats the images don't need. 0 turns it off.
 opacity_reg = 0.01
-# Weight of the splats' mean scale in units of the scene extent, which keeps them small. 0 turns it off.
+# Weight of the splats' mean scale in the camera solve's units, which keeps them small, as gsplat's example and the reference run of IMG_0653 take it. 0 turns it off.
 scale_reg = 0.01
 # Weight of the effective-rank term against needle-shaped splats. 0 turns it off.
 erank_reg = 0.01
@@ -809,36 +824,48 @@ clean_reserve_minutes = 10
 save_margin_minutes = 5
 # Share of the preset's GPU memory the GPU must report, since a "24 GB" card reports a little less.
 gpu_memory_slack = 0.9
-# A pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is plain. Untested on real footage.
+# A pixel whose brightness gradient, in grey from 0 to 1 per pixel, is below this is plain, where splats may start from the depth priors.
 plain_gradient = 0.02
-# On textured pixels the depth loss's weight is times exp(-this x the gradient).
+# A pixel's edge weight in the depth loss is exp(-this x (|across| + |down|)), from its brightness differences.
 depth_gradient_falloff = 10
-# Weight of the depth loss at the first iteration.
+# The depth loss's schedule at the first iteration.
 depth_weight_start = 1.0
-# Weight of the depth loss after the last planned iteration. It falls exponentially in between.
+# The depth loss's schedule after the last planned iteration. It falls exponentially in between.
 depth_weight_end = 0.01
-# Lowest weight of the depth loss on a plain pixel.
+# A pixel's depth loss weight is its edge weight w times the larger of this x w and the schedule.
 depth_weight_floor = 0.1
-# Largest relative inverse depth error one pixel adds to the depth loss.
-depth_error_cap = 1.0
 # Weight of the loss between the splats' rendered normals and the priors' normals. 0 turns it off.
 normal_weight = 0.05
 # Iteration at which that normal loss starts.
 normal_start_step = 3000
 # From normal_start_step, that normal loss runs on every this many iterations.
 normal_every = 4
-# Weight of the splats' mean smallest scale in units of the scene extent, with depth priors only. 0 turns it off.
+# Weight of the splats' mean smallest scale in units of the scene extent, on prior views only. 0 turns it off.
 flatten_reg = 1.0
 # Weight of the loss between the rendered depth's normals and the priors' normals. 0 turns it off.
 depth_normal_weight = 0.05
-# Weight of the loss between the splats' rendered normals and the rendered depth's normals. 0 turns it off.
+# Weight of the loss between the splats' rendered normals and the rendered depth's normals, on the normal loss's iterations. 0 turns it off.
 normal_consistency_weight = 0.015
 # Share of the iterations after which the two rendered-depth normal losses are on: the float nearest 7/30.
 depth_normal_start_fraction = 0.23333333333333334
+# The normal loss and the normal consistency loss use only the pixels whose rendered alpha is above this, as the reference run of IMG_0653 did.
+normal_min_alpha = 0.5
 # Share of the preset's splat budget that may start from the depth priors: the float nearest 1/3.
 backproject_share = 0.3333333333333333
 # Most splats that may start from the depth priors. 0 turns that off.
 backproject_max = 500000
+# Most prior views those splats start from, spread evenly over the video, as the reference run of IMG_0653 started them.
+backproject_views = 96
+# They start from every this-many-th pixel of a prior, across and down.
+backproject_stride = 4
+# Each must lie farther than this many pixels, at the camera's full size, from every camera-solve point its view sees.
+backproject_clearance = 20
+# Each must agree with the prior of one of this many nearest other prior views, by camera centre.
+backproject_neighbours = 2
+# It agrees when its depth in that view is within this share of that view's prior depth there.
+backproject_agreement = 0.03
+# They're thinned to one per cube of side scene_extent / this, before the budget.
+backproject_cube_divisions = 1000
 # Fewest vCPUs the job's cloud machine needs for this step. The step never checks it.
 min_vcpus = 4
 # Least memory the job's cloud machine needs for this step, in GB. The step never checks it.
@@ -855,8 +882,8 @@ min_gpu_memory_gb = 24
 [train.default]
 # Iterations the step trains for.
 steps = 15000
-# Most splats the step trains, MCMC's cap.
-max_splats = 2000000
+# Most splats the step trains, MCMC's cap. 1M, not 2M: on an earlier video of the same room, 1M scored 25.48 dB held out against 25.49 and drew at 29.9 fps against 20.8 on a MacBook Air M1.
+max_splats = 1000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 24
 
@@ -877,8 +904,8 @@ clean_ply = "clean.ply"
 clean_sog = "clean.sog"
 # Fewest training frames that must see a Gaussian's centre, in front of the camera and inside the frame, to keep it.
 min_seen_frames = 2
-# Real opacity, 0 to 1, below which a Gaussian is faint and judged with the rest of its cube. 0 turns the faint filter off: at 0.005 it removed a faint white wall in a real job.
-min_opacity = 0.0
+# Real opacity, 0 to 1, below which a Gaussian is faint and judged with the rest of its cube, as in the reference run of IMG_0653. 0 turns the faint filter off.
+min_opacity = 0.005
 # Cube side for the faint filter: the trimmed box's longest side divided by this, a whole number above 0.
 faint_cube_divisions = 128
 # Fewest faint Gaussians a cube must hold to keep them.
@@ -903,6 +930,8 @@ max_source_splats = 8000000
 max_workers = 4
 # Longest time splat-transform may take to write the viewer copy, in seconds.
 splat_transform_timeout_seconds = 3600
+# Least real opacity, 0 up to 1, a Gaussian needs to go into the viewer copy, for every preset. clean.ply keeps them all. 0 keeps every one. On a 2M-splat room, 0.05 left out half the Gaussians, which painted 2.6% of the splat, and drew the same by eye but faster.
+sog_min_opacity = 0.05
 
 [clean.fast]
 # Bands of higher spherical harmonics kept in the viewer copy, 0 to 3. 0 skips splat-transform's CPU SH compression, which ran past an hour on a 912K-splat job.
@@ -1017,3 +1046,48 @@ showcase_max_order = 999
 showcase_layout_max_bytes = 16384
 # Most pumpkin spots, and separately candy bowl spots, in one game layout.
 showcase_layout_max_spots = 64
+# A shown entry's public page serves this file from its job's out/ folder in place of clean.sog
+# when the job has one: a copy of the splat edited by hand after training. The job's own page,
+# download and files stay as the pipeline made them.
+showcase_sog = "showcase.sog"
+# What a public entry's page says while it serves that copy.
+showcase_sog_note = "Laptop logos removed by hand after training"
+# Our sample video in the job bucket, for judges with no video of their own. The signed-in Start
+# page links to its download and can start a job from it, copied inside S3 with no upload. It must
+# be under samples/, which the website may read. Empty turns the sample off.
+sample_video_key = "samples/IMG_0653-no-audio.mov"
+# How long the sample video's download link lasts, in seconds (5 minutes).
+sample_link_seconds = 300
+# The website's own address on its custom domain. A Cloudflare Worker there (deploy/splattr/)
+# passes every request on to the function URL. The website takes form posts from this origin as its
+# own, and builds the links it hands out on it when a request came through that Worker.
+site_origin = "https://splattr.voxelis.in"
+# SHA-256, in lowercase hex, of the secret that Worker sends in X-Splattr-Proxy. Only a request
+# that carries the secret may name the visitor's address in X-Splattr-Client-IP, which the sign-in
+# and enquiry limits count by. Empty trusts no proxy, so behind the Worker every visitor counts as
+# the Worker's own address. docs/splattr.md says how to make the secret.
+proxy_secret_sha256 = "7e6c5b741ac305434db0eec02ae651416d8ce709b30273a51e40a2580daa56be"
+# Most listings one account may have, removed ones included.
+listing_max_per_account = 50
+# Most named rooms a listing's 3D tour may have.
+listing_max_rooms = 12
+# Longest listing description, in characters.
+listing_max_description_chars = 2000
+# Longest short text on a listing (locality, city, address, contact name, room name), in characters.
+listing_max_text_chars = 120
+# Highest price, deposit or maintenance a listing may show, in whole rupees (1,000 crore).
+listing_max_price = 10000000000
+# Largest area a listing may show, in square feet.
+listing_max_area_sqft = 1000000
+# Most bedrooms, bathrooms or balconies a listing may show.
+listing_max_count = 20
+# Highest floor number a listing may show.
+listing_max_floor = 200
+# Longest enquiry message, in characters.
+enquiry_max_message_chars = 1000
+# How long an enquiry, with the visitor's name and number, is kept, in days. The table deletes it then.
+enquiry_keep_days = 90
+# Most enquiries one visitor's address may send in an hour, to any listings.
+enquiry_per_address_hour = 5
+# Most enquiries one listing takes in a UTC day.
+enquiry_per_listing_day = 50

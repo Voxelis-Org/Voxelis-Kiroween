@@ -369,12 +369,17 @@ CAMERAS = "Step: cameras"
 # The Work_Folder's parts (Req 11.1) and the Model_Files of the Levelled_Model (Req 10.5).
 WORK_FOLDER_PARTS = ("`colmap/`", "`images/`", "`masks/`", "`sparse/`", "`solve.json`")
 MODEL_FILES = ("`cameras.bin`", "`images.bin`", "`points3D.bin`")
-# The Cameras_Report's counts (Req 13.1) and timings (Req 13.2): one for each COLMAP_Command,
-# with the two Match_Runs as sequential_matcher_near and sequential_matcher_far, then the stages.
+# The Cameras_Report's counts (Req 13.1), each pass's among them (D23, D24), and timings (Req 13.2):
+# one for each COLMAP_Command, with the two Match_Runs as sequential_matcher_near and
+# sequential_matcher_far and the Second_Pass's runs with _second_pass, then the stages.
 CAMERAS_COUNTS = ("picks", "placed_frames", "points3d", "models_found", "fallback_ran",
-                  "kept_from_global", "levelled")
+                  "kept_from_global", "levelled",
+                  *(f"{label}_{name}" for label in ("first_pass", "second_pass")
+                    for name in ("calibrated_focal_px", "invalid_pairs", "placed_frames",
+                                 "final_focal_px", "largest_group")))
 CAMERAS_TIMINGS = ("feature_extractor", "sequential_matcher_near", "sequential_matcher_far",
-                   "view_graph_calibrator", "global_mapper", "mapper", "image_undistorter",
+                   "view_graph_calibrator", "global_mapper", "view_graph_calibrator_second_pass",
+                   "global_mapper_second_pass", "mapper", "image_undistorter",
                    "image_undistorter_standalone", "matching", "mapping", "undistortion",
                    "levelling", "writing")
 
@@ -489,19 +494,20 @@ def test_the_cameras_files_in_out_part_names_every_viewer_field_and_when_the_fil
 
 
 def test_the_cameras_section_names_radial_fx_fy_the_cap_deadline_and_the_refine_refusal() -> None:
-    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20): the Camera_Models are RADIAL and
-    RADIAL_FISHEYE, the levelled camera has fx = fy, each Time_Limit is capped at the time left
-    before the Cap_Deadline, and the settings check refuses a false refine key. No OPENCV is left,
-    and no words that the step doesn't read the Cap_Deadline."""
+    """Cameras spec, Req 15.9, 15.10, 16.12 (D17, D19, D20, D22): the Camera_Models are OPENCV,
+    RADIAL and RADIAL_FISHEYE, the levelled camera of a RADIAL solve has fx = fy, each Time_Limit
+    is capped at the time left before the Cap_Deadline, and the settings check refuses a false
+    refine key. No OPENCV_FISHEYE is left, and no words that the step doesn't read the
+    Cap_Deadline."""
     section = doc_part(pipeline_parts(), 2, CAMERAS)
-    phrases = ('`"RADIAL"`', '`"RADIAL_FISHEYE"`', "fx = fy",
+    phrases = ('`"OPENCV"`', '`"RADIAL"`', '`"RADIAL_FISHEYE"`', "fx = fy",
                "When `SPLATPIPE_CAP_DEADLINE` is set, the step caps each limit at the time left "
                "before the cap deadline",
                "`global_mapper_ba_refine_extra_params` and `mapper_ba_refine_extra_params` must be "
                "true, and the settings check refuses false")
     missing = [words for words in phrases if words not in section]
     assert not missing, f"The ## {CAMERAS} section should say {missing}"
-    gone = ("OPENCV", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
+    gone = ("OPENCV_FISHEYE", "The step doesn't read `SPLATPIPE_CAP_DEADLINE`")
     left = [words for words in gone if words in section]
     assert not left, f"The ## {CAMERAS} section should no longer say {left}"
 
@@ -622,24 +628,24 @@ def test_the_depth_what_it_writes_part_names_the_prior_index_and_the_three_array
     assert not missing, f"The depth section's What it writes part should name {missing}"
 
 
-# The 15 [train] keys of the depth-priors spec's Req 14.1, each checked against the real [train].
+# The 15 [train] keys of the depth-priors spec's Req 14.1 that the depth loss and its cap's
+# removal leave, normal_min_alpha included, each checked against the real [train].
 PRIOR_TRAIN_KEYS = ("plain_gradient", "depth_gradient_falloff", "depth_weight_start",
-                    "depth_weight_end", "depth_weight_floor", "depth_error_cap", "normal_weight",
+                    "depth_weight_end", "depth_weight_floor", "normal_weight",
                     "normal_start_step", "normal_every", "flatten_reg", "depth_normal_weight",
                     "normal_consistency_weight", "depth_normal_start_fraction",
-                    "backproject_share", "backproject_max")
+                    "normal_min_alpha", "backproject_share", "backproject_max")
 # The five Prior_Terms the Trainer adds to the Loss_Table with a Prior_Set (Req 13.1).
 PRIOR_TERMS = ("depth", "normal", "flatten", "depth_normal", "normal_consistency")
 # The scale-up of a Prior to the Training_Size and the Prior_Pixels (Req 10.6, 10.7).
-SCALE_UP_PHRASES = ("scaled up bilinearly", "unit length", "scaled up nearest-neighbour",
-                    "counts as a prior pixel")
+SCALE_UP_PHRASES = ("unit length", "scaled up nearest-neighbour", "counts as a prior pixel")
 
 
 def test_the_train_section_names_the_prior_keys_and_counts_and_depth_names_the_scale_up() -> None:
     """Depth-priors spec, Req 17.2, 17.3, 17.9: ## Step: train names every new key of the real
     [train], the five Prior_Terms, the prior index, counts.prior_images,
     counts.backprojected_splats and the Req 10.3 warning, and the depth section's What it writes
-    part names the bilinear and nearest-neighbour scale-up."""
+    part names the nearest-neighbour scale-up."""
     real = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     absent = [key for key in PRIOR_TRAIN_KEYS if key not in real]
     assert not absent, f"The real [train] should hold {absent}"
@@ -738,12 +744,13 @@ def test_the_moge_depth_skill_says_what_the_depth_priors_spec_decided() -> None:
 
 COLMAP_CLI_SKILL = ROOT / ".kiro" / "skills" / "colmap-cli" / "SKILL.md"
 COLMAP_OPTIONS = ROOT / ".kiro" / "skills" / "colmap-cli" / "references" / "options.md"
-# The words in each file that name the two Camera_Models and when camera_params goes in.
+# The words in each file that name the three Camera_Models and when camera_params goes in.
 COLMAP_CLI_PHRASES = {
-    COLMAP_CLI_SKILL: ("RADIAL, one focal length f for square pixels, or RADIAL_FISHEYE for very "
-                       "wide lenses",
+    COLMAP_CLI_SKILL: ("OPENCV, with its own fx and fy, RADIAL, one focal length f for square "
+                       "pixels, or RADIAL_FISHEYE for very wide lenses",
                        "The cameras step passes it only for RADIAL_FISHEYE"),
-    COLMAP_OPTIONS: ("`--ImageReader.camera_model` takes `camera_model`, RADIAL or RADIAL_FISHEYE",
+    COLMAP_OPTIONS: ("`--ImageReader.camera_model` takes `camera_model`, OPENCV, RADIAL or "
+                     "RADIAL_FISHEYE",
                      "`--ImageReader.camera_params` goes in only for RADIAL_FISHEYE"),
 }
 # A "Left out:" note: its bullet line and the lines indented under it.
@@ -751,8 +758,8 @@ LEFT_OUT_NOTE = re.compile(r"^- Left out:.*(?:\n  .*)*", re.MULTILINE)
 
 
 def test_the_colmap_cli_skill_names_both_camera_models_and_no_longer_leaves_out_camera_params() -> None:
-    """Cameras spec, Req 15.12, 16.12 (D19): both files say the step passes `camera_model`, RADIAL
-    or RADIAL_FISHEYE, and `--ImageReader.camera_params` only for RADIAL_FISHEYE, so no note of
+    """Cameras spec, Req 15.12, 16.12 (D19, D22): both files say the step passes `camera_model`,
+    OPENCV, RADIAL or RADIAL_FISHEYE, and `--ImageReader.camera_params` only for RADIAL_FISHEYE, so no note of
     options.md lists `--ImageReader.camera_params` as left out. Each file's text is read with its
     line breaks as spaces, so a phrase that wraps still matches."""
     for path, phrases in COLMAP_CLI_PHRASES.items():

@@ -96,12 +96,13 @@ FIT_ERROR = 1e-6
 # error and the value's rounding to float32.
 PRIOR_ERROR = 1e-5
 
-# The Depth_Report's counts, timings and 8 settings (Req 9.1, 9.2, 9.6, 8.2).
+# The Depth_Report's counts, timings and 10 settings (Req 9.1, 9.2, 9.6, 8.2).
 COUNTS = ("images", "prior_width", "prior_height", "fitted_images", "few_points_images",
           "flat_images", "poor_fit_images", "peak_gpu_memory_bytes")
 TIMINGS = ("load_model", "infer", "fit", "write")
 SETTINGS = ("long_edge", "moge_weights", "resolution_level", "use_fp16", "fit_min_points",
-            "fit_miss_ratio", "fit_max_median_error", "min_gpu_memory_gb")
+            "fit_miss_ratio", "fit_max_median_error", "fit_baseline_error",
+            "fit_baseline_ratio", "min_gpu_memory_gb")
 # The Prior_Index's fields and each entry's (Req 7.3), and a Prior_File's arrays (Req 7.1).
 INDEX_FIELDS = ("format", "camera", "prior_width", "prior_height", "metres_per_unit", "priors")
 ENTRY_FIELDS = ("name", "quaternion", "translation", "scale", "offset", "fit_points",
@@ -461,7 +462,8 @@ LOAD_OUT_OF_MEMORY_MESSAGE = ("The GPU ran out of memory while the depth step lo
 NO_FIT_FAILURE = ("None of the {frames} frames fitted the camera solve's points, so no depth "
                   "priors were made: {few} had fewer than {fit_min_points} of the points, {flat} "
                   "were flat, and {poor} fitted poorly, with a median depth error above "
-                  "{fit_max_median_error}. The job goes on and trains without depth priors.")
+                  "{fit_max_median_error} or above {fit_baseline_ratio} times that of one depth "
+                  "for the whole frame. The job goes on and trains without depth priors.")
 # The Step_Runner's general Readable_Error for a bug in the depth step, and OfflineModeOff's own
 # message, which goes in the Technical_Detail (Req 3.8).
 BUG_MESSAGE = ("The depth step stopped because of an error in its code. This is a bug, not a "
@@ -872,7 +874,7 @@ def test_no_frame_fitting_fails_with_the_counts_of_each_reason_and_leaves_work_d
     # goes on without depth priors (Req 7.7, D3).
     assert report["error"]["readable"] == NO_FIT_FAILURE.format(
         frames=len(FRAMES), few=2, fit_min_points=DEPTH["fit_min_points"], flat=1, poor=1,
-        fit_max_median_error=TIGHT_MEDIAN_ERROR)
+        fit_max_median_error=TIGHT_MEDIAN_ERROR, fit_baseline_ratio=DEPTH["fit_baseline_ratio"])
     assert {key: report["counts"][key] for key in COUNTS[:7]} == {
         "images": len(FRAMES), "prior_width": PRIOR_WIDTH, "prior_height": PRIOR_HEIGHT,
         "fitted_images": 0, "few_points_images": 2, "flat_images": 1, "poor_fit_images": 1}

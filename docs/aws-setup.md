@@ -222,6 +222,8 @@ The upload and reconstruction app runs on AWS. The public [Kiroween demo](https:
 
 The website is one Lambda function with a public URL, one on-demand DynamoDB table and a log group, all in the stack. Judges sign in with one shared account, upload a video straight to the job bucket's `uploads/`, pick a preset and press Start. The website checks the video, takes a reservation against its limits and starts the job through the same code as `uv run python -m cloud.start`. It shows each job's status, its 3D viewer and one download, and the job's owner can make a secret share link that shows one finished job's result and viewer to anyone who has it, without signing in, until the owner turns it off.
 
+The website also runs on [splattr.voxelis.in](https://splattr.voxelis.in/) through a Cloudflare Worker, and an account can turn a tour into a home listing with its own public link and enquiry form. [splattr.md](splattr.md) says how to set up the domain and how listings work.
+
 ### The limits and the one yes
 
 The website starts at most 10 jobs and reserves at most $52 a UTC day, and at most $500 in total, until 08:00 UTC on 4 February 2027, when it stops starting jobs. The numbers are in `[website]` in `config.toml`. Each job reserves its preset's worst case: the dearest machine on its fallback list for its time cap plus 5 minutes, $5.15 for fast, $7.62 for default and $18.41 for quality. A reservation is never settled against the real cost, so the real spend stays below the counters.
@@ -277,6 +279,12 @@ A showcase entry is a finished job that every signed-in account can open. `--lic
 An entry starts hidden, whether this command or the app adds it, and so does every entry from before the public showcase. Only shown entries are public, at `/showcase` and `/showcase/<job id>` with no sign-in. The accounts in `[website] showcase_owners` in `config.toml` (today `samarth`) get the showcase manager at `/owner/showcase` in the app, linked from their job list. It adds and removes finished jobs, shows or hides them, sets their order, marks one featured (`/showcase/featured` opens it), changes the title, licence and credit, and sets each entry's viewer and game settings: the horizontal field of view, the start view (from the "Use this view" button on the job's page), full screen, tour, haunted mode, move speed, Pumpkin smash and its game layout ([docs/pumpkin-smash.md](pumpkin-smash.md)). With nothing shown, `/showcase` sends people to the Lantern Room on the public site.
 
 A public entry's page loads only the job's `out/clean.sog`, `out/cameras.json` and its settings, through redirects to presigned links that last `showcase_link_seconds`. `clean.ply`, `train.ply`, downloads, job pages and every other job stay behind the sign-in.
+
+A splat edited by hand after training, like one with the laptop logos taken out, goes in the job's `out/` as `[website] showcase_sog` (`showcase.sog`). Upload it in the S3 console, or in CloudShell with `aws s3 cp clean.sog s3://<bucket>/jobs/<job id>/out/showcase.sog`. While the job has that file, its public entry's `/showcase/<job id>/clean.sog` redirects to it and the page says `showcase_sog_note` ("Laptop logos removed by hand after training"). The job's own page, its download and its `clean.sog` stay as the pipeline made them, and the showcase manager says which file each entry serves. Delete `showcase.sog` to go back to `clean.sog`.
+
+### The sample video
+
+`[website] sample_video_key` (`samples/IMG_0653-no-audio.mov`) is our own video for judges with none to hand. Upload it once to the job bucket, in the S3 console or in CloudShell with `aws s3 cp IMG_0653-no-audio.mov s3://<bucket>/samples/IMG_0653-no-audio.mov`. The signed-in Start page then has "Download our sample video", a presigned link that lasts `sample_link_seconds` (5 minutes), and "Start a job with our sample video", which copies it inside S3 into the new job's `input/` and starts the job through the same checks, limits and spend guard as an upload. The website may list and read `samples/` and writes nothing there. With the key empty, or the file not uploaded yet, the Start page doesn't offer it, and both routes say it isn't available.
 
 ### The read profile and the judges' videos
 

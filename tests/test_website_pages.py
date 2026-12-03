@@ -1,6 +1,7 @@
 """The pages: every value escaped, the viewport and stylesheet, the start page's presets, the
-Viewer_Slot, the static files' sizes, and the redesign's layout: the split sign-in page, the header
-and its phone menu, the cards, the result page's bar and folded details, and the shared page."""
+Viewer_Slot, the static files' sizes, and Splattr's layout in the look of voxelis.in: the landing
+page, the split sign-in page, the header whose links scroll sideways on a phone, the cards and
+tiles, the result page's bar and folded details, and the shared page."""
 
 from __future__ import annotations
 
@@ -56,10 +57,11 @@ def test_values_are_escaped_everywhere(value: str) -> None:
     built = [
         lambda v: pages.signin_page(v, v),
         lambda v: pages.public_showcase_page([("20261201-120000-abcdef", v, v)], site=SITE),
-        lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100})], csrf=v,
+        lambda v: pages.owner_showcase_page([(entry(v), {"fov": 100, "move_speed": 100},
+                                              "clean.sog")], csrf=v,
                                             licences=FOOTAGE_LICENCES, wc=website_config()),
         lambda v: pages.stage_page(title=v, credit=v, base="/showcase/x/viewer", splat_url="/s.sog",
-                                   cameras_url=None, settings_url="/s.json", site=SITE),
+                                   cameras_url=None, settings_url="/s.json", site=SITE, note=v),
         lambda v: pages.result_page(view(readable_error=v, warnings=((v, v),), preset=v,
                                          status="failed"),
                                     csrf=v, poll_seconds=20, viewer=pages.Viewer(v, v), download=True,
@@ -67,17 +69,19 @@ def test_values_are_escaped_everywhere(value: str) -> None:
                                     title=v),
         lambda v: pages.message_page(v, v, csrf=v),
         lambda v: pages.start_page([("fast", 30)], "fast", csrf=v, stop_line=None, part_retries=3),
+        lambda v: pages.landing_page([("20261201-120000-abcdef", v)]),
     ]
     for page in built:
         hostile, safe = page(value), page(plain)
         assert tags(hostile) == tags(safe)
         assert "<script>alert" not in hostile
-        assert "<img" not in hostile.replace('<img class="brand-mark" src="/voxelis.svg" alt="">', "")
+        assert "<img" not in hostile
 
 
 def test_every_page_has_the_viewport_and_the_stylesheet_and_no_inline_script() -> None:
     for html in (pages.signin_page("t"), pages.not_found_page(), pages.error_page(),
                  pages.job_list_page([], csrf="c"), pages.public_showcase_page([], site=SITE),
+                 pages.landing_page([]), pages.listing_gone_page(),
                  pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES,
                                            wc=website_config())):
         assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in html
@@ -116,7 +120,8 @@ def test_the_copy_button_appears_only_with_a_new_share_link() -> None:
         else:
             assert ('<label for="share-link">Room tour link</label><div class="share-link-row">'
                     f'<input id="share-link" readonly value="{new_link}">'
-                    '<button id="copy-share-link" type="button">Copy link</button></div>') in html
+                    '<button id="copy-share-link" type="button" class="btn">Copy link</button>'
+                    '</div>') in html
             assert '<p id="share-copy-status" role="status"></p>' in html
             assert '<script src="/static/app.js" defer></script>' in html
             assert "<script>" not in html and "onclick=" not in html
@@ -136,7 +141,7 @@ def test_the_signin_page_is_split_into_the_story_and_the_card() -> None:
     html = pages.signin_page("tok", "Wrong name or password.")
     hero, card = html.index('class="auth-hero"'), html.index('class="auth-card"')
     assert hero < card
-    assert "Film a room on your phone. Get a 3D tour anyone can walk through." in html
+    assert "Film a home on your phone. Send one link with its 3D tour." in html
     assert [name for name in ("<strong>Film</strong>", "<strong>Upload</strong>",
                               "<strong>Share</strong>") if name in html] == [
         "<strong>Film</strong>", "<strong>Upload</strong>", "<strong>Share</strong>"]
@@ -145,18 +150,19 @@ def test_the_signin_page_is_split_into_the_story_and_the_card() -> None:
     assert "site-nav" not in html and "/signout" not in html and "app.js" not in html
 
 
-def test_the_header_has_the_nav_the_menu_button_and_marks_the_current_page() -> None:
+def test_the_header_has_the_nav_and_marks_the_current_page() -> None:
     html = pages.job_list_page([], csrf="c")
-    assert 'class="site-header"' in html
-    assert ('<button type="button" class="menu-button" aria-expanded="false" '
-            'aria-controls="site-nav">') in html
-    assert '<nav id="site-nav" class="site-nav" aria-label="Main">' in html
-    assert '<a href="/jobs" aria-current="page">Jobs</a>' in html
-    assert '<a href="/start">Start</a>' in html and '<a href="/showcase">Showcase</a>' in html
+    assert '<header class="top">' in html and 'class="brand"' in html
+    assert '<nav id="site-nav" class="nav" aria-label="Main">' in html
+    assert '<a href="/jobs" aria-current="page">Tours</a>' in html
+    for link in ('<a href="/listings">Listings</a>', '<a href="/start">New tour</a>',
+                 '<a href="/enquiries">Enquiries</a>', '<a href="/showcase">Showcase</a>'):
+        assert link in html, link
     assert '<input type="hidden" name="csrf" value="c">' in html and 'action="/signout"' in html
     assert html.count('aria-current="page"') == 1
     assert '<a href="/showcase" aria-current="page">' in pages.public_showcase_page([], site=SITE)
-    assert "menu-button" not in pages.not_found_page()      # signed out: the brand only
+    assert "site-nav" not in pages.not_found_page()        # signed out: the brand only
+    assert "Sign out" not in pages.not_found_page()
 
 
 def test_the_job_list_is_cards_with_a_date_a_coloured_pill_and_a_button() -> None:
@@ -167,18 +173,18 @@ def test_the_job_list_is_cards_with_a_date_a_coloured_pill_and_a_button() -> Non
     assert "1 Dec 2026, 12:00 UTC" in html and "2 Dec 2026, 08:00 UTC" in html
     assert 'href="/jobs/20261201-120000-abcdef">Open tour</a>' in html
     assert 'href="/jobs/20261202-080000-fedcba">View job</a>' in html
-    assert "Your jobs" in html and 'href="/start"' in html
+    assert "Your tours" in html and 'href="/start"' in html
 
 
 def test_the_public_showcase_is_cards_that_open_each_room() -> None:
     html = pages.public_showcase_page([("20261201-120000-abcdef", "Old library",
                                         "Footage: CC BY, A. Person"),
                                        ("20261203-093000-aaaaaa", "Kitchen", None)], site=SITE)
-    assert html.count('<li class="card">') == 2 and 'class="cards showcase"' in html
-    assert '<h2 class="card-title">Old library</h2>' in html
+    assert html.count('<li class="tile">') == 2 and 'class="tiles showcase"' in html
+    assert '<h2 class="tile-title">Old library</h2>' in html
     assert '<p class="credit">Footage: CC BY, A. Person</p>' in html
-    assert 'href="/showcase/20261201-120000-abcdef">Explore</a>' in html
-    assert 'href="/showcase/20261203-093000-aaaaaa">Explore</a>' in html
+    assert '<a class="tile-link" href="/showcase/20261201-120000-abcdef">' in html
+    assert '<a class="tile-link" href="/showcase/20261203-093000-aaaaaa">' in html
     assert "/jobs/" not in html and "csrf" not in html and "app.js" not in html
     assert "started as a phone video" in html and 'class="wisp-art"' in html
 
@@ -188,7 +194,7 @@ def test_an_empty_public_showcase_sends_people_to_the_lantern_room_and_its_game(
     assert "The first real rooms are on their way." in html
     assert f'href="{SITE}/#explore">Explore the Lantern Room</a>' in html
     assert f'href="{SITE}/#play">Play Pumpkin smash</a>' in html
-    assert '<li class="card">' not in html
+    assert '<li class="tile">' not in html
 
 
 def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
@@ -204,6 +210,13 @@ def test_the_stage_page_is_only_the_viewer_with_its_addresses() -> None:
     assert f'<script type="module" src="/showcase/{job}/viewer/stage-page.js"></script>' in html
     assert "viewport-fit=cover" in html and "<script>" not in html and "style=" not in html
     assert "site-header" not in html and "/static/app.js" not in html
+    assert "data-note" not in html
+    noted = pages.stage_page(title="Old library", credit=None, base=f"/showcase/{job}/viewer",
+                             splat_url=f"/showcase/{job}/clean.sog", cameras_url=None,
+                             settings_url=f"/showcase/{job}/settings.json", site=SITE,
+                             note="Laptop logos removed by hand after training")
+    assert 'data-note="Laptop logos removed by hand after training"' in noted
+    assert '<p class="stage-sr">Laptop logos removed by hand after training</p>' in noted
 
 
 def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
@@ -213,7 +226,9 @@ def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
     shown = entry("Old library", shown=True, featured=True)
     settings = {"fov": 100, "move_speed": 100, "fullscreen": True, "tour": True, "haunted": False,
                 "smash": True, "start_view": None}
-    html = pages.owner_showcase_page([(shown, settings)], csrf="c", licences=FOOTAGE_LICENCES, wc=wc)
+    html = pages.owner_showcase_page([(shown, settings, "clean.sog")], csrf="c",
+                                     licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Splat: out/clean.sog, as the pipeline made it." in html
     assert f'action="/owner/showcase/{shown.job_id}"' in html
     assert f'action="/owner/showcase/{shown.job_id}/remove"' in html
     assert html.count('name="csrf" value="c"') == 4        # sign out, add, save and remove
@@ -222,6 +237,12 @@ def test_the_owner_page_has_an_add_form_and_one_form_per_entry() -> None:
     assert 'name="haunted">' in html
     assert 'name="fov" type="number" min="60" max="120" value="100"' in html
     assert '<option value="cc-by" selected>CC BY</option>' in html
+    edited = pages.owner_showcase_page([(shown, settings, "showcase.sog")], csrf="c",
+                                       licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Splat: out/showcase.sog, edited by hand." in edited
+    unfinished = pages.owner_showcase_page([(shown, settings, None)], csrf="c",
+                                           licences=FOOTAGE_LICENCES, wc=wc)
+    assert "Not public yet" in unfinished
 
 
 def test_a_card_date_comes_from_the_start_time_or_the_job_id() -> None:
@@ -266,11 +287,11 @@ def test_the_shared_page_is_only_the_viewer_and_a_small_label() -> None:
                              viewer=pages.Viewer("https://s/x.sog", None, "/shared/t/viewer"),
                              download=False, share=None, shared=True)
     assert 'class="page-shared"' in html and 'data-splat-url="https://s/x.sog"' in html
-    assert '<p class="made-with">' in html and "Made with Voxelis</p>" in html
-    for absent in ("site-header", "result-bar", "Details", 'id="status"', "/download", "csrf",
-                   "app.js", "data-job-id"):
+    assert '<p class="made-with">' in html and "Made with Splattr</p>" in html
+    for absent in ('class="top"', "result-bar", "Details", 'id="status"', "/download", "csrf",
+                   "app.js", "data-job-id", "Make a listing"):
         assert absent not in html, absent
-    assert "<title>Room tour · Voxelis</title>" in html and html.count("<h1") == 1
+    assert "<title>Room tour · Splattr</title>" in html and html.count("<h1") == 1
     assert ('<div class="shared-label"><h1>Room tour</h1><p class="made-with">'
             in html[:html.index('id="viewer-slot"')])
 
@@ -301,8 +322,9 @@ def test_the_start_page_has_a_drop_zone_and_a_progress_bar_with_a_percentage() -
 
 def test_the_stylesheet_sets_the_look_and_the_breakpoints() -> None:
     css = (REPO_ROOT / "app" / "static" / "style.css").read_text(encoding="utf-8")
-    for wanted in ("--bg: #0f0d14;", "--accent: #f58a1f;", "--radius: 12px;", "system-ui",
-                   "position: sticky;", "@media (max-width: 599px)", "height: 72dvh;",
-                   "height: 100dvh;", ".js .site-nav.open", "@media (prefers-reduced-motion"):
+    for wanted in ("--ink: #070a12;", "--signal: #7fa6ff;", "--radius: 16px;", "system-ui",
+                   "position: sticky;", "@media (max-width: 759px)", "overflow-x: auto;",
+                   "height: min(72dvh, 780px);", "height: 100dvh;", ".phone-bar",
+                   "@media (prefers-reduced-motion"):
         assert wanted in css, wanted
     assert "@import" not in css and "url(" not in css      # nothing from outside 'self'

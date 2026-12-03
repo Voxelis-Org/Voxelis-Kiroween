@@ -1300,7 +1300,7 @@ Resources:
         Statement:
           - Sid: UseWebsiteTable
             Effect: Allow
-            Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:Query]
+            Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
             Resource: !GetAtt WebsiteTable.Arn
           - Sid: WriteWebsiteLogs
             Effect: Allow
@@ -1507,6 +1507,7 @@ A key with slashes in the `?` places, like `jobs/a/b/c/d/-…`, can match, but n
 |---|---|
 | `dynamodb:GetItem` | `table_get`, and each read of `TransactGetItems` |
 | `dynamodb:PutItem`, `dynamodb:UpdateItem` | the single writes and each write of `TransactWriteItems` ([transaction IAM](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)) |
+| `dynamodb:DeleteItem` | the showcase manager's Remove (`remove_entry`), added for judging |
 | `dynamodb:Query` | the job list, the Showcase, the sign-in failures |
 | `logs:CreateLogStream`, `logs:PutLogEvents` | the function's own log group |
 | `cloudformation:DescribeStacks` on this Stack | `resolve_stack`, once per container |
@@ -1516,7 +1517,7 @@ A key with slashes in the `?` places, like `jobs/a/b/c/d/-…`, can match, but n
 | `s3:GetObject` on `jobs/*` and `uploads/*` | the Job_Summary, the Step_Reports, the Smoke_Marker, the range reads, the copy's source and the Download_Links |
 | `s3:PutObject`, `s3:AbortMultipartUpload` on `uploads/*` and the input pattern | the multipart Upload and its Upload_Links, the copy, `code.tar` and `job.json` |
 
-The role has no `Delete*`, `TerminateInstances`, `StopInstances`, `CreateImage`, `DeregisterImage`, `DeleteSnapshot`, `ssm:StartSession` or `iam:Get*` or `iam:List*`, and no `dynamodb:DeleteItem`, `Scan` or `ConditionCheckItem` (Req 14.11). `cloud/table.py` keeps a `Check` item type for completeness, and the Website uses none.
+The role has no `Delete*` besides `dynamodb:DeleteItem` on its own table, and no `TerminateInstances`, `StopInstances`, `CreateImage`, `DeregisterImage`, `DeleteSnapshot`, `ssm:StartSession` or `iam:Get*` or `iam:List*`, `Scan` or `ConditionCheckItem` (Req 14.11). The showcase manager's Remove needs the DeleteItem, which came after this spec, for judging. `cloud/table.py` keeps a `Check` item type for completeness, and the Website uses none.
 
 ### The Compliance_Check
 

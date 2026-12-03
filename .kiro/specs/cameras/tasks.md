@@ -54,7 +54,7 @@ Some files grow over several tasks, so each piece comes with the first task that
 
   - [x] 1.1 Add `[cameras]` and its Preset tables to `config.toml`
     - Append `[cameras]`, `[cameras.fast]`, `[cameras.default]` and `[cameras.quality]` after `[frames.quality]`, exactly as the design's "The `[cameras]` section of `config.toml`" writes them, with the comment above every key and the group comments. Leave every other section as it is.
-    - That's 190 Shared_Settings. The 173 Option_Keys, `camera_model` included, hold the values of `.kiro/skills/colmap-cli/references/options.md`, with decimal options written as TOML floats (C9). The 17 other Shared_Settings hold the values of O1 to O4 and Req 12.3. Each Preset table holds `near_overlap`: 15, 15 and 25.
+    - That's 190 Shared_Settings. The 173 Option_Keys, `camera_model` included, hold the values of `.kiro/skills/colmap-cli/references/options.md`, with decimal options written as TOML floats (C9). The 17 other Shared_Settings hold the values of O1 to O4 and Req 12.3. Each Preset table holds `near_overlap`: 1, 1 and 1 (15, 15 and 25 until D6 matched the reference solve's pairs).
     - _Requirements: 4.4, 8.6, 12.1, 12.2, 12.3, 12.4, 12.5_
 
   - [x] 1.2 Write `splatpipe/cameras/settings.py`

@@ -1,5 +1,5 @@
-"""The Start_Precheck and the Website_Caller: starting a Job from an Upload through the same
-Start_Core as `cloud.start`.
+"""The Start_Precheck and the Website_Caller: starting a Job from an Upload, or from our sample
+video, through the same Start_Core as `cloud.start`.
 
 The order: the Stop_Time, the Preset and the Account's own unused Upload; the Step_List and the
 Baked_Commit's gate (image, lock hashes, Smoke_Marker); the Video_Check over range reads; the
@@ -13,7 +13,7 @@ from __future__ import annotations
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from splatpipe.config import check_preset
@@ -40,6 +40,8 @@ if TYPE_CHECKING:
 BUSY = "All GPU machines are busy right now, so your job didn't start. Try again later."
 CANT_START = "The website can't start jobs right now."
 COPY_FAILED = "The video couldn't be copied for the job, so it didn't start. Press Start again."
+NO_SAMPLE = ("Our sample video isn't available right now, so no job started. Upload a video of "
+             "your own instead.")
 UNKNOWN = "Your job may or may not have started. Its status below will show which."
 UNUSABLE_UPLOAD = "That upload can't start a job. Upload the video again."
 _JOB_ID_RANDOM_BYTES = 3
@@ -73,23 +75,52 @@ def start(deps: Deps, session: Session, upload_id: object, preset: object,
     upload = read_upload(deps, session.account, upload_id) if isinstance(upload_id, str) else None
     if upload is None or upload.state != "complete" or upload.used_by is not None:
         raise PublicRefusal(BAD_REQUEST, "bad_request", UNUSABLE_UPLOAD)
+    return _start_from(deps, session, chosen, now, upload.key, upload.size, upload.name, upload.id)
+
+
+def start_sample(deps: Deps, session: Session, preset: object, now: datetime) -> Started:
+    """A Job from our sample video, `[website] sample_video_key`, through the same checks, limits
+    and spend guard as an Upload. Its video is copied inside S3, so nothing comes from the browser."""
+    chosen = _preset(deps, preset, now)
+    key = sample_key(deps)
+    try:
+        size = deps.aws.s3_size(key)
+    except CloudError as error:
+        raise cant_start(deps, error) from None
+    if size is None:
+        raise PublicRefusal(CONFLICT, "no_sample", NO_SAMPLE)
+    return _start_from(deps, session, chosen, now, key, size, PurePosixPath(key).name, None)
+
+
+def sample_key(deps: Deps) -> str:
+    """The sample video's key, or a refusal when the website has none."""
+    key = deps.website.sample_video_key
+    if not key:
+        raise PublicRefusal(CONFLICT, "no_sample", NO_SAMPLE)
+    return key
+
+
+def _start_from(deps: Deps, session: Session, chosen: str, now: datetime, video_key: str,
+                stated_size: int, name: str, upload_id: str | None) -> Started:
+    """The steps after the video is known: the gate, the Video_Check, the Job_Record, the machine
+    choice, the Reservation and the launch."""
     entries, gate = _gate(deps)
     aws, wc = deps.aws, deps.website
-    facts = check_video(lambda offset, length: aws.s3_read_range(upload.key, offset, length),
-                        aws.s3_size(upload.key), upload.size, upload.name, wc, deps.config.jobs())
+    facts = check_video(lambda offset, length: aws.s3_read_range(video_key, offset, length),
+                        aws.s3_size(video_key), stated_size, name, wc, deps.config.jobs())
     job_id = new_job_id(now, deps.random.token_bytes(_JOB_ID_RANDOM_BYTES).hex())
     record = JobRecord(job_id=job_id, preset=chosen, start_seconds=facts.start_seconds,
-                       end_seconds=facts.end_seconds, source_name=upload.name,
+                       end_seconds=facts.end_seconds, source_name=name,
                        source_bytes=facts.size, video_seconds=facts.video_seconds,
                        video_file=facts.video_file)
     choice = _choice(deps, gate, entries, chosen)
-    draft = Reservation(job_id=job_id, account=session.account, upload_id=upload.id,
+    draft = Reservation(job_id=job_id, account=session.account, upload_id=upload_id,
                         preset=chosen, cents=worst_case_cents(chosen, deps.cloud, wc))
     reservation = take(aws, draft, len(entries), deps.clock, wc)
-    return _launch(deps, gate, choice, record, upload.key, reservation)
+    return _launch(deps, gate, choice, record, video_key, reservation)
 
 
-def _launch(deps: Deps, gate: Gate, choice: Choice, record: JobRecord, upload_key: str,
+def _launch(deps: Deps, gate: Gate, choice: Choice, record: JobRecord, video_key: str,
             reservation: Reservation) -> Started:
     aws, wc = deps.aws, deps.website
     placed = False
@@ -101,7 +132,7 @@ def _launch(deps: Deps, gate: Gate, choice: Choice, record: JobRecord, upload_ke
 
         def place_inputs(prefix: str, code_key: str) -> None:
             nonlocal placed
-            aws.s3_copy(upload_key, f"{prefix}/{record.video_file}", part_bytes=wc.copy_part_bytes)
+            aws.s3_copy(video_key, f"{prefix}/{record.video_file}", part_bytes=wc.copy_part_bytes)
             aws.s3_upload(deps.baked.archive, code_key)
             aws.s3_upload(folder / "input" / "job.json", f"{prefix}/job.json")
             if is_stopped(deps.clock(), wc):

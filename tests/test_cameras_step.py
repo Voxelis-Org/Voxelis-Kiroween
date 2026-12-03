@@ -144,8 +144,8 @@ import pytest
 
 # The stand-ins for COLMAP and for the Frames_Step's tools, the options of options.md as the
 # oracle sorts them, and the fake mappers' points.
-from conftest import (WALK_POINTS, ColmapOption, FakeColmap, FakeDepthGpu, FakeTools,
-                      config_text)
+from conftest import (CALIBRATED_SHARE, CAMERAS, MAPPED_FOCAL, SECOND_MAPPED_FOCAL, WALK_POINTS,
+                      ColmapOption, FakeColmap, FakeDepthGpu, FakeTools, config_text)
 # The splat-transform stand-in, which the run_job test gives the Clean_Step's export.
 from test_clean_export import find_stand_in, use_stand_in
 from splatpipe import cameras, clean
@@ -177,6 +177,18 @@ STAGES = ("matching", "mapping", "undistortion", "levelling", "writing")
 MAPPERS = ("global_mapper", "mapper")
 
 PICKS = 8  # a cameras_job Job's Picks
+# The focal lengths of a cameras_job Job's Picks of 16 × 12, in whole pixels, as the passes'
+# counts give them (D23): the Calibration's, CALIBRATED_SHARE × the starting 1.2 × 16, the first
+# pass's final f, MAPPED_FOCAL × 16, and the Second_Pass's final f, SECOND_MAPPED_FOCAL × 16.
+CALIBRATED_PX = round(CALIBRATED_SHARE * CAMERAS["image_reader_default_focal_length_factor"] * 16)
+FINAL_PX = round(MAPPED_FOCAL * 16)
+SECOND_FINAL_PX = round(SECOND_MAPPED_FOCAL * 16)
+# The first pass's counts of a Global_Run that placed every Pick after a Calibration that worked.
+# With the test config's group_min_shared_points of 1, every Pick of the fake Model, which all
+# see its WALK_POINTS, is in its Largest_Group (D24).
+FIRST_PASS = {"first_pass_calibrated_focal_px": CALIBRATED_PX,
+              "first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX,
+              "first_pass_largest_group": PICKS}
 # The fake global mapper's two Models: Model 0 places Picks 0 and 1, and Model 1, the Kept_Model,
 # Picks 2 to 7, whose files are PLACED, in Pick_Number order.
 TWO_MODELS = {"global_models": (2, 6)}
@@ -187,9 +199,9 @@ TWO_MODEL_COUNTS = [{"number": 0, "placed_frames": 2}, {"number": 1, "placed_fra
 # The fields of solve.json, in the order of the design's table, and those of them that the
 # Levelling gives.
 SOLVE_FIELDS = ("camera_model", "calibration_ran", "calibration_failure", "mapper",
-                "fallback_reason", "models", "final_model", "mean_reprojection_error", "levelled",
-                "level_reason", "mean_up_length", "scene_centre", "heading_camera", "rotation",
-                "translation")
+                "second_pass", "fallback_reason", "models", "final_model",
+                "mean_reprojection_error", "levelled", "level_reason", "mean_up_length",
+                "scene_centre", "heading_camera", "rotation", "translation")
 LEVEL_FIELDS = SOLVE_FIELDS[SOLVE_FIELDS.index("levelled"):]
 # The Level_Move when the Levelling keeps the COLMAP_Frame: the identity and zeros.
 IDENTITY = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
@@ -472,7 +484,8 @@ def test_sparse_holds_the_undistorted_model_moved_by_the_level_move_in_the_three
     assert names_in(done.work / "sparse") == sorted(FILES)
     levelled, undistorted = done.levelled(), done.undistorted()
     # One PINHOLE camera, the Undistorted_Camera, which every image uses (Req 10.6). From the
-    # Final_Model's RADIAL camera, with its one f, the Undistortion gives fx = fy (F18, D19).
+    # Final_Model's OPENCV camera, the Undistortion keeps its fx and fy, which the fake mappers
+    # give the same value, the square pixels of phone video (D22).
     assert levelled.cameras == undistorted.cameras
     (camera,) = levelled.cameras
     assert CAMERA_MODELS[camera.model_id][0] == "PINHOLE"
@@ -541,14 +554,15 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
     fake = fake_colmap()
     done = run_done(job_id)
     # The Final_Model is the Global_Run's Model 0. Its camera, as it holds it before the
-    # Undistortion, is the mappers' RADIAL camera at the Pick_Size, with its five parameters f,
-    # cx, cy, k1 and k2, not the Undistorted_Camera.
+    # Undistortion, is the mappers' OPENCV camera at the Pick_Size, the test config's camera_model,
+    # with its eight parameters fx, fy, cx, cy, k1, k2, p1 and p2, not the Undistorted_Camera
+    # (D22).
     (camera,) = read_model(done.colmap / "global" / "0").cameras
-    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("RADIAL", 16, 12)
-    assert len(camera.params) == 5
+    assert (CAMERA_MODELS[camera.model_id][0], camera.width, camera.height) == ("OPENCV", 16, 12)
+    assert len(camera.params) == 8
     # The camera line, written here: mask.png, the model, the size, then each parameter as repr
     # writes it, which reads back as the same double (F8).
-    line = " ".join(["mask.png", "RADIAL", str(camera.width), str(camera.height),
+    line = " ".join(["mask.png", "OPENCV", str(camera.width), str(camera.height),
                      *(repr(param) for param in camera.params)]) + "\n"
     camera_file = done.colmap / "mask_camera.txt"
     assert camera_file.read_text(encoding="utf-8") == line
@@ -570,14 +584,16 @@ def test_the_mask_warp_takes_the_final_models_own_camera_and_the_undistortions_s
 SOLVE_RUNS = [
     pytest.param(
         TWO_MODELS, (0.25, NO_ERROR, 0.75, NO_ERROR),
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": None,
-         "mapper": "global", "fallback_reason": None, "models": TWO_MODEL_COUNTS,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": None,
+         "mapper": "global", "second_pass": False, "fallback_reason": None,
+         "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": 0.5},
         id="the global mapper with two errors of -1"),
     pytest.param(
         {"calibration": "rejected", "incremental_models": (2, 6)}, (NO_ERROR,) * 4,
-        {"camera_model": "RADIAL", "calibration_ran": True, "calibration_failure": REJECTED,
-         "mapper": "incremental", "fallback_reason": REJECTED, "models": TWO_MODEL_COUNTS,
+        {"camera_model": "OPENCV", "calibration_ran": True, "calibration_failure": REJECTED,
+         "mapper": "incremental", "second_pass": False, "fallback_reason": REJECTED,
+         "models": TWO_MODEL_COUNTS,
          "final_model": 1, "mean_reprojection_error": None},
         id="the fallback with every error -1"),
 ]
@@ -631,25 +647,32 @@ def test_solve_json_and_cameras_json_hold_every_field_of_the_designs_tables(
 # The Cameras_Report (Req 13.1, 13.2, 13.4 to 13.6)
 
 # Each run's settings for set_cameras, whether the Job uses the Mask, its FakeColmap script, the
-# runs it makes in order, its fallback_ran, and the warnings that apply.
+# runs it makes in order, its fallback_ran, the warnings that apply, and the first pass's counts:
+# after a Global_Run that wrote no Model only the Calibration's focal length, and with no
+# Calibration, for the fisheye camera, no Calibration focal length (D23).
 REPORT_RUNS = [
-    pytest.param({}, False, {}, RADIAL_RUNS, 0, [LOOK_UP_WARNING], id="the global mapper"),
+    pytest.param({}, False, {}, RADIAL_RUNS, 0, [LOOK_UP_WARNING], FIRST_PASS,
+                 id="the global mapper"),
     pytest.param({}, True, {"global_models": None},
                  (EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, INCREMENTAL, UNDISTORT, WARP), 1,
-                 [NO_MODEL_WARNING, LOOK_UP_WARNING], id="the fallback with the mask"),
+                 [NO_MODEL_WARNING, LOOK_UP_WARNING],
+                 {"first_pass_calibrated_focal_px": CALIBRATED_PX},
+                 id="the fallback with the mask"),
     pytest.param({"camera_model": "RADIAL_FISHEYE"}, False, {},
                  (EXTRACT, NEAR, FAR, GLOBAL, UNDISTORT), 0, [FISHEYE_WARNING, LOOK_UP_WARNING],
+                 {"first_pass_placed_frames": PICKS, "first_pass_final_focal_px": FINAL_PX,
+                  "first_pass_largest_group": PICKS},
                  id="the fisheye camera"),
 ]
 
 
-@pytest.mark.parametrize(("settings", "mask_used", "script", "runs", "fallback_ran", "warnings"),
-                         REPORT_RUNS)
+@pytest.mark.parametrize(("settings", "mask_used", "script", "runs", "fallback_ran", "warnings",
+                          "passes"), REPORT_RUNS)
 def test_the_report_holds_every_count_as_an_int_the_timings_of_what_ran_and_the_warnings(
         cameras_job: Callable[..., str], fake_colmap: type[FakeColmap],
         set_cameras: Callable[..., None], settings: dict[str, Any], mask_used: bool,
         script: dict[str, Any], runs: tuple[str, ...], fallback_ran: int,
-        warnings: list[str]) -> None:
+        warnings: list[str], passes: dict[str, int]) -> None:
     set_cameras(**settings)
     job_id = cameras_job(mask_used=mask_used)
     fake = fake_colmap(**script)
@@ -661,7 +684,7 @@ def test_the_report_holds_every_count_as_an_int_the_timings_of_what_ran_and_the_
     # Every count of Req 13.1, each an int. The run that made the Final_Model wrote one Model,
     # which places all 8 Picks with the fake's points, and the cameras agree, so the Levelling
     # moved the scene (Req 13.1, 13.4).
-    assert report["counts"] == {"picks": PICKS, "placed_frames": PICKS,
+    assert report["counts"] == {"picks": PICKS, **passes, "placed_frames": PICKS,
                                 "points3d": len(WALK_POINTS), "models_found": 1,
                                 "fallback_ran": fallback_ran, "kept_from_global": 1 - fallback_ran,
                                 "levelled": 1}
@@ -1007,11 +1030,11 @@ def test_a_placed_failure_runs_no_undistorter_and_leaves_no_solve_json_or_camera
 
 
 # Each flag of the fake image_undistorter, and what the Readable_Error says the Undistortion got
-# wrong (Req 8.2). A camera that isn't PINHOLE, the RADIAL camera kept as it was, also gets C8's
+# wrong (Req 8.2). A camera that isn't PINHOLE, the OPENCV camera kept as it was, also gets C8's
 # words: COLMAP keeps a camera's own model when its distortion came out as 0.
 KEPT_MODEL = "COLMAP keeps a camera's own model when the camera's distortion came out as 0."
 UNDISTORTION_FAULTS = [
-    pytest.param("keep_camera_model", ("left the camera as RADIAL", KEPT_MODEL),
+    pytest.param("keep_camera_model", ("left the camera as OPENCV", KEPT_MODEL),
                  id="the camera's own model"),
     pytest.param("second_camera", ("wrote 2 cameras",), id="a second camera"),
     # The Final_Model's last image is Pick 7's.
@@ -1121,9 +1144,66 @@ def test_a_non_zero_exit_of_either_undistorter_fails_with_its_code_last_line_and
     # The report holds the timing of each command that ran, the failing one's included, and of the
     # stages that finished, so not undistortion's, with the counts worked out before (Req 13.3).
     assert sorted(failed.report["timings"]) == sorted([*runs, "matching", "mapping"])
-    assert failed.report["counts"] == {"picks": PICKS, "placed_frames": PICKS,
+    assert failed.report["counts"] == {"picks": PICKS, **FIRST_PASS, "placed_frames": PICKS,
                                        "points3d": len(WALK_POINTS), "models_found": 1,
                                        "fallback_ran": 0, "kept_from_global": 1}
+
+
+# The Second_Pass (D23)
+
+CALIBRATE_2, GLOBAL_2 = "view_graph_calibrator_second_pass", "global_mapper_second_pass"
+# The runs of a done run with the Second_Pass, for OPENCV, without the Mask_Warp.
+SECOND_RUNS = (EXTRACT, NEAR, FAR, CALIBRATE, GLOBAL, CALIBRATE_2, GLOBAL_2, UNDISTORT)
+
+
+@pytest.mark.parametrize(("second_pass", "script", "runs", "model", "focal"), [
+    pytest.param(False, {}, RADIAL_RUNS, ("global", "0"), MAPPED_FOCAL * 16, id="one pass"),
+    pytest.param(True, {}, SECOND_RUNS, ("global_second_pass", "0"), SECOND_MAPPED_FOCAL * 16,
+                 id="two passes"),
+    # The Second_Pass's Kept_Model places 6 Picks, so its Largest_Group is smaller (D24).
+    pytest.param(True, {"second_global_models": (6, 2)}, SECOND_RUNS, ("global", "0"),
+                 MAPPED_FOCAL * 16, id="two passes, the second with a smaller group"),
+])
+def test_focal_second_pass_decides_whose_model_is_undistorted_levelled_and_recorded(
+        cameras_job: Callable[..., str], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None], second_pass: bool, script: dict[str, Any],
+        runs: tuple[str, ...], model: tuple[str, str], focal: float) -> None:
+    set_cameras(focal_second_pass=second_pass)
+    job_id = cameras_job()
+    fake = fake_colmap(**script)
+    done = run_done(job_id)
+    assert [run.name for run in fake.runs] == list(runs)
+    # The Undistortion takes the Final_Model, the Second_Pass's with two passes, and the
+    # Levelled_Model's PINHOLE camera keeps that Model's fx and fy (D22, D23).
+    colmap = folder_of(job_id) / "work" / "cameras" / "colmap"
+    assert Path(ran(fake, UNDISTORT).value("--input_path")) == colmap.joinpath(*model)
+    (camera,) = done.levelled().cameras
+    assert camera.params[:2] == (focal, focal)
+    record = done.solve_record()
+    assert (record["mapper"], record["second_pass"], record["final_model"]) == (
+        "global", model[0] == "global_second_pass", 0)
+
+
+def test_with_the_second_pass_the_report_gives_each_passs_counts_and_timings(
+        cameras_job: Callable[..., str], fake_colmap: type[FakeColmap],
+        set_cameras: Callable[..., None]) -> None:
+    """D23, D24: each pass's Calibration focal length, the first MARKED_INVALID count of its
+    global mapper's log, and its Kept_Model's Placed_Frames, final focal length and Largest_Group,
+    each an int, and a timing for each of the Second_Pass's runs."""
+    set_cameras(focal_second_pass=True)
+    job_id = cameras_job()
+    fake_colmap(invalid_pairs={GLOBAL: (223, 211, 0), GLOBAL_2: (99, 0)})
+    report = run_done(job_id).report
+    assert report["counts"] == {
+        "picks": PICKS, **FIRST_PASS, "first_pass_invalid_pairs": 223,
+        "second_pass_calibrated_focal_px": FINAL_PX, "second_pass_invalid_pairs": 99,
+        "second_pass_placed_frames": PICKS, "second_pass_final_focal_px": SECOND_FINAL_PX,
+        "second_pass_largest_group": PICKS,
+        "placed_frames": PICKS, "points3d": len(WALK_POINTS), "models_found": 1,
+        "fallback_ran": 0, "kept_from_global": 1, "levelled": 1}
+    assert all(type(value) is int for value in report["counts"].values())
+    assert sorted(report["timings"]) == sorted([*SECOND_RUNS, *STAGES])
+    assert report["warnings"] == [LOOK_UP_WARNING]
 
 
 # The CLI (Req 14.2)

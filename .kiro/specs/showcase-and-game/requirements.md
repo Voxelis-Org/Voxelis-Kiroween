@@ -49,8 +49,8 @@ The judges open kiroween.voxelis.in on their laptops on 1 December. This spec ma
 5.6 Everything scene-specific is data. With no Layout the game places pumpkins near the camera path as `smash-place.js` does. The Lantern Room has a hand-made Layout, and a showcase entry can carry its own.
 5.7 `docs/pumpkin-smash.md` and the manual steering file `.kiro/steering/pumpkin-smash.md` tell a later chat how to fit the game to a new scene.
 
-## 6. Voice
+## 6. Wisp's words
 
-6.1 Wisp's lines live in `app/viewer/audio/lines.json`, one clip per line; the text is also the paper's text and the subtitles.
-6.2 `scripts/make_voice.py` uses audio from `.voice/` when it's there, and otherwise makes the clips with Sarvam's REST API (`bulbul:v4-flash`, `en-IN`). The key comes only from `SARVAM_API_KEY` or a gitignored `.env`, and is never printed, logged or committed. The browser never calls Sarvam.
-6.3 Audio plays only after the Play click, a Mute button silences it, and the words always show.
+6.1 Wisp's lines live in `app/viewer/audio/lines.json`; their text is the paper's text and the subtitles.
+6.2 There's no recorded voice: the paper writes each line out at reading speed, with its subtitle. (Changed on 3 December 2026: the recorded clips and the script that made them were taken out.)
+6.3 The game's sounds play only after the Play click, and a Mute button silences them.

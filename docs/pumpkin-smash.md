@@ -8,7 +8,7 @@ Pumpkin smash runs on any scene that has a tour's path, with nothing scene-speci
 |---|---|
 | [`app/viewer/game/rounds.json`](../app/viewer/game/rounds.json) | The round settings for every scene: times, counts, candy, combo, points |
 | [`app/viewer/game/lantern-room.json`](../app/viewer/game/lantern-room.json) | The Lantern Room's layout, the worked example |
-| [`app/viewer/audio/lines.json`](../app/viewer/audio/lines.json) | Wisp's lines: the paper's words, the subtitles and the voice clips |
+| [`app/viewer/audio/lines.json`](../app/viewer/audio/lines.json) | Wisp's lines: the paper's words. There's no recorded voice |
 | [`app/viewer/smash-rules.js`](../app/viewer/smash-rules.js) | The rules, which read `rounds.json` and a layout's `rounds` |
 | [`app/viewer/smash-layout.js`](../app/viewer/smash-layout.js) | Reads a layout; places things when there's none |
 | [`tests/viewer/smash-rules.test.mjs`](../tests/viewer/smash-rules.test.mjs) | The tests for rounds, scoring, combo, candy, placement and the files |
@@ -54,4 +54,4 @@ The website checks a showcase entry's layout when its owner saves it (size, spot
 
 ## Changing the words
 
-Wisp's lines are `app/viewer/audio/lines.json`. Edit the `text`, then make the clips again with `uv run python scripts/make_voice.py --speaker <id>` (see its `--help`). It keeps the voice, tone and effect `lines.json` names, so the new clip matches the rest. Wisp is a deep, slow ghost for an international audience: keep lines short, with plain words and commas for pauses, because Bulbul v4 Flash has no SSML. Every line is captioned in the game, and update `DEFAULT_LINES` in `smash-story.js` to match: a test checks they agree. The lines never mention shooting, guns or killing, and a test checks that too.
+Wisp's lines are `app/viewer/audio/lines.json`: words on the paper, with no recorded voice. Edit the `text`, and update `DEFAULT_LINES` in `smash-story.js` to match: a test checks they agree. Wisp talks to an international audience, so keep lines short, with plain words. The lines never mention shooting, guns or killing, and a test checks that too.

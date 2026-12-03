@@ -76,10 +76,11 @@ colmap feature_extractor \
   `octave_resolution`, so change the two together.
 - `--ImageReader.existing_camera_id -1` makes a new camera instead of reusing one from the
   database. A database left over from an earlier run would have one.
-- `--ImageReader.camera_model` takes `camera_model`, RADIAL or RADIAL_FISHEYE, in place of the
-  block's `SIMPLE_RADIAL`, COLMAP's default. `--ImageReader.camera_params` goes in only for
+- `--ImageReader.camera_model` takes `camera_model`, OPENCV, RADIAL or RADIAL_FISHEYE, in place of
+  the block's `SIMPLE_RADIAL`, COLMAP's default. OPENCV, fx, fy, cx, cy, k1, k2, p1, p2, is the
+  default, as the reference solve of IMG_0653 used. `--ImageReader.camera_params` goes in only for
   RADIAL_FISHEYE, with the Fisheye_Start f, cx, cy, k1, k2, just after
-  `--ImageReader.camera_model`. For RADIAL it's left out, so the focal starts from
+  `--ImageReader.camera_model`. For OPENCV and RADIAL it's left out, so the focal starts from
   `default_focal_length_factor`.
 - Left out: `--image_list_path` and `--ImageReader.mask_path`, inputs the step doesn't have. Left
   empty, COLMAP reads every image below `--image_path` and uses no per-image masks.
@@ -178,7 +179,7 @@ colmap global_mapper \
   --GlobalMapper.min_num_matches 15 \
   --GlobalMapper.ignore_watermarks 0 \
   --GlobalMapper.num_threads -1 \
-  --GlobalMapper.random_seed 0 \
+  --GlobalMapper.random_seed -1 \
   --GlobalMapper.decompose_relative_pose 1 \
   --GlobalMapper.multiple_models 1 \
   --GlobalMapper.min_model_size 3 \
@@ -226,9 +227,11 @@ colmap global_mapper \
 
 - `--GlobalMapper.gp_use_gpu 0` and `--GlobalMapper.ba_ceres_use_gpu 0` replace the defaults 1 and
   1. This build has no CUDA.
-- `--GlobalMapper.random_seed 0` replaces the default -1, under which rotation averaging and
-  positioning are seeded from the clock. It seeds them and retriangulation, and turns off a
-  custom solver ordering in positioning, which can make positioning slower.
+- `--GlobalMapper.random_seed -1` is the default, under which rotation averaging and positioning
+  are seeded from the clock, as the reference solve of IMG_0653 ran it. A seed of 0 or more seeds
+  them and retriangulation, and turns off a custom solver ordering in positioning, which can make
+  positioning slower. The step passed 0 until the solve of job 20261202-171908-75eae1 split into
+  two pieces.
 - 2147483647 means no limit for the two track counts.
 - Left out: `--GlobalMapper.image_list_path`, an input the step doesn't have, so every image is
   used. And the GPU indices `--GlobalMapper.gp_gpu_index` and `--GlobalMapper.ba_gpu_index`.

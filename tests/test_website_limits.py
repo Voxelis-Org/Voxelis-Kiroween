@@ -56,6 +56,21 @@ def test_a_reservation_writes_its_counters_job_and_upload_in_one_transaction() -
     assert fake.items[("account#judges", f"upload#{1:032x}")]["used_by"] == reservation.job_id
 
 
+def test_a_sample_reservation_has_no_upload_to_mark_or_free() -> None:
+    fake, wc, clock = FakeAws(), website_config(), TestClock()
+    sample = Reservation(job_id="20261201-120000-00000a", account="judges", upload_id=None,
+                         preset="fast", cents=515)
+    reservation = take(fake, sample, 5, clock, wc)
+    job = fake.items[("account#judges", f"job#{reservation.job_id}")]
+    assert job["source"] == "sample" and "upload" not in job
+    assert not [key for key in fake.items if key[1].startswith("upload#")]
+    assert give_back(fake, reservation) is True
+    assert fake.items[(TOTAL.pk, TOTAL.sk)]["cents"] == 0
+    assert fake.items[("account#judges", f"job#{reservation.job_id}")]["state"] == "released"
+    assert [op for op, _ in fake.calls].count("table_update") == 0
+    assert give_back(fake, reservation) is False             # once only
+
+
 def test_each_limit_refuses_by_name_and_a_reservation_just_inside_fits() -> None:
     wc = website_config(daily_jobs=2, daily_cost_usd=10.30, total_cost_usd=15.45)
     fake, clock = FakeAws(), TestClock()

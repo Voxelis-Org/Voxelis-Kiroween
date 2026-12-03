@@ -3,9 +3,9 @@ ColmapRun that colmap.run_colmap runs.
 
 Paths.of gives every path the step uses, in work/cameras/, work/frames/ and out/, from the three
 folders resolved, so every path on a command line is absolute (Req 2.2). The COLMAP_Folder,
-work/cameras/colmap/, holds the Database, the Calibration_Copy, each mapper's Models, the
-Undistortion's and the Mask_Warp's output, the Mask_Warp's camera line, TMPDIR and the
-Command_Logs (O8).
+work/cameras/colmap/, holds the Database, the Calibration_Copy, the Second_Pass_Copy, each
+mapper run's Models, the Undistortion's and the Mask_Warp's output, the Mask_Warp's camera line,
+TMPDIR and the Command_Logs (O8, D23).
 
 Each builder gives PROGRAM, the command, its paths, the four log options and
 --default_random_seed, then the command's options in the order of its block in
@@ -29,7 +29,10 @@ tree, a --SequentialMatching.loop_detection_* setting, or an ALIKED, LoMa or Lig
 The Feature_Extraction reads the Grey_Copies, and both mappers and the Undistortion read the
 Colour_Picks, which have the same names (Req 1.5). global_mapper reads the database it's given, so
 the solve flow chooses the Calibration_Copy or the Database (Req 6.1, 6.2), and mapper always
-reads the Database (Req 6.6). Each ColmapRun's name, Time_Limit and Time_Limit key, Command_Log,
+reads the Database (Req 6.6). With second_pass, view_graph_calibrator and global_mapper build the
+Second_Pass's runs: the same command lines on the Second_Pass_Copy and into
+colmap/global_second_pass/, named with _second_pass, so each has its own timing and Command_Log
+(D23). Each ColmapRun's name, Time_Limit and Time_Limit key, Command_Log,
 working folder and environment come from its command and the Paths.
 
 From splatpipe, this module imports only splatpipe.frames.files and the step's settings,
@@ -50,6 +53,8 @@ from splatpipe.frames.files import GREY, IMAGES, MASK
 
 # The Camera_Model whose camera starts from the Fisheye_Start (D5, D19).
 RADIAL_FISHEYE = "RADIAL_FISHEYE"
+# What the names of the Second_Pass's two runs end with (D23).
+SECOND_PASS_SUFFIX = "_second_pass"
 
 # The Fixed_Constants of the command lines (D4), each as the words it adds. Every command takes
 # the four log options: all of COLMAP's output on stderr, every INFO line, and no colour codes, so
@@ -90,7 +95,9 @@ class Paths:
     logs: Path  # colmap/logs/, one Command_Log per COLMAP_Command
     database: Path  # colmap/database.db, the Database
     calibrated: Path  # colmap/database_calibrated.db, the Calibration_Copy
+    second_pass: Path  # colmap/database_second_pass.db, the Second_Pass_Copy (D23)
     global_models: Path  # colmap/global/, the Global_Run's Models
+    second_global_models: Path  # colmap/global_second_pass/, the Second_Pass's Models (D23)
     incremental_models: Path  # colmap/incremental/, the Incremental_Run's Models
     undistorted: Path  # colmap/undistorted/, the Undistortion's output
     mask_camera: Path  # colmap/mask_camera.txt, the Mask_Warp's camera line
@@ -114,7 +121,10 @@ class Paths:
         return cls(frames=frames, colmap=colmap, tmp=colmap / "tmp", logs=colmap / "logs",
                    database=colmap / "database.db",
                    calibrated=colmap / "database_calibrated.db",
-                   global_models=colmap / "global", incremental_models=colmap / "incremental",
+                   second_pass=colmap / "database_second_pass.db",
+                   global_models=colmap / "global",
+                   second_global_models=colmap / "global_second_pass",
+                   incremental_models=colmap / "incremental",
                    undistorted=colmap / "undistorted", mask_camera=colmap / "mask_camera.txt",
                    mask_warped=colmap / "mask_undistorted", images=work / "images",
                    masks=work / "masks", sparse=work / "sparse", record=work / "solve.json",
@@ -156,8 +166,8 @@ def feature_extractor(cfg: CamerasSettings, frames: FramesInput, paths: Paths,
     with one camera of the Camera_Model for every Pick (Req 1.5, 3.1, 3.2).
 
     For RADIAL_FISHEYE, --ImageReader.camera_params gives the camera the Fisheye_Start of the
-    Pick_Size, joined with commas. For RADIAL it's left out, so the focal length f starts from
-    --ImageReader.default_focal_length_factor (Req 3.3, 3.4). With mask_used,
+    Pick_Size, joined with commas. For OPENCV and RADIAL it's left out, so the focal length starts
+    from --ImageReader.default_focal_length_factor (Req 3.3, 3.4, D22). With mask_used,
     --ImageReader.camera_mask_path gives the Mask, work/frames/mask.png, and without it, it's left
     out (Req 3.5, 3.6).
     """
@@ -200,27 +210,31 @@ def sequential_matcher(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str
                "--SequentialMatching.expand_rig_images": LOOP_DETECTION})
 
 
-def view_graph_calibrator(cfg: CamerasSettings, paths: Paths,
-                          env: Mapping[str, str]) -> ColmapRun:
+def view_graph_calibrator(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str], *,
+                          second_pass: bool = False) -> ColmapRun:
     """The Calibration, on the Calibration_Copy, so the Database stays as the Match_Runs left it
-    (Req 5.1, 5.2)."""
+    (Req 5.1, 5.2). With `second_pass`, the Second_Pass's Calibration, named
+    view_graph_calibrator_second_pass, on the Second_Pass_Copy (D23)."""
+    database = paths.second_pass if second_pass else paths.calibrated
     return _colmap_run(cfg, paths, env, command="view_graph_calibrator",
-                       name="view_graph_calibrator",
-                       path_options=(("--database_path", paths.calibrated),), after={})
+                       name=_named("view_graph_calibrator", second_pass),
+                       path_options=(("--database_path", database),), after={})
 
 
 def global_mapper(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str],
-                  database: Path) -> ColmapRun:
+                  database: Path, *, second_pass: bool = False) -> ColmapRun:
     """The Global_Run on `database`, which the solve flow chooses: the Calibration_Copy for
-    RADIAL, or the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9).
+    OPENCV and RADIAL, or the Database for RADIAL_FISHEYE (Req 6.1, 6.2, O9).
 
     It reads the Colour_Picks, work/frames/images/, for the points' colours, and writes its
-    Models into colmap/global/ (Req 1.5).
+    Models into colmap/global/ (Req 1.5). With `second_pass`, it's the Second_Pass's run, named
+    global_mapper_second_pass, which writes into colmap/global_second_pass/ (D23).
     """
+    output = paths.second_global_models if second_pass else paths.global_models
     return _colmap_run(
-        cfg, paths, env, command="global_mapper", name="global_mapper",
+        cfg, paths, env, command="global_mapper", name=_named("global_mapper", second_pass),
         path_options=(("--database_path", database), ("--image_path", paths.frames / IMAGES),
-                      ("--output_path", paths.global_models)),
+                      ("--output_path", output)),
         after={"--GlobalMapper.keep_max_num_tracks": GLOBAL_POSITIONING_GPU,
                "--GlobalMapper.ba_min_track_length": GLOBAL_BUNDLE_ADJUSTMENT})
 
@@ -262,6 +276,11 @@ def image_undistorter_standalone(cfg: CamerasSettings, paths: Paths,
         path_options=(("--image_path", paths.frames), ("--input_file", paths.mask_camera),
                       ("--output_path", paths.mask_warped)),
         after={})
+
+
+def _named(name: str, second_pass: bool) -> str:
+    """A run's name: `name`, with _second_pass after it for the Second_Pass's run (D23)."""
+    return f"{name}{SECOND_PASS_SUFFIX}" if second_pass else name
 
 
 def _colmap_run(cfg: CamerasSettings, paths: Paths, env: Mapping[str, str], *, command: str,

@@ -7,6 +7,8 @@ count from 0, and `planned` is the Preset's `steps`, the Planned_Iterations.
   sh_degree_interval Iterations and stops at MAX_SH_DEGREE.
 - means_lr_schedule (Req 4.4): the Means_LR of every Iteration from 0 to planned, falling
   exponentially from its start to means_lr_final of it. There's no torch scheduler.
+- mcmc_noise_lr (Req 4.10): the rate MCMC's step_post_backward gets, the Means_LR over the
+  Scene_Extent squared, so its position noise is the size gsplat's example gives it.
 - refine_stop (Req 4.8) and erank_start (Req 5.7): Iterations worked out from fractions of the
   Planned_Iterations, rounded with Python's round, which takes a tie to the even neighbour (A8).
 - refine_iterations: the Iterations at which gsplat 1.5.3's MCMCStrategy relocates and adds
@@ -18,7 +20,7 @@ count from 0, and `planned` is the Preset's `steps`, the Planned_Iterations.
 - The Loss_Table's names and weight settings (depth-priors spec, Req 13.1, 13.13): SPLAT_TERMS,
   PRIOR_TERMS and TERM_WEIGHTS, which gpu.py's tables of term functions follow.
 - depth_normal_start and normal_on (depth-priors spec, Req 13.6, 13.11): when the depth_normal,
-  normal_consistency and normal Loss_Terms are on.
+  normal_consistency and normal Loss_Terms are on. normal_consistency needs both.
 - active_terms (depth-priors spec, Req 13.15): the names of the Loss_Terms an Iteration works
   out, in Loss_Table order. With no Prior_Set it's the splat-training rule (Req 13.13, 13.18).
 
@@ -77,6 +79,20 @@ def means_lr_schedule(start: float, final: float, planned: int) -> tuple[float, 
     return tuple(itertools.accumulate((start, *between, start * final), min))
 
 
+def mcmc_noise_lr(means_lr: float, extent: float) -> float:
+    """The `lr` the Trainer gives MCMC's step_post_backward: the current Means_LR `means_lr` over
+    the Scene_Extent squared (Req 4.10).
+
+    MCMC moves each faint splat by noise of its covariance times lr times noise_lr. gsplat's
+    example trains in a world scaled to a median camera distance of 1, where the Means_LR is
+    1.6e-4 times a scene scale near 1. We train in the camera solve's own units, where the
+    Means_LR is Scene_Extent times larger and every covariance Scene_Extent² larger, so the
+    noise would be Scene_Extent³ where it should be Scene_Extent: about 60 times too strong at a
+    Scene_Extent of 7.7. Dividing by the Scene_Extent squared brings it back.
+    """
+    return means_lr / extent**2
+
+
 def depth_schedule(start: float, end: float, planned: int) -> tuple[float, ...]:
     """The Depth_Schedule of each Iteration from 0 to `planned`: planned + 1 values
     (depth-priors spec, Req 11.4, A4).
@@ -130,10 +146,10 @@ def active_terms(iteration: int, settings: TrainSettings, has_priors: bool,
     A term whose weight is 0 is never on (Req 13.14). The five splat-training terms follow that
     spec's rule as the Trainer's _loss applied it: each is on when its weight isn't 0, and erank
     only from the Erank_Start, planned from settings.steps (Req 13.13). Only with a Prior_Set,
-    `has_priors`, come the Prior_Terms: depth and normal on a Prior_View, normal on normal_on's
-    Iterations, flatten on every Iteration (A6), and depth_normal and normal_consistency on a
-    Prior_View from the Depth_Normal_Start. So a Training_Image with no Prior gets only the five
-    splat-training terms and flatten (Req 13.12).
+    `has_priors`, come the Prior_Terms, each only on a Prior_View: depth and flatten on every
+    one (A6), normal on normal_on's Iterations, depth_normal from the Depth_Normal_Start, and
+    normal_consistency on normal_on's Iterations from the Depth_Normal_Start. So a
+    Training_Image with no Prior gets only the five splat-training terms (Req 13.12).
     """
     rules = _splat_rules(iteration, settings)
     names = SPLAT_TERMS
@@ -151,15 +167,17 @@ def _splat_rules(iteration: int, settings: TrainSettings) -> dict[str, bool]:
 
 def _prior_rules(iteration: int, settings: TrainSettings,
                  view_has_prior: bool) -> dict[str, bool]:
-    """The Iteration rule of each Prior_Term (depth-priors spec, Req 13.5–13.10, 13.12)."""
+    """The Iteration rule of each Prior_Term (depth-priors spec, Req 13.5–13.10, 13.12), as the
+    reference run of IMG_0653 ran them: every one only on a Prior_View, and normal_consistency
+    only on the Iterations that render the normals, normal's, from the Depth_Normal_Start."""
     from_start = iteration >= depth_normal_start(settings.steps,
                                                  settings.depth_normal_start_fraction)
+    normals = normal_on(iteration, settings.normal_start_step, settings.normal_every)
     return {"depth": view_has_prior,
-            "normal": view_has_prior and normal_on(iteration, settings.normal_start_step,
-                                                   settings.normal_every),
-            "flatten": True,
+            "normal": view_has_prior and normals,
+            "flatten": view_has_prior,
             "depth_normal": view_has_prior and from_start,
-            "normal_consistency": view_has_prior and from_start}
+            "normal_consistency": view_has_prior and from_start and normals}
 
 
 def _weighted(name: str, settings: TrainSettings) -> bool:

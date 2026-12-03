@@ -8,6 +8,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 import cloud.start
 from app import website_start
@@ -210,6 +212,143 @@ def test_another_launch_error_keeps_the_reservation_and_says_unknown(deps) -> No
     assert job_item(deps, started.job_id)["launch"] == "unknown"
     assert job_item(deps, started.job_id)["state"] == "held" and total(deps) == 515
     assert ops(deps).count("run_instances") == 1
+
+
+# Our sample video: copied inside S3 into the new job, through the same checks and limits.
+
+SAMPLE = "samples/IMG_0653-no-audio.mov"
+
+
+def seed_sample(deps, data: bytes | None = None) -> bytes:
+    data = mp4(12) if data is None else data
+    deps.aws.objects[SAMPLE] = data
+    return data
+
+
+def refused_sample(deps, preset: object = "fast") -> PublicRefusal:
+    with pytest.raises(PublicRefusal) as caught:
+        website_start.start_sample(deps, SESSION, preset, deps.clock())
+    return caught.value
+
+
+def test_a_sample_start_reserves_then_asks_the_spend_guard_then_copies_the_sample(deps, tmp_path) -> None:
+    assert deps.website.sample_video_key == SAMPLE
+    data = seed_sample(deps)
+    started = website_start.start_sample(deps, SESSION, "fast", deps.clock())
+    assert started.outcome == "launched"
+    calls = ops(deps)
+    order = [calls.index(op) for op in ("table_transact", "check_spend", "s3_copy", "s3_upload",
+                                        "run_instances")]
+    assert order == sorted(order)
+    prefix = f"jobs/{started.job_id}/input"
+    assert deps.aws.objects[f"{prefix}/video.mov"] == data
+    assert deps.aws.objects[SAMPLE] == data                     # the sample stays
+    item = job_item(deps, started.job_id)
+    assert item["source"] == "sample" and "upload" not in item
+    assert (item["state"], item["launch"]) == ("held", "launched") and total(deps) == 515
+    folder = tmp_path / "jobs" / started.job_id / "input"
+    folder.mkdir(parents=True)
+    (folder / "job.json").write_bytes(deps.aws.objects[f"{prefix}/job.json"])
+    (folder / "video.mov").write_bytes(data)
+    record = open_job(started.job_id, load_config()).record
+    assert (record.preset, record.source_name, record.video_seconds) == (
+        "fast", "IMG_0653-no-audio.mov", 12.0)
+
+
+def test_no_sample_key_or_no_sample_in_the_bucket_starts_nothing(deps) -> None:
+    from dataclasses import replace
+    assert refused_sample(deps).kind == "no_sample"             # nothing in the bucket yet
+    seed_sample(deps)
+    deps.website = replace(deps.website, sample_video_key="")
+    refusal = refused_sample(deps)
+    assert refusal.kind == "no_sample" and refusal.message == website_start.NO_SAMPLE
+    assert "table_transact" not in ops(deps) and "check_spend" not in ops(deps)
+
+
+@pytest.mark.parametrize(("setup", "kind"), [
+    (lambda d: None, "bad_request"),                            # with the preset "best" below
+    (lambda d: setattr(d.aws, "instances", busy_instances()), "busy"),
+    (lambda d: setattr(d.aws, "images", []), "cant_start"),
+    (lambda d: d.aws.items.__setitem__(("limits", "total"),
+                                       {"pk": "limits", "sk": "total", "cents": 49999}), "limit"),
+])
+def test_sample_refusals_before_the_reservation_take_nothing(deps, setup, kind) -> None:
+    seed_sample(deps)
+    setup(deps)
+    refusal = refused_sample(deps, "best" if kind == "bad_request" else "fast")
+    assert refusal.kind == kind
+    assert "table_transact" not in ops(deps) and "s3_copy" not in ops(deps)
+
+
+def test_a_sample_too_short_is_refused_by_the_video_check(deps) -> None:
+    seed_sample(deps, mp4(2))
+    assert refused_sample(deps).kind == "video" and "table_transact" not in ops(deps)
+
+
+def sample_given_back(deps) -> None:
+    assert total(deps) == 0
+    jobs = [item for (pk, sk), item in deps.aws.items.items() if sk.startswith("job#")]
+    assert len(jobs) == 1 and jobs[0]["state"] == "released"
+
+
+def test_a_spend_guard_refusal_gives_the_sample_reservation_back(deps) -> None:
+    seed_sample(deps)
+    deps.spend_refused = True
+    assert refused_sample(deps).message == website_start.CANT_START
+    assert "s3_copy" not in ops(deps) and "run_instances" not in ops(deps)
+    sample_given_back(deps)
+
+
+def test_a_failed_sample_copy_gives_back(deps) -> None:
+    seed_sample(deps)
+    deps.aws.copy_failures.add(SAMPLE)
+    assert refused_sample(deps).message == website_start.COPY_FAILED
+    assert "run_instances" not in ops(deps)
+    sample_given_back(deps)
+
+
+# Feature: judging-release, Property 5: a sample start holds one Reservation or changes nothing
+
+def counters(deps) -> dict:
+    from app.limits import day_key, utc_day
+    day = day_key(utc_day(deps.clock()))
+    return {name: dict(deps.aws.items.get((key.pk, key.sk), {})) for name, key in
+            (("day", day), ("total", TOTAL))}
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(preset=st.sampled_from(["fast", "default", "quality", "best", 3]),
+       day_jobs=st.integers(0, 10), day_cents=st.integers(0, 5200),
+       total_cents=st.integers(0, 50000), sample_there=st.booleans())
+def test_property_5_a_sample_start_holds_one_reservation_or_changes_nothing(
+        preset, day_jobs, day_cents, total_cents, sample_there) -> None:
+    import tempfile
+    from unittest.mock import patch
+
+    from app.limits import day_key, utc_day
+    deps = website(Path(tempfile.mkdtemp(prefix="voxelis-p5-")))
+    day = day_key(utc_day(deps.clock()))
+    deps.aws.items[(day.pk, day.sk)] = {"pk": day.pk, "sk": day.sk, "jobs": day_jobs,
+                                        "cents": day_cents}
+    deps.aws.items[(TOTAL.pk, TOTAL.sk)] = {"pk": TOTAL.pk, "sk": TOTAL.sk, "cents": total_cents}
+    if sample_there:
+        seed_sample(deps)
+    before = counters(deps)
+    with patch.object(cloud.start, "check_spend", lambda **kwargs: None):
+        try:
+            started = website_start.start_sample(deps, SESSION, preset, deps.clock())
+        except PublicRefusal:
+            assert counters(deps) == before
+            assert not [sk for (pk, sk), item in deps.aws.items.items()
+                        if sk.startswith("job#") and item.get("state") == "held"]
+            return
+    held = [item for (pk, sk), item in deps.aws.items.items()
+            if sk.startswith("job#") and item.get("state") == "held"]
+    assert len(held) == 1 and held[0]["sk"] == f"job#{started.job_id}"
+    cents = held[0]["cents"]
+    after = counters(deps)
+    assert after["day"]["jobs"] == day_jobs + 1 and after["day"]["cents"] == day_cents + cents
+    assert after["total"]["cents"] == total_cents + cents
 
 
 def test_another_accounts_or_an_unfinished_upload_cant_start(deps) -> None:

@@ -9,7 +9,7 @@ import re
 import pytest
 from cfnlint.decode import decode_str
 
-from tests.website_helpers import REPO_ROOT
+from tests.website_helpers import REPO_ROOT, website_config
 
 TEMPLATE_PATH = REPO_ROOT / "cloud" / "aws-setup.yaml"
 TEXT = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -21,7 +21,8 @@ WEBSITE = {"WebsiteTable": "AWS::DynamoDB::Table", "WebsiteLogGroup": "AWS::Logs
            "WebsiteUrlPermission": "AWS::Lambda::Permission",
            "WebsiteInvokePermission": "AWS::Lambda::Permission"}
 ALLOWED_ACTIONS = {
-    "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query",
+    "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
+    "dynamodb:Query",
     "logs:CreateLogStream", "logs:PutLogEvents", "cloudformation:DescribeStacks",
     "servicequotas:GetServiceQuota", "ec2:DescribeInstances", "ec2:DescribeImages",
     "ec2:DescribeSubnets", "ec2:DescribeInstanceTypeOfferings", "ec2:RunInstances",
@@ -91,6 +92,8 @@ def test_the_table_the_logs_and_the_bucket_rules() -> None:
     for rule in rules.values():
         assert "AllowedHeaders" not in rule
         assert "WebsiteFunctionUrl" in json.dumps(rule["AllowedOrigins"])
+        # The custom domain's Worker passes requests on to the function URL (app/proxy.py).
+        assert website_config().site_origin in rule["AllowedOrigins"]
     for name in WEBSITE:
         tags = plain(RESOURCES[name].get("Properties", {})).get("Tags")
         if tags is not None:
@@ -104,13 +107,45 @@ def test_the_website_policy_holds_only_the_allowed_actions() -> None:
         listed = statement["Action"]
         actions.update([listed] if isinstance(listed, str) else listed)
     assert actions <= ALLOWED_ACTIONS
+    # The showcase manager's Remove deletes an entry, the website's only delete.
     for forbidden in ("Delete", "Terminate", "Stop", "CreateImage", "Deregister", "StartSession",
                       "Scan", "ConditionCheck", "iam:Get", "iam:List"):
-        assert not [a for a in actions if forbidden in a], forbidden
+        assert not [a for a in actions - {"dynamodb:DeleteItem"} if forbidden in a], forbidden
     images = next(s for s in statements() if s["Sid"] == "LaunchFromMachineImage")
     assert images["Condition"]["StringEquals"]["ec2:Owner"] == {"Ref": "AWS::AccountId"}
     assert not [s for s in statements() if s.get("Condition", {}).get("StringEquals", {})
                 .get("ec2:Owner") == "amazon"]
+
+
+def test_delete_item_reaches_only_the_website_table_as_put_item_does() -> None:
+    def holding(action: str) -> list[dict]:
+        return [s for s in statements()
+                if action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+
+    deletes, puts = holding("dynamodb:DeleteItem"), holding("dynamodb:PutItem")
+    assert len(deletes) == 1 and deletes == puts
+    assert deletes[0]["Resource"] == {"Fn::GetAtt": ["WebsiteTable", "Arn"]}
+    assert "Condition" not in deletes[0]
+
+
+def test_the_website_lists_and_reads_samples_and_nothing_more() -> None:
+    by_sid = {s["Sid"]: s for s in statements()}
+    listing = by_sid["ListSamples"]
+    assert listing["Action"] == "s3:ListBucket"
+    assert listing["Resource"] == {"Fn::GetAtt": ["JobBucket", "Arn"]}
+    assert listing["Condition"] == {"StringLike": {"s3:prefix": ["samples/*"]}}
+    reading = by_sid["ReadSamples"]
+    assert reading["Action"] == "s3:GetObject"
+    assert reading["Resource"] == {"Fn::Sub": "${JobBucket.Arn}/samples/*"}
+    sample = website_config().sample_video_key
+    assert iam_match(reading["Resource"]["Fn::Sub"].split("}/", 1)[1], sample)
+
+
+def test_the_policy_description_is_the_deployed_one() -> None:
+    # CloudFormation replaces a managed policy whose Description changes, so it stays as deployed
+    # and a permission change shows as a Modify with no replacement.
+    assert props("WebsitePolicy")["Description"].endswith(
+        "It stops, terminates, images and deletes nothing.")
 
 
 def iam_match(pattern: str, key: str) -> bool:
@@ -132,6 +167,7 @@ def write_patterns() -> list[str]:
     ("work/20261201-120000-abcdef/frames/1.jpg", False),
     ("jobs/_smoke/ami-0123456789abcdef0.json", False),
     ("website/" + "a" * 40 + ".zip", False),
+    ("samples/IMG_0653-no-audio.mov", False),
 ])
 def test_the_website_writes_never_reach_a_jobs_results(key: str, allowed: bool) -> None:
     assert any(iam_match(pattern, key) for pattern in write_patterns()) is allowed

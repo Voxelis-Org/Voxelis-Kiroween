@@ -173,8 +173,7 @@
   0%, 100% { translate: 0 0; }
   50% { translate: 0 -10px; }
 }
-/* The captions: what Wisp says, along the bottom in time with the voice, in large, plain,
-   high-contrast text for every listener. */
+/* The captions: what Wisp says, along the bottom, in large, plain, high-contrast text. */
 .smash-caption {
   position: absolute;
   z-index: 2;

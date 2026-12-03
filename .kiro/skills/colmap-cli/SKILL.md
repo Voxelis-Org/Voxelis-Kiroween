@@ -227,7 +227,7 @@ database, along with the cameras.
 | `--image_path` | required | Read recursively. Every readable image below it counts. |
 | `--camera_mode` | -1 | 1 gives every image the same camera, so one set of intrinsics. 0 is auto, 2 per folder, 3 per image. Any of them overrides the three `ImageReader.single_camera*` flags, and -1 leaves those in charge. The step passes 1. |
 | `--ImageReader.single_camera`, `--ImageReader.single_camera_per_folder`, `--ImageReader.single_camera_per_image` | 0, 0, 0 | The same choice as three flags. The FAQ uses `--ImageReader.single_camera 1`. |
-| `--ImageReader.camera_model` | `SIMPLE_RADIAL` | Starting camera model. See the cameras page. The cameras step passes `camera_model` from `[cameras]`: RADIAL, one focal length f for square pixels, or RADIAL_FISHEYE for very wide lenses. |
+| `--ImageReader.camera_model` | `SIMPLE_RADIAL` | Starting camera model. See the cameras page. The cameras step passes `camera_model` from `[cameras]`: OPENCV, with its own fx and fy, RADIAL, one focal length f for square pixels, or RADIAL_FISHEYE for very wide lenses. OPENCV is the default, as the reference solve of IMG_0653 used; a level path with no pitch or roll can't pin down its fy, so the smoke test's solve uses RADIAL. |
 | `--ImageReader.camera_params` | empty | Known intrinsics, comma-separated in the model's order. Marks the focal length as trusted. The cameras step passes it only for RADIAL_FISHEYE, with the Fisheye_Start f, cx, cy, k1, k2, which also gives the camera a focal prior. |
 | `--ImageReader.default_focal_length_factor` | 1.2 | Without EXIF or `camera_params`, the focal starts at this times the longer side, and isn't trusted. |
 | `--ImageReader.camera_mask_path` | empty | One mask for all images. Keypoints on 0 pixels are dropped. |
@@ -399,7 +399,7 @@ view graph separately by default.
 | `--GlobalMapper.ba_refine_focal_length`, `ba_refine_extra_params`, `ba_refine_principal_point` | 1, 1, 0 | What bundle adjustment may change in the cameras. |
 | `--GlobalMapper.gp_use_gpu`, `--GlobalMapper.ba_ceres_use_gpu` | 1, 1 | The step passes 0 for both. Left at 1, they log `Requested to use GPU for bundle adjustment, but COLMAP was compiled without CUDA support. Falling back to CPU-based solvers.` and run on the CPU anyway. |
 | `--GlobalMapper.num_threads` | -1 | All cores. |
-| `--GlobalMapper.random_seed` | -1 | See "Seeds" above. 0 or more also turns off a custom solver ordering in positioning, which can make it slower. |
+| `--GlobalMapper.random_seed` | -1 | See "Seeds" above. 0 or more also turns off a custom solver ordering in positioning, which can make it slower. The step passes -1, as the reference solve of IMG_0653 did. |
 
 ```text
 sparse_global/

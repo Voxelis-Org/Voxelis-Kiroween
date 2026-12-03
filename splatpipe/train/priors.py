@@ -97,10 +97,10 @@ class PriorEntry:
     name: str  # the image's name in images.bin
     quaternion: tuple[float, float, float, float]  # w x y z, exactly as images.bin gives it
     translation: tuple[float, float, float]  # exactly as images.bin gives it
-    scale: float  # the second fit's scale
-    offset: float  # the second fit's offset
+    scale: float  # the kept fit's scale
+    offset: float  # the kept fit's offset
     fit_points: int  # the first fit's points
-    kept_points: int  # the second fit's points
+    kept_points: int  # the kept fit's points: the second fit's, or every one when the first stayed
     median_error: float  # the median Relative_Depth_Error over every Fit_Point
     metres_per_unit: float  # this Frame's Metres_Per_Unit
 

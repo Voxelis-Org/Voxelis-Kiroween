@@ -1,71 +1,54 @@
 {
-  "version": 1,
-  "note": "Wisp's lines for Pumpkin smash: the text is the haunted paper's words and the subtitles, and file is its clip in this folder. scripts/make_voice.py makes the clips. A missing clip only means the words show without the voice.",
-  "voice": "Sarvam AI Bulbul v4 Flash",
-  "speaker": "girish_en_documentary",
+  "version": 2,
+  "note": "Wisp's lines for Pumpkin smash: the haunted paper's text and the subtitles. There's no recorded voice: the paper writes each line out at reading speed, with its subtitle, and the game's own sounds (the throw, the smashes, the lanterns' glass and the catches) are made in code with Web Audio.",
   "lines": [
     {
       "id": "intro_1",
-      "text": "Boo! Welcome to my haunted room. I'm Wisp.",
-      "file": "intro_1.mp3"
+      "text": "Boo! Welcome to my haunted room. I'm Wisp."
     },
     {
       "id": "intro_2",
-      "text": "These pumpkins sneak around all night, and they'll come after you.",
-      "file": "intro_2.mp3"
+      "text": "These pumpkins sneak around all night, and they'll come after you."
     },
     {
       "id": "intro_3",
-      "text": "Throw candy corn to smash them before the clock runs out.",
-      "file": "intro_3.mp3"
+      "text": "Throw candy corn to smash them before the clock runs out."
     },
     {
       "id": "intro_4",
-      "text": "Gold pumpkins give you bonus time, and glowing lanterns need two hits.",
-      "file": "intro_4.mp3"
+      "text": "Gold pumpkins give you bonus time, and glowing lanterns need two hits."
     },
     {
       "id": "intro_5",
-      "text": "Smash them quickly to build a combo, and grab a candy bowl when you run low.",
-      "file": "intro_5.mp3"
+      "text": "Smash them quickly to build a combo, and grab a candy bowl when you run low."
     },
     {
       "id": "intro_6",
-      "text": "Press Start when you're ready.",
-      "file": "intro_6.mp3"
+      "text": "Press Start when you're ready."
     },
     {
       "id": "countdown",
-      "text": "Three, two, one, go!",
-      "file": "countdown.mp3"
+      "text": "Three, two, one, go!"
     },
     {
       "id": "round_2",
-      "text": "Level two! Now they're hopping.",
-      "file": "round_2.mp3"
+      "text": "Level two! Now they're hopping."
     },
     {
       "id": "round_3",
-      "text": "Final level! Watch out for lanterns, and look for gold.",
-      "file": "round_3.mp3"
+      "text": "Final level! Watch out for lanterns, and look for gold."
     },
     {
       "id": "end_great",
-      "text": "A perfect haunt! You smashed every pumpkin in the room.",
-      "file": "end_great.mp3"
+      "text": "A perfect haunt! You smashed every pumpkin in the room."
     },
     {
       "id": "end_good",
-      "text": "Nice throwing! Those pumpkins will think twice before coming back.",
-      "file": "end_good.mp3"
+      "text": "Nice throwing! Those pumpkins will think twice before coming back."
     },
     {
       "id": "end_try",
-      "text": "The pumpkins won this round. Want another go?",
-      "file": "end_try.mp3"
+      "text": "The pumpkins won this round. Want another go?"
     }
-  ],
-  "pitch": -0.2,
-  "pace": 0.88,
-  "effect": "haunt"
+  ]
 }

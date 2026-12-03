@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 
-from tests.website_helpers import REPO_ROOT
+from tests.website_helpers import REPO_ROOT, website_config
 
-APP_URL = "https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws"
+# The app's own domain, whose Worker passes requests on to the function URL (docs/splattr.md).
+APP_URL = "https://splattr.voxelis.in"
 STAGE = (REPO_ROOT / "scripts" / "stage_site.sh").read_text(encoding="utf-8")
 VIEWER = REPO_ROOT / "app" / "viewer"
 
@@ -16,7 +17,8 @@ def redirect_rules() -> list[list[str]]:
     return [line.split() for line in text.splitlines() if line.strip()]
 
 
-def test_the_site_sends_the_app_and_the_showcase_to_the_function_url() -> None:
+def test_the_site_sends_the_app_and_the_showcase_to_the_apps_domain() -> None:
+    assert APP_URL == website_config().site_origin
     assert redirect_rules() == [
         ["/app", f"{APP_URL}/", "302"],
         ["/app/*", f"{APP_URL}/:splat", "302"],
@@ -79,17 +81,17 @@ def test_the_landing_page_has_no_inline_script_or_style_and_respects_reduced_mot
     assert 'name="viewport" content="width=device-width, initial-scale=1' in INDEX
 
 
-def test_the_game_data_and_the_voice_are_staged() -> None:
+def test_the_game_data_and_wisps_lines_are_staged_with_no_voice_clips() -> None:
     assert 'cp app/viewer/game/*.json "$out/viewer/game/"' in STAGE
     assert 'cp app/viewer/audio/lines.json "$out/viewer/audio/"' in STAGE
-    assert 'cp app/viewer/audio/*.mp3 "$out/viewer/audio/"' in STAGE
+    assert '.mp3' not in STAGE and not list((VIEWER / "audio").glob("*.mp3"))
     demo = (SITE / "demo.js").read_text(encoding="utf-8")
     assert "'/viewer/game/lantern-room.json'" in demo and (VIEWER / "game" / "lantern-room.json").is_file()
 
 
-def test_the_site_policy_lets_the_voice_play() -> None:
+def test_the_site_policy_lets_the_viewer_run_and_plays_no_media() -> None:
     headers = (REPO_ROOT / "deploy" / "cloudflare" / "_headers").read_text(encoding="utf-8")
-    assert "media-src 'self'" in headers and "worker-src blob:" in headers
+    assert "worker-src blob:" in headers and "media-src" not in headers
 
 
 def imported(module: str) -> set[str]:
