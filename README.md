@@ -48,6 +48,7 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 - [Project status](docs/status.md) and [development log](docs/devlog.md)
 - [Public demo and Cloudflare deployment](docs/public-demo.md)
 - [AWS and signed-in app operations](docs/aws-setup.md)
+- [Splattr: splattr.voxelis.in, the new look and home listings](docs/splattr.md)
 - [Kiro usage](docs/kiro-usage.md), [specs](.kiro/specs), and [third-party licences](docs/third-party-licences.md)
 
 Voxelis is released under the [MIT License](LICENSE).

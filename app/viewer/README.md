@@ -171,6 +171,10 @@ For a Done or Done with warnings Job with a Result_File, the Viewer_Slot gets th
 - The viewer draws only while it's on screen. It keeps the keyboard to itself only while it has focus, which it takes on the first tap or click.
 - A Job with no Result_File gets no viewer element, and so no viewer.
 
+### A listing's rooms
+
+A listing's page (docs/splattr.md) adds two attributes. `data-rooms` is a JSON list of `{ "name", "view" }`, each view `{ position, yaw, pitch }` in degrees as `currentView()` gives it, and becomes a **Jump to** row of buttons under the viewer that call the handle's `goToView(view)`: it stops the tour and gives the camera to the controls at that view. On the owner's page `data-rooms-url` adds a box to name the room the camera is in, which posts `{ name, view }` there with the page's CSRF token. A listing's settings set `ghosts` to false, so H and the logo taps leave haunted mode off.
+
 ## Phones
 
 - It draws with WebGL 2, with no anti-aliasing, at no more than 1.5 device pixels per CSS pixel on a touch screen (2 with a mouse), and only while it's on screen.

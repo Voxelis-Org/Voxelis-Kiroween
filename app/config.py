@@ -50,14 +50,21 @@ _WHOLE_FLOORS: dict[str, int] = {
     "showcase_fov_default": 1, "showcase_fov_max": 1, "showcase_speed_min_percent": 1,
     "showcase_speed_max_percent": 1, "showcase_max_order": 0, "showcase_layout_max_bytes": 2,
     "showcase_layout_max_spots": 1,
+    "listing_max_per_account": 1, "listing_max_rooms": 0, "listing_max_description_chars": 1,
+    "listing_max_text_chars": 1, "listing_max_price": 1, "listing_max_area_sqft": 1,
+    "listing_max_count": 1, "listing_max_floor": 0, "enquiry_max_message_chars": 1,
+    "enquiry_keep_days": 1, "enquiry_per_address_hour": 1, "enquiry_per_listing_day": 1,
 }
 _DOLLAR_KEYS = ("daily_cost_usd", "total_cost_usd")
-_TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site")
+_TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site", "site_origin",
+              "proxy_secret_sha256")
 _LIST_KEYS = ("cloudshell_modules", "showcase_owners")
 # The widest field of view a viewer may ask for, in degrees: a camera can't see half the world.
 _FOV_LIMIT = 180
 # The public site's address: https, a host, and no path, query or trailing slash.
 _SITE = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
+# A SHA-256 in lowercase hex.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 # An Account name, as app/accounts.py checks it.
 _OWNER = re.compile(r"[a-z][a-z0-9-]{0,31}")
 KEYS = frozenset(_WHOLE_FLOORS) | frozenset(_DOLLAR_KEYS) | frozenset(_TEXT_KEYS) | frozenset(_LIST_KEYS)
@@ -121,6 +128,20 @@ class WebsiteConfig:
     showcase_max_order: int
     showcase_layout_max_bytes: int
     showcase_layout_max_spots: int
+    site_origin: str
+    proxy_secret_sha256: str            # "" when no proxy is trusted
+    listing_max_per_account: int
+    listing_max_rooms: int
+    listing_max_description_chars: int
+    listing_max_text_chars: int
+    listing_max_price: int
+    listing_max_area_sqft: int
+    listing_max_count: int
+    listing_max_floor: int
+    enquiry_max_message_chars: int
+    enquiry_keep_days: int
+    enquiry_per_address_hour: int
+    enquiry_per_listing_day: int
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any], *,
@@ -146,7 +167,9 @@ class WebsiteConfig:
         return cls(stop_starting_at=_stop_time(data), daily_cost_cents=_dollars(data, "daily_cost_usd"),
                    total_cost_cents=_dollars(data, "total_cost_usd"), scrypt=scrypt,
                    cloudshell_modules=_modules(data), deploy_folder=_deploy_folder(data),
-                   showcase_owners=_owners(data), public_site=_public_site(data), **whole)
+                   showcase_owners=_owners(data), public_site=_public_site(data),
+                   site_origin=_site(data, "site_origin", "https://splattr.voxelis.in"),
+                   proxy_secret_sha256=_proxy_hash(data), **whole)
 
 
 def load_website_config(path: Path | None = None) -> WebsiteConfig:
@@ -242,10 +265,23 @@ def _owners(data: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _public_site(data: Mapping[str, Any]) -> str:
-    value = _present(data, "public_site")
+    return _site(data, "public_site", "https://kiroween.voxelis.in")
+
+
+def _site(data: Mapping[str, Any], key: str, example: str) -> str:
+    value = _present(data, key)
     if not isinstance(value, str) or not _SITE.fullmatch(value):
-        raise PipelineError("[website] public_site in config.toml must be the public site's https "
-                            f'address with no path, like "https://kiroween.voxelis.in", but it is {value!r}.')
+        raise PipelineError(f"[website] {key} in config.toml must be an https address with no path, "
+                            f'like "{example}", but it is {value!r}.')
+    return value
+
+
+def _proxy_hash(data: Mapping[str, Any]) -> str:
+    value = _present(data, "proxy_secret_sha256")
+    if not isinstance(value, str) or not (value == "" or _SHA256.fullmatch(value)):
+        raise PipelineError("[website] proxy_secret_sha256 in config.toml must be empty or the "
+                            "secret's SHA-256 as 64 lowercase hex digits. docs/splattr.md says "
+                            "how to make it.")
     return value
 
 

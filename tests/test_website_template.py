@@ -9,7 +9,7 @@ import re
 import pytest
 from cfnlint.decode import decode_str
 
-from tests.website_helpers import REPO_ROOT
+from tests.website_helpers import REPO_ROOT, website_config
 
 TEMPLATE_PATH = REPO_ROOT / "cloud" / "aws-setup.yaml"
 TEXT = TEMPLATE_PATH.read_text(encoding="utf-8")
@@ -91,6 +91,8 @@ def test_the_table_the_logs_and_the_bucket_rules() -> None:
     for rule in rules.values():
         assert "AllowedHeaders" not in rule
         assert "WebsiteFunctionUrl" in json.dumps(rule["AllowedOrigins"])
+        # The custom domain's Worker passes requests on to the function URL (app/proxy.py).
+        assert website_config().site_origin in rule["AllowedOrigins"]
     for name in WEBSITE:
         tags = plain(RESOURCES[name].get("Properties", {})).get("Tags")
         if tags is not None:

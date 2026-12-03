@@ -505,3 +505,6 @@ What the test found, and how the rules block it:
 ## 2026-11-30 · Public demo
 
 The Cloudflare site at [kiroween.voxelis.in](https://kiroween.voxelis.in/) uses the E2 Voxelis mark, a procedural splat with an authored camera path, and the same browser viewer as the AWS app. The [project status](status.md) records shipped features and tracks the wall refinement and viewer controls pull requests.
+
+## 2026-12-03 · Splattr and home listings
+The website becomes Splattr on splattr.voxelis.in, built in a normal chat with no spec: a Cloudflare Worker passes requests to the function URL, every page moves to voxelis.in's look with a signed-out landing page, and an account can turn a tour into a home listing with a public link, the rent and details in rupees and square feet, named rooms in the 3D tour, WhatsApp and call buttons and an enquiry inbox with per-address and per-listing limits. [splattr.md](splattr.md) has the setup and the design.

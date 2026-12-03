@@ -1,7 +1,7 @@
 // The Page_Script: the Start_Precheck, the part upload straight to storage, and the status
 // refresh on a Result_Page that's still starting or running, plus the small things that make the
-// pages nicer to use: the phone menu, the video drop zone, the upload percentage and the share
-// link's Copy button. Plain JavaScript, no build step, no inline handlers or styles. Every request
+// pages nicer to use: the video drop zone, the upload percentage and the share link's Copy button.
+// On a phone the header's links scroll sideways, with no menu to open. Plain JavaScript, no build step, no inline handlers or styles. Every request
 // to the website carries the CSRF_Token in X-CSRF-Token.
 'use strict';
 
@@ -9,8 +9,6 @@
   const main = document.querySelector('main');
   const tokenTag = document.querySelector('meta[name="csrf-token"]');
   const csrf = tokenTag ? tokenTag.content : '';
-  // Pages style the phone menu only once this script runs, so without it the links stay visible.
-  document.documentElement.classList.add('js');
 
   class Refusal extends Error {}
 
@@ -166,28 +164,6 @@
     show();
   }
 
-  // Under 600 pixels the nav folds behind the Menu button.
-  function menu() {
-    const button = document.querySelector('.menu-button');
-    const nav = document.getElementById('site-nav');
-    if (!button || !nav) return;
-    const set = (open) => {
-      nav.classList.toggle('open', open);
-      button.setAttribute('aria-expanded', String(open));
-    };
-    button.addEventListener('click', () => set(!nav.classList.contains('open')));
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && nav.classList.contains('open')) {
-        set(false);
-        button.focus();
-      }
-    });
-    document.addEventListener('click', (event) => {
-      if (!nav.contains(event.target) && !button.contains(event.target)) set(false);
-    });
-  }
-
-  menu();
   dropZone();
   const form = document.getElementById('start-form');
   if (form) {

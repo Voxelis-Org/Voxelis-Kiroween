@@ -16,7 +16,7 @@ import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
-import { viewerSettings } from './settings.js';
+import { checkView, viewerSettings } from './settings.js';
 import { createPumpkinSmash } from './smash.js';
 import { buildTourPath, createTour } from './tour.js';
 
@@ -131,6 +131,8 @@ function loadSplat(app, url, onProgress) {
 //   toggleTour()   plays or pauses the tour
 //   playGame()     opens Pumpkin smash, from its opening
 //   currentView()  { position, yaw, pitch } of the camera now, or null before it loads
+//   goToView(view) puts the camera at a { position, yaw, pitch } view, like a listing's room,
+//                  stopping the tour; false before the splat loads or while a game has the camera
 //   touring, hasTour, hasGame, gameOn
 export function mountViewer(container, sources, options = {}) {
     const settings = viewerSettings(options.settings ?? null);
@@ -241,9 +243,10 @@ export function mountViewer(container, sources, options = {}) {
 
     // Haunted mode works from the start, even on the loading screen.
     const taps = tapCounter();
-    // Pumpkin smash turns haunted mode off while a round runs, so H waits until it ends.
+    // Pumpkin smash turns haunted mode off while a round runs, so H waits until it ends. A
+    // listing's settings leave haunted mode out altogether.
     const toggleHaunt = () => {
-        if (!smash?.active) {
+        if (settings.ghosts && !smash?.active) {
             haunt.toggle(view);
         }
     };
@@ -705,6 +708,19 @@ export function mountViewer(container, sources, options = {}) {
         },
         currentView() {
             return view === null ? null : { position: [...view.position], yaw: view.yaw, pitch: view.pitch };
+        },
+        goToView(target) {
+            const checked = checkView(target);
+            if (checked === null || view === null || nav === null || settle() === 'borrowed') {
+                return false;
+            }
+            takeOver();
+            view.position = [...checked.position];
+            view.yaw = checked.yaw;
+            view.pitch = checked.pitch;
+            nav.attach();
+            container.focus({ preventScroll: true });
+            return true;
         },
         get touring() {
             return tour !== null && tour.playing;

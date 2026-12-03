@@ -13,6 +13,11 @@ token gets the 404 page with no Stack lookup and no link.
 A public route runs with no Session too, and is GET only: the public showcase. It shows only a
 shown Showcase_Entry whose Job finished with a clean.sog, and its scene files are redirects to
 presigned links, never bytes in the answer.
+
+A listing route runs with no Session too: a listing's public page, its viewer files and its
+enquiry form. Its listing ID is its key, and a malformed, unknown or removed ID gets the 404 page.
+Its one POST, the enquiry, gets the origin check but no CSRF_Token, since no Session rides on it,
+and is held to the enquiry limits instead.
 """
 
 from __future__ import annotations
@@ -23,8 +28,9 @@ import json
 import re
 import time
 import zlib
+from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -34,7 +40,7 @@ from splatpipe.config import PRESETS
 from splatpipe.errors import PipelineError
 from splatpipe.jobs import check_job_id
 
-from app import pages, sessions, shares, uploads, website_start
+from app import listings, pages, proxy, sessions, shares, uploads, website_start
 from app.errors import (BAD_REQUEST, FORBIDDEN, NOT_FOUND, SERVER, TOO_LARGE, PublicRefusal,
                         bad_request, not_found)
 from app.limits import is_stopped, stop_line
@@ -71,8 +77,10 @@ STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; char
 _PACKED = (".mp3",)
 OPEN_STATIC = {
     "/static/style.css": "style.css",
+    "/static/public.js": "public.js",
     "/favicon.ico": "favicon.ico",
     "/voxelis.svg": "voxelis.svg",
+    "/splattr.svg": "splattr.svg",
 }
 VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js", "controls.js",
                 "navigate.js", "tour.js", "haunt.js", "loading.js", "smash.js", "smash-play.js",
@@ -102,14 +110,14 @@ class Ctx:
 class Route:
     method: str
     pattern: re.Pattern[str]
-    kind: str                     # "open", "shared", "public", "page" or "script"
+    kind: str                     # "open", "shared", "public", "listing", "page" or "script"
     name: str
     run: Callable[[Ctx], Response]
 
 
 def handle(event: Mapping[str, Any], deps: Deps, now: datetime) -> dict[str, Any]:
     started = time.perf_counter()
-    request = parse_event(event)
+    request = proxy.through_proxy(parse_event(event), deps.website)
     route, params = find_route(request.method, request.path)
     kind = route.kind if route else ("script" if request.path.startswith("/api/") else "page")
     name = route.name if route else "unknown"
@@ -129,7 +137,8 @@ def _answer(ctx: Ctx, route: Route | None, kind: str, event: Mapping[str, Any]) 
             if ctx.session is None:
                 return _signed_out(kind)
             _try_stack(deps)
-        if kind != "shared" and body_size(event) > deps.website.max_body_bytes:
+        # Shared and public routes are GET only and never read a body.
+        if kind not in ("shared", "public") and body_size(event) > deps.website.max_body_bytes:
             raise PublicRefusal(TOO_LARGE, "too_large", "That request is too large.")
         if route is None:
             raise not_found()
@@ -199,12 +208,12 @@ def check_csrf(ctx: Ctx, kind: str, route: Route) -> None:
     origin = request.headers.get("origin")
     site = request.headers.get("sec-fetch-site")
     refusal = PublicRefusal(FORBIDDEN, "csrf", sessions.CSRF_MESSAGE)
-    if origin is not None and origin != f"https://{request.host}":
+    if origin is not None and origin not in proxy.allowed_origins(request, ctx.deps.website):
         raise refusal
     if site is not None and site not in ("same-origin", "none"):
         raise refusal
-    if kind == "open":
-        return       # the sign-in form checks its own double-submit token
+    if kind in ("open", "listing"):
+        return       # the sign-in form checks its own token; an enquiry has no Session to ride
     assert ctx.session is not None
     given = (request.headers.get("x-csrf-token") if kind == "script"
              else sessions.form(request).get("csrf"))
@@ -264,7 +273,8 @@ def csp(deps: Deps, *, viewer: bool, signed_in: bool) -> str:
 
 def to_lambda(response: Response, ctx: Ctx, kind: str) -> dict[str, Any]:
     headers = {"Content-Type": response.content_type, **response.headers}
-    signed_in = ctx.session is not None or (kind in ("shared", "public") and ctx.viewer_page)
+    signed_in = ctx.session is not None or (kind in ("shared", "public", "listing")
+                                            and ctx.viewer_page)
     headers["Content-Security-Policy"] = csp(ctx.deps, viewer=ctx.viewer_page, signed_in=signed_in)
     headers["X-Content-Type-Options"] = "nosniff"
     # same-origin, never no-referrer: under no-referrer a browser posts forms with Origin: null,
@@ -360,7 +370,14 @@ def signout(ctx: Ctx) -> Response:
 # The pages
 
 def home(ctx: Ctx) -> Response:
-    return sessions.redirect("/jobs")
+    """The job list for a signed-in Account, else the landing page with a few showcase rooms."""
+    if sessions.current(ctx.request, ctx.deps, ctx.now) is not None:
+        return sessions.redirect("/jobs")
+    try:
+        entries = [(entry.job_id, entry.title) for entry in shown_entries(ctx.deps.aws)][:3]
+    except CloudError:
+        entries = []
+    return html_response(pages.landing_page(entries))
 
 
 def jobs_page(ctx: Ctx) -> Response:
@@ -427,7 +444,8 @@ def result(ctx: Ctx, share: pages.ShareState | None = None) -> Response:
                                             use_view_url=use_view), download=True,
                              share=share if held is not None and finished else None,
                              showcase_line=licence_line(shown) if shown else None,
-                             title=shown.title if shown else None)
+                             title=shown.title if shown else None,
+                             listing=held is not None and view.status not in ("failed", "ended"))
     return html_response(page)
 
 
@@ -459,7 +477,7 @@ def _owned_finished(ctx: Ctx) -> tuple[str, Mapping[str, Any]]:
 def share_make(ctx: Ctx) -> Response:
     job_id, held = _owned_finished(ctx)
     token = shares.make_link(ctx.deps, _session(ctx), job_id, held, ctx.now)
-    link = f"https://{ctx.request.host}/shared/{token}"
+    link = f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
     return result(ctx, pages.ShareState(on=True, new_link=link))
 
 
@@ -651,6 +669,222 @@ def showcase_static(ctx: Ctx) -> Response:
     return viewer_static(ctx, "public")
 
 
+# Listings: the owner's pages. The handler has already checked the Session and, on a POST, the
+# CSRF_Token; each route reads only the Account's own listing.
+
+def _listing_link(ctx: Ctx, listing_id: str) -> str:
+    return f"{proxy.own_origin(ctx.request, ctx.deps.website)}/l/{listing_id}"
+
+
+def _listing_viewer(ctx: Ctx, listing: listings.Listing, view: JobView, base: str, *,
+                    owner: bool) -> pages.Viewer | None:
+    wc = ctx.deps.website
+    viewer = _viewer(ctx, view, base, settings=settings_text(listings.viewer_settings(listing, wc)),
+                     use_view_url=f"/api/listings/{listing.listing_id}/view" if owner else None)
+    if viewer is None:
+        return None
+    rooms = [{"name": room.name, "view": dict(room.view)} for room in listing.rooms]
+    return replace(viewer, rooms=json.dumps(rooms) if rooms else None,
+                   rooms_url=f"/api/listings/{listing.listing_id}/rooms" if owner else None)
+
+
+def listings_list(ctx: Ctx) -> Response:
+    deps, session = ctx.deps, _session(ctx)
+    owned = listings.list_owned(deps, session.account)
+    new = Counter(enquiry.listing_id for enquiry in
+                  listings.list_enquiries(deps, session.account, ctx.now) if enquiry.state == "new")
+    rows = [(listing, _listing_link(ctx, listing.listing_id), new[listing.listing_id])
+            for listing in owned]
+    return html_response(pages.listings_page(rows, csrf=session.csrf,
+                                             made=ctx.request.query.get("made")))
+
+
+def _new_form(ctx: Ctx, values: Mapping[str, str] | None = None, error: str | None = None,
+              status: int = OK) -> Response:
+    deps, session = ctx.deps, _session(ctx)
+    stack_for(deps)
+    jobs = list_jobs(deps.aws, session.account, deps.config, deps.website, ctx.now)
+    jobs = [job for job in jobs if job.status not in ("failed", "ended")]
+    page = pages.listing_new_page(jobs, csrf=session.csrf, wc=deps.website,
+                                  job_id=ctx.request.query.get("job"), values=values, error=error)
+    return html_response(page, status)
+
+
+def listing_new(ctx: Ctx) -> Response:
+    return _new_form(ctx)
+
+
+def listing_create(ctx: Ctx) -> Response:
+    deps, session = ctx.deps, _session(ctx)
+    fields = sessions.form(ctx.request)
+    try:
+        job_id = check_job_id(fields.get("job_id", "").strip())
+        held, _ = may_see(deps.aws, session.account, job_id)
+    except PipelineError:
+        held = None
+    if held is None:
+        return _new_form(ctx, fields, "Pick one of your own tours.", BAD_REQUEST)
+    try:
+        details = listings.check_details(fields, deps.website)
+    except listings.ListingError as error:
+        return _new_form(ctx, fields, str(error), BAD_REQUEST)
+    listing = listings.create(deps, session.account, job_id, details, ctx.now)
+    return sessions.redirect(f"/listings/{listing.listing_id}?made=1")
+
+
+_NOTICES = {"made": "Your listing is live. Copy its link and send it to anyone.",
+            "saved": "Saved.", "room": "Room removed.", "view": "The tour starts at its first "
+            "camera again."}
+
+
+def _owned_listing(ctx: Ctx) -> listings.Listing:
+    return listings.owned(ctx.deps, _session(ctx).account, ctx.params["listing_id"])
+
+
+def listing_manage(ctx: Ctx, values: Mapping[str, str] | None = None, error: str | None = None,
+                   status: int = OK) -> Response:
+    deps, session = ctx.deps, _session(ctx)
+    listing = _owned_listing(ctx)
+    stack_for(deps)
+    view = job_view(deps.aws, listing.job_id, None, deps.config, deps.website, ctx.now,
+                    timings=False)
+    new = sum(1 for enquiry in listings.list_enquiries(deps, session.account, ctx.now)
+              if enquiry.listing_id == listing.listing_id and enquiry.state == "new")
+    notice = next((text for flag, text in _NOTICES.items() if flag in ctx.request.query), None)
+    page = pages.listing_manage_page(
+        listing, csrf=session.csrf, wc=deps.website, link=_listing_link(ctx, listing.listing_id),
+        view=view, viewer=_listing_viewer(ctx, listing, view, "/viewer", owner=True),
+        new_enquiries=new, values=values, error=error, notice=None if error else notice)
+    return html_response(page, status)
+
+
+def listing_save(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    fields = sessions.form(ctx.request)
+    try:
+        details = listings.check_details(fields, ctx.deps.website)
+    except listings.ListingError as error:
+        return listing_manage(ctx, fields, str(error), BAD_REQUEST)
+    listings.save_details(ctx.deps, listing, details, ctx.now)
+    return sessions.redirect(f"/listings/{listing.listing_id}?saved=1")
+
+
+def listing_state(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    state = sessions.form(ctx.request).get("state", "")
+    listings.set_state(ctx.deps, listing, state, ctx.now)
+    if state == "removed":
+        return sessions.redirect("/listings")
+    return sessions.redirect(f"/listings/{listing.listing_id}")
+
+
+def listing_room_remove(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    index = _whole_field(sessions.form(ctx.request), "room")
+    listings.remove_room(ctx.deps, listing, index, ctx.now)
+    return sessions.redirect(f"/listings/{listing.listing_id}?room=1#viewer-slot")
+
+
+def listing_view_clear(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    listings.clear_start_view(ctx.deps, listing, ctx.now)
+    return sessions.redirect(f"/listings/{listing.listing_id}?view=1#viewer-slot")
+
+
+def api_listing_room(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    room = listings.add_room(ctx.deps, listing, _json(ctx), ctx.now)
+    return json_response(OK, {"ok": True, "name": room.name})
+
+
+def api_listing_view(ctx: Ctx) -> Response:
+    listing = _owned_listing(ctx)
+    listings.set_start_view(ctx.deps, listing, _json(ctx), ctx.now)
+    return json_response(OK, {"ok": True})
+
+
+def enquiries_list(ctx: Ctx) -> Response:
+    deps, session = ctx.deps, _session(ctx)
+    titles = {listing.listing_id: listing.details.title
+              for listing in listings.list_owned(deps, session.account)}
+    found = listings.list_enquiries(deps, session.account, ctx.now)
+    return html_response(pages.enquiries_page(found, titles, csrf=session.csrf,
+                                              keep_days=deps.website.enquiry_keep_days))
+
+
+def enquiry_mark(ctx: Ctx) -> Response:
+    state = sessions.form(ctx.request).get("state", "")
+    listings.mark_enquiry(ctx.deps, _session(ctx).account, ctx.params["enquiry_id"], state)
+    return sessions.redirect("/enquiries")
+
+
+# Listings: the public routes. A listing ID is the key; anything but a live or paused listing is
+# the same 404 as a page that doesn't exist, and a paused one shows only that it's unavailable.
+
+def _live_listing(ctx: Ctx) -> listings.Listing:
+    listing = listings.find(ctx.deps, ctx.params["listing_id"])
+    if listing is None:
+        raise not_found()
+    return listing
+
+
+def _listing_page(ctx: Ctx, listing: listings.Listing, *, values: Mapping[str, str] | None = None,
+                  error: str | None = None, status: int = OK) -> Response:
+    deps = ctx.deps
+    stack_for(deps)
+    view = job_view(deps.aws, listing.job_id, None, deps.config, deps.website, ctx.now,
+                    timings=False)
+    viewer = _listing_viewer(ctx, listing, view, f"/l/{listing.listing_id}/viewer", owner=False)
+    tour_state = "ready" if viewer else ("making" if view.status in ("starting", "running")
+                                         else "none")
+    page = pages.listing_public_page(listing, link=_listing_link(ctx, listing.listing_id),
+                                     viewer=viewer, tour_state=tour_state, wc=deps.website,
+                                     today=ctx.now.date(), sent="sent" in ctx.request.query,
+                                     error=error, values=values)
+    response = html_response(page, status)
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
+
+
+def listing_public(ctx: Ctx) -> Response:
+    listing = _live_listing(ctx)
+    if listing.state != "live":
+        response = html_response(pages.listing_gone_page())
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+    if "sent" not in ctx.request.query:
+        listings.count_view(ctx.deps, listing)
+    return _listing_page(ctx, listing)
+
+
+def listing_enquire(ctx: Ctx) -> Response:
+    deps = ctx.deps
+    listing = _live_listing(ctx)
+    if listing.state != "live":
+        raise not_found()
+    fields = sessions.form(ctx.request)
+    sent = sessions.redirect(f"/l/{listing.listing_id}?sent=1#contact")
+    if fields.get("website"):
+        return sent          # the hidden field only a robot fills: it looks sent, and isn't
+    try:
+        enquiry = listings.check_enquiry(fields, listing.listing_id, deps.website, ctx.now,
+                                         deps.random.token_bytes(4).hex())
+        listings.record_enquiry(deps, listing, enquiry, ctx.request.source_ip, ctx.now)
+    except listings.ListingError as error:
+        return _listing_page(ctx, listing, values=fields, error=str(error), status=BAD_REQUEST)
+    except PublicRefusal as refusal:
+        return _listing_page(ctx, listing, values=fields, error=refusal.message,
+                             status=refusal.status)
+    return sent
+
+
+def listing_static(ctx: Ctx) -> Response:
+    listing = _live_listing(ctx)
+    if listing.state != "live":
+        raise not_found()
+    return viewer_static(ctx, "public")
+
+
 # The shared routes
 
 def shared_page(ctx: Ctx) -> Response:
@@ -748,6 +982,7 @@ def _route(method: str, pattern: str, kind: str, run: Callable[[Ctx], Response])
 
 
 _JOB = r"(?P<job_id>[^/]+)"
+_LISTING = r"(?P<listing_id>[^/]+)"
 _UPLOAD = r"(?P<upload_id>[0-9a-f]{32})"
 _TOKEN = r"(?P<token>[^/]+)"
 
@@ -766,7 +1001,11 @@ ROUTES: tuple[Route, ...] = (
     _route("GET", rf"/showcase/{_JOB}/cameras\.json", "public", showcase_cameras),
     _route("GET", rf"/showcase/{_JOB}/settings\.json", "public", showcase_settings),
     _route("GET", rf"/showcase/{_JOB}/viewer/(?P<file>[A-Za-z0-9_./-]+)", "public", showcase_static),
-    _route("GET", r"/", "page", home),
+    # Listings: a listing's public page, its viewer files and its enquiry form.
+    _route("GET", rf"/l/{_LISTING}", "listing", listing_public),
+    _route("POST", rf"/l/{_LISTING}/enquire", "listing", listing_enquire),
+    _route("GET", rf"/l/{_LISTING}/viewer/(?P<file>[A-Za-z0-9_./-]+)", "listing", listing_static),
+    _route("GET", r"/", "open", home),
     _route("GET", r"/jobs", "page", jobs_page),
     _route("GET", r"/start", "page", start_get),
     _route("GET", rf"/jobs/{_JOB}", "page", result),
@@ -777,6 +1016,16 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/owner/showcase", "page", owner_add),
     _route("POST", rf"/owner/showcase/{_JOB}", "page", owner_save),
     _route("POST", rf"/owner/showcase/{_JOB}/remove", "page", owner_remove),
+    _route("GET", r"/listings", "page", listings_list),
+    _route("GET", r"/listings/new", "page", listing_new),
+    _route("POST", r"/listings", "page", listing_create),
+    _route("GET", rf"/listings/{_LISTING}", "page", listing_manage),
+    _route("POST", rf"/listings/{_LISTING}", "page", listing_save),
+    _route("POST", rf"/listings/{_LISTING}/state", "page", listing_state),
+    _route("POST", rf"/listings/{_LISTING}/rooms/remove", "page", listing_room_remove),
+    _route("POST", rf"/listings/{_LISTING}/start-view/clear", "page", listing_view_clear),
+    _route("GET", r"/enquiries", "page", enquiries_list),
+    _route("POST", r"/enquiries/(?P<enquiry_id>[^/]+)", "page", enquiry_mark),
     _route("GET", r"/static/app\.js", "page", page_static),
     _route("GET", r"/viewer/(?P<file>[A-Za-z0-9_./-]+)", "page", viewer_static),
     _route("POST", r"/signout", "page", signout),
@@ -788,6 +1037,8 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/api/jobs", "script", api_start),
     _route("GET", rf"/api/jobs/{_JOB}/status", "script", api_status),
     _route("POST", rf"/api/showcase/{_JOB}/view", "script", api_use_view),
+    _route("POST", rf"/api/listings/{_LISTING}/rooms", "script", api_listing_room),
+    _route("POST", rf"/api/listings/{_LISTING}/view", "script", api_listing_view),
 )
 
 

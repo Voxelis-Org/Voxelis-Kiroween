@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
     MAX_HORIZONTAL_FOV, MIN_HORIZONTAL_FOV, clampHorizontalFov, pictureHorizontalFov, verticalFov,
 } from '../../app/viewer/cameras.js';
-import { DEFAULTS, MAX_SPEED, MIN_SPEED, viewerSettings } from '../../app/viewer/settings.js';
+import { DEFAULTS, MAX_SPEED, MIN_SPEED, checkView, viewerSettings } from '../../app/viewer/settings.js';
 import { IDLE_MS, fullscreenApi, helpLines, idleClock, stageKey } from '../../app/viewer/stage-controls.js';
 
 const CLOSE = 1e-9;
@@ -41,7 +41,8 @@ test("a showcase entry's settings come from settings.json and are clamped", () =
     });
     assert.deepEqual(settings, {
         fov: 100, startView: { position: [1, 2, 3], yaw: 30, pitch: -20 }, fullscreen: false,
-        tour: false, haunted: true, moveSpeed: 1.5, smash: false, layout: { pumpkins: [] },
+        tour: false, haunted: true, ghosts: true, moveSpeed: 1.5, smash: false,
+        layout: { pumpkins: [] },
     });
     const wild = viewerSettings({ fov: 400, move_speed: 9000, start_view: { position: [0, 0], yaw: 0, pitch: 0 } });
     assert.equal(wild.fov, MAX_HORIZONTAL_FOV);
@@ -52,6 +53,16 @@ test("a showcase entry's settings come from settings.json and are clamped", () =
     assert.equal(viewerSettings({ start_view: { position: [0, 0, 0], yaw: 0, pitch: 120 } }).startView.pitch, 89);
 });
 
+test("a listing's settings turn haunted mode's keys and taps off, and a room's view is checked", () => {
+    assert.equal(viewerSettings({ ghosts: false, haunted: false }).ghosts, false);
+    assert.equal(viewerSettings({ ghosts: 'no' }).ghosts, true);
+    assert.deepEqual(checkView({ position: [1, 2, 3], yaw: 45, pitch: -95 }),
+        { position: [1, 2, 3], yaw: 45, pitch: -89 });
+    for (const bad of [null, 'kitchen', { position: [1, 2], yaw: 0, pitch: 0 },
+        { position: [1, 2, Number.NaN], yaw: 0, pitch: 0 }, { position: [1, 2, 3], yaw: '0', pitch: 0 }]) {
+        assert.equal(checkView(bad), null);
+    }
+});
 test('missing or broken settings are the defaults', () => {
     for (const raw of [null, undefined, 'x', [], { fov: 'wide', tour: 'yes', layout: [1] }]) {
         assert.deepEqual(viewerSettings(raw), { ...DEFAULTS });

@@ -1,0 +1,13 @@
+{
+  // The Worker on splattr.voxelis.in, in front of the website's function URL. See docs/splattr.md.
+  "name": "splattr",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "splattr.voxelis.in", "custom_domain": true }],
+  "vars": {
+    // The stack's WebsiteUrl output, with no trailing slash.
+    "ORIGIN": "https://cgvcfmk5qpcgfvgf7go6xlkuxe0ekzlc.lambda-url.us-east-1.on.aws"
+  }
+}
