@@ -1,17 +1,20 @@
 """The site redesign spec (.kiro/specs/site-redesign): the start page's two choices and its filming
 tips, checked against the pipeline's own words, that no page of the app shows the old site's
 name or links to it, the landing page, whose every number is checked against the devlog and
-docs/pipeline.md, and the job page's one Share button, its script route and what a shared page
-never holds."""
+docs/pipeline.md, the job page's one Share button, its script route and what a shared page
+never holds, and the UI pass: the stylesheet's two scales, contrast, focus, reduced motion, and
+one primary button a page."""
 
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from app import pages
+from app.listings import Details, Enquiry, Listing, Room
 from app.showcase import FOOTAGE_LICENCES, ShowcaseEntry
 from app.statuses import JobView
 from tests.website_helpers import REPO_ROOT, website_config, website_mapping
@@ -642,3 +645,301 @@ def test_property_4_one_share_button_and_a_shared_page_gives_nothing_private_awa
                    "/signout", "private-note"):
         assert absent not in shared, absent
     assert not [link for link in links(shared) if link.startswith("/jobs") or view.job_id in link]
+
+
+# Task 5: the rest of the UI
+
+RULES = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", STYLE, flags=re.S))
+ROOT = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", STYLE[STYLE.index(":root {"):STYLE.index("}", STYLE.index(":root {"))]))
+SIZED = re.compile(r"(?<![\w-])(font-size|font|(?:row-|column-)?gap|padding(?:-(?:top|right|bottom|left))?|"
+                   r"margin(?:-(?:top|right|bottom|left))?)\s*:\s*([^;]+)")
+STEP = r"var\(--s-[1-9]\)"
+SPACE = re.compile(rf"0|auto|{STEP}|max\({STEP}, env\(safe-area-inset-(?:left|right|bottom), 0px\)\)"
+                   rf"|clamp\({STEP}, \d+vw, {STEP}\)")
+
+
+def tokens(value: str) -> list[str]:
+    """A CSS value's parts, split on the spaces outside brackets."""
+    parts, depth, now = [], 0, ""
+    for char in value.strip():
+        depth += (char == "(") - (char == ")")
+        if char == " " and depth == 0:
+            parts, now = parts + ([now] if now else []), ""
+        else:
+            now += char
+    return parts + ([now] if now else [])
+
+
+def sized() -> list[tuple[str, str, str]]:
+    """Every font, gap, padding and margin in the stylesheet, with the rule it's in."""
+    return [(selector.strip(), prop, value.strip()) for selector, body in RULES
+            for prop, value in SIZED.findall(body) if not selector.strip().startswith(":root")]
+
+
+def test_the_stylesheet_has_one_type_scale_and_one_spacing_scale() -> None:
+    text = [float(ROOT[f"--t-{n}"].removesuffix("rem")) for n in range(1, 7)]
+    assert text == sorted(set(text)) and text[0] * 16 >= 13 and text[2] == 1.0     # body is 16 px
+    for n in (1, 2, 3):
+        assert re.fullmatch(r"clamp\([\d.]+rem, [\d.]+vw, [\d.]+rem\)", ROOT[f"--t-d{n}"])
+    space = [int(ROOT[f"--s-{n}"].removesuffix("px")) for n in range(1, 10)]
+    assert space == sorted(set(space)) and space[0] == 4
+    assert all(step % 4 == 0 for step in space)                                    # a 4 px grid
+    assert "--t-7" not in ROOT and "--s-10" not in ROOT and "--t-d4" not in ROOT
+
+
+def test_every_font_size_comes_from_the_type_scale() -> None:
+    sizes = [(selector, prop, value) for selector, prop, value in sized() if prop.startswith("font")]
+    assert len(sizes) > 70                  # the parser sees them all
+    for selector, prop, value in sizes:
+        if prop == "font":
+            assert value == "inherit" or value == "var(--t-3)/1.5 var(--font)", selector
+        else:
+            assert re.fullmatch(r"var\(--t-(?:[1-6]|d[1-3])\)", value), f"{selector}: {value}"
+    assert "rem" not in "".join(value for _, _, value in sizes)
+
+
+def test_every_gap_padding_and_margin_comes_from_the_spacing_scale() -> None:
+    spaces = [(selector, prop, value) for selector, prop, value in sized() if not prop.startswith("font")]
+    assert len(spaces) > 200                # the parser sees them all
+    for selector, prop, value in spaces:
+        if prop == "gap" and value == "1px":
+            continue                    # a rule line between the cells of a facts table
+        for token in tokens(value):
+            assert SPACE.fullmatch(token), f"{selector}: {prop}: {value}"
+
+
+def luminance(colour: str) -> float:
+    channels = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(text: str, surface: str) -> float:
+    lighter, darker = sorted((luminance(ROOT[text]), luminance(ROOT[surface])), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_text_meets_aa_contrast_on_every_surface() -> None:
+    aa = 4.5
+    for surface in ("--ink", "--deep", "--raised"):
+        for text in ("--paper", "--fog", "--signal", "--success", "--warn", "--danger"):
+            assert contrast(text, surface) >= aa, f"{text} on {surface}: {contrast(text, surface):.2f}"
+    for text, surface in (("--on-signal", "--signal"), ("--on-signal", "--signal-deep"),
+                          ("--danger", "--danger-bg"), ("--ink", "--paper")):
+        assert contrast(text, surface) >= aa, f"{text} on {surface}"
+    # No text colour in the stylesheet is outside those, and nothing fades its words: opacity is
+    # for hidden inputs, a disabled button and two drawings.
+    colours = {value.strip() for _, body in RULES for value in re.findall(r"(?<![\w-])color:\s*([^;]+)", body)}
+    assert colours <= {f"var({name})" for name in ("--paper", "--fog", "--signal", "--success", "--warn",
+                                                    "--danger", "--on-signal", "--ink")} | {"inherit"}
+    assert "--dim" not in STYLE
+    faded = {selector.strip() for selector, body in RULES
+             for value in re.findall(r"(?<![\w-])opacity:\s*([\d.]+)", body) if value not in ("0", "1")}
+    assert faded == {'.btn:disabled, .btn[aria-disabled="true"]', ".card-cube", ".wisp-mascot"}
+    assert "::placeholder { color: var(--fog); opacity: 1; }" in STYLE
+
+
+def test_focus_is_visible_on_every_control() -> None:
+    assert ":focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }" in STYLE
+    # A control whose real input is hidden shows the ring on its box.
+    for box in (".seg-option", ".preset-card", ".dropzone"):
+        assert f"{box}:has(input:focus-visible) {{ outline: 2px solid var(--signal); outline-offset: 2px; }}" in STYLE
+        hidden = [body for selector, body in RULES if selector.strip().startswith(box) and "input" in selector]
+        assert any("opacity: 0" in body for body in hidden), box
+    # The only rule that drops the outline draws its own ring instead.
+    dropped = [(selector.strip(), body) for selector, body in RULES if "outline: none" in body]
+    assert [selector for selector, _ in dropped] == ["input:focus, select:focus, textarea:focus"]
+    assert "border-color: var(--signal)" in dropped[0][1] and "box-shadow: 0 0 0 3px var(--signal-ring)" in dropped[0][1]
+    # A ring inside a clipped box sits inside it.
+    assert ".tile-link:focus-visible { outline-offset: -3px; }" in STYLE
+
+
+def test_reduced_motion_stops_every_transition_and_the_smooth_scroll() -> None:
+    block = STYLE[STYLE.index("@media (prefers-reduced-motion: reduce) {"):]
+    assert "html { scroll-behavior: auto; }" in block
+    assert "*, *::before, *::after { transition: none !important; animation: none !important; }" in block
+    assert ".hero-poster:hover img { transform: none; }" in block
+    assert "scroll-behavior: smooth" in STYLE[:STYLE.index("@media (prefers-reduced-motion")]
+
+
+def test_cards_in_a_row_match_in_height_with_their_action_along_the_bottom() -> None:
+    assert ".card, .tile, .listing-card { display: flex; flex-direction: column;" in STYLE
+    assert ".card-body { display: flex; flex: 1; flex-direction: column;" in STYLE
+    for rule in (".card-action { margin-top: auto;", ".tile-go { margin-top: auto;",
+                 ".listing-card .copy-row { margin-top: auto; }", ".use-link { margin-top: auto;"):
+        assert rule in STYLE, rule
+    # No grid of cards lines its items up at the top, which would let their heights differ.
+    for selector, body in RULES:
+        if re.search(r"\.(cards|tiles|listing-cards|uses|features|steps-grid)\b", selector):
+            assert "align-items: start" not in body, selector
+
+
+DETAILS = Details(title="2 BHK apartment for rent in Indiranagar", kind="rent", property_type="apartment",
+                  price=35000, deposit=100000, maintenance=2500, bedrooms=2, bathrooms=2, balconies=1,
+                  area_sqft=1150, furnishing="semi", floor=3, total_floors=5, available_from=None,
+                  tenants="any", locality="Indiranagar", city="Bengaluru", address=None,
+                  description="Sunny corner flat.", amenities=("lift",), contact_name="Asha",
+                  contact_phone="+919876543210", contact_email="asha@example.com", show_phone=True,
+                  whatsapp=True)
+LISTING_ID = "abcdefghjk"
+
+
+def a_listing(state: str = "live", **changes) -> Listing:
+    details = Details(**{**DETAILS.__dict__, **changes})
+    return Listing(listing_id=LISTING_ID, account="judges", job_id=JOB, state=state, details=details,
+                   rooms=(Room(name="Kitchen", view={"position": [0, 0, 0], "yaw": 0, "pitch": 0}),))
+
+
+def an_enquiry(state: str = "new", phone: str | None = "+919123456780",
+               email: str | None = "p@example.com") -> Enquiry:
+    return Enquiry(enquiry_id="1764590400-00000000", listing_id=LISTING_ID, name="Priya", phone=phone,
+                   email=email, message="Is it free from January?", visit=True,
+                   visit_time="Saturday morning", state=state, created_at=1764590400)
+
+
+def listing_pages(listing: Listing, enquiries: list[Enquiry]) -> dict[str, str]:
+    """The pages a listing is on, for its owner and for a visitor."""
+    wc = website_config()
+    link = f"https://splattr.example/l/{listing.listing_id}"
+    viewer = pages.Viewer("https://bucket.example/x.sog", None)
+    return {
+        "listings": pages.listings_page([(listing, link, 1)], csrf="c"),
+        "listing, new": pages.listing_new_page([job_view()], csrf="c", wc=wc, job_id=JOB),
+        "listing, no scene": pages.listing_new_page([], csrf="c", wc=wc, job_id=None),
+        "listing, manage": pages.listing_manage_page(listing, csrf="c", wc=wc, link=link, view=job_view(),
+                                                     viewer=viewer, new_enquiries=1),
+        "listing, public": pages.listing_public_page(listing, link=link, viewer=viewer, tour_state="ready",
+                                                     wc=wc, today=date(2026, 12, 1)),
+        "enquiries": pages.enquiries_page(enquiries, {LISTING_ID: listing.details.title}, csrf="c",
+                                          keep_days=wc.enquiry_keep_days),
+    }
+
+
+def primaries(html: str) -> int:
+    """A page's primary buttons outside the phone bar."""
+    bar = re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S)
+    return (html.replace(bar.group(0), "") if bar else html).count("btn-primary")
+
+
+def test_every_page_has_at_most_one_primary_button() -> None:
+    built = {**every_page(), **listing_pages(a_listing(), [an_enquiry(), an_enquiry("done")]),
+             "listing, paused": listing_pages(a_listing("paused"), [])["listing, manage"],
+             "showcase manager, empty": pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES,
+                                                                  wc=website_config())}
+    for name, html in built.items():
+        assert primaries(html) <= 1, name
+    # The pages with one clear next thing to do have exactly one.
+    for name in ("landing", "sign-in", "jobs", "jobs, none", "start", "job", "showcase, empty",
+                 "listings", "listings, none", "listing, new", "listing, no scene", "listing, manage",
+                 "listing, public", "enquiries, none", "showcase manager"):
+        assert primaries(built[name]) == 1, name
+    assert '<a class="btn" href="/signin">Get started</a>' in built["landing"]
+
+
+def test_the_public_listings_primary_is_the_first_way_to_reach_the_lister() -> None:
+    def page(**changes) -> str:
+        return listing_pages(a_listing(**changes), [])["listing, public"]
+
+    def bar(html: str) -> str:
+        return re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S).group(0)
+
+    whatsapp = page()
+    assert re.search(r'class="btn btn-primary btn-wide" href="https://wa\.me/', whatsapp)
+    assert '<button type="submit" class="btn btn-wide">Send message</button>' in whatsapp
+    assert bar(whatsapp).count("btn-primary") == 1 and bar(whatsapp).index("btn-primary") < bar(whatsapp).index("Call")
+    call = page(whatsapp=False)
+    assert '<a class="btn btn-primary btn-wide" href="tel:+919876543210">' in call
+    assert '<a class="btn btn-primary" href="tel:+919876543210">Call</a>' in bar(call)
+    message = page(whatsapp=False, show_phone=False, contact_email=None)
+    assert '<button type="submit" class="btn btn-primary btn-wide">Send message</button>' in message
+    assert bar(message) == ('<nav class="phone-bar" aria-label="Contact">'
+                            '<a class="btn btn-primary" href="#contact">Message</a></nav>')
+    # On a phone the bar carries the primary, so the contact card's is drawn plain there.
+    assert ("@media (max-width: 979px) {\n  .contact-card .btn-primary { border-color: var(--line-strong); "
+            "background: transparent; color: var(--paper); }") in STYLE.replace("\r\n", "\n")
+    assert "@media (min-width: 980px) { .phone-bar { display: none; }" in STYLE
+
+
+def test_every_list_has_a_real_empty_state() -> None:
+    wc = website_config()
+    empties = {
+        "jobs": pages.job_list_page([], csrf="c"),
+        "listings": pages.listings_page([], csrf="c"),
+        "listing, no scene": pages.listing_new_page([], csrf="c", wc=wc, job_id=None),
+        "enquiries": pages.enquiries_page([], {}, csrf="c", keep_days=wc.enquiry_keep_days),
+        "showcase": pages.public_showcase_page([]),
+        "showcase manager": pages.owner_showcase_page([], csrf="c", licences=FOOTAGE_LICENCES, wc=wc),
+    }
+    for name, html in empties.items():
+        box = html[html.index('<div class="empty'):]
+        box = box[:box.index("</div></div>") if "empty-actions" in box else box.index("</div>")]
+        assert '<span class="empty-mark" aria-hidden="true">' in box, name
+        assert re.search(r"<p><strong>[^<]+\.</strong> [^<]+\.</p>", box), name      # what's missing, then what to do
+        # The way forward is the page's one primary button; the manager's is its Add form above.
+        assert box.count("btn-primary") == (0 if name == "showcase manager" else 1), name
+        assert primaries(html) == 1, name
+    assert "Lantern Room" not in empties["showcase manager"]
+    assert "the public showcase says no rooms are shown yet" in empties["showcase manager"]
+    # A listing with no rooms and a showcase entry with no tour stops say so in a line.
+    bare = Listing(listing_id=LISTING_ID, account="judges", job_id=JOB, state="live", details=DETAILS)
+    manage = pages.listing_manage_page(bare, csrf="c", wc=wc, link="https://s/l/x", view=job_view(),
+                                       viewer=pages.Viewer("https://b/x.sog", None), new_enquiries=0)
+    assert "No rooms yet." in manage
+    assert "No tour stops yet" in every_page()["showcase manager"]
+
+
+def test_forms_line_up_on_one_grid_and_every_label_has_its_control() -> None:
+    built = {**every_page(), **listing_pages(a_listing(), [an_enquiry()])}
+    for name, html in built.items():
+        ids = set(re.findall(r'\bid="([^"]+)"', html))
+        for wanted in re.findall(r'<label[^>]*\bfor="([^"]+)"', html):
+            assert wanted in ids, f"{name}: a label for {wanted} with no control"
+    manager = built["showcase manager"]
+    assert manager.count('class="owner-form"') == 2 and 'class="stack"' not in manager
+    assert manager.count('<div class="form-grid">') == 2 and manager.count('<div class="form-grid three">') == 1
+    three = manager[manager.index('<div class="form-grid three">'):]
+    assert three[:three.index("</div></div>")].count('<div class="field">') == 3
+    assert "@media (min-width: 640px) { .form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); } }" in STYLE
+    # Inputs, selects and buttons share one height, and a legend sits under its section's rule.
+    control = next(body for selector, body in RULES if selector.strip() == "input, select, textarea")
+    button = next(body for selector, body in RULES if selector.strip() == ".btn")
+    assert "min-height: 44px;" in control and "min-height: 44px;" in button
+    assert "legend { float: left; width: 100%;" in STYLE and "legend + * { clear: both; }" in STYLE
+
+
+# Feature: site-redesign, Property 5: for any jobs, listings and enquiries, every page has at most
+# one Primary button outside the phone bar
+
+statuses = st.sampled_from(["done", "done_with_warnings", "running", "starting", "failed", "ended"])
+views = st.lists(st.builds(lambda job, status: job_view(
+    job_id=job, status=status, result_file="clean.sog" if status.startswith("done") else None),
+    job_ids, statuses), max_size=4, unique_by=lambda view: view.job_id)
+listing_changes = st.fixed_dictionaries({
+    "kind": st.sampled_from(["rent", "sale"]), "whatsapp": st.booleans(), "show_phone": st.booleans(),
+    "contact_phone": st.sampled_from([None, "+919876543210"]),
+    "contact_email": st.sampled_from([None, "asha@example.com"]), "title": titles})
+enquiry_lists = st.lists(st.builds(an_enquiry, st.sampled_from(["new", "done"]),
+                                   st.sampled_from([None, "+919123456780"]),
+                                   st.sampled_from([None, "p@example.com"])), max_size=4)
+
+
+@settings(max_examples=100, deadline=None)
+@given(views, st.lists(st.tuples(st.sampled_from(["live", "paused"]), listing_changes), max_size=3),
+       enquiry_lists, st.booleans())
+def test_property_5_every_page_has_at_most_one_primary_button(jobs, listed, enquiries, owner) -> None:
+    wc = website_config()
+    built = [pages.job_list_page(jobs, csrf="c", owner=owner),
+             pages.listing_new_page(jobs, csrf="c", wc=wc, job_id=jobs[0].job_id if jobs else None),
+             pages.enquiries_page(enquiries, {}, csrf="c", keep_days=wc.enquiry_keep_days),
+             pages.listings_page([(a_listing(state, **changes), "https://s/l/x", len(enquiries))
+                                  for state, changes in listed], csrf="c")]
+    for view in jobs:
+        built.append(pages.result_page(view, csrf="c", poll_seconds=20, viewer=None, download=True,
+                                       share=pages.ShareState(on=owner) if view.result_file else None,
+                                       listing=view.status not in ("failed", "ended")))
+    for state, changes in listed:
+        built += list(listing_pages(a_listing(state, **changes), enquiries).values())
+    for html in built:
+        assert primaries(html) <= 1
+        bar = re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S)
+        assert bar is None or bar.group(0).count("btn-primary") == 1

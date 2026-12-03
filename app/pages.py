@@ -132,7 +132,7 @@ def _header(csrf: str | None, current: str | None, *, public: bool = False) -> s
                                             ("/#homes", "For homes"), ("/showcase", "Showcase")))
         nav = f'<nav class="nav" aria-label="Main">{links}</nav>'
         acct = ('<div class="acct"><a class="signin" href="/signin">Sign in</a>'
-                '<a class="btn btn-primary" href="/signin">Get started</a></div>')
+                '<a class="btn" href="/signin">Get started</a></div>')
     else:
         nav, acct = "", ""
     return (f'<header class="top"><div class="wrap top-row">{_brand()}{nav}{acct}</div>'
@@ -386,32 +386,38 @@ def _pill(status: str, text: str, *, element_id: str | None = None) -> str:
     return f'<span{ident} class="pill status-{esc(status)}">{esc(text)}</span>'
 
 
-def _card(job_id: str, title: str, date_text: str, pill: str, extra: str, action: str,
-          *, primary: bool = True) -> str:
-    kind = "btn btn-primary card-action" if primary else "btn card-action"
+def _empty(words: str, actions: str = "") -> str:
+    """A list with nothing in it yet: what's missing, in markup of our own, and what to do next."""
+    buttons = f'<div class="empty-actions">{actions}</div>' if actions else ""
+    return ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
+            f'<p>{words}</p>{buttons}</div>')
+
+
+def _card(job_id: str, title: str, date_text: str, pill: str, extra: str, action: str) -> str:
     return ('<li class="card"><div class="card-thumb" aria-hidden="true">'
             '<span class="card-cube"></span></div><div class="card-body">'
             f'<div class="card-top">{pill}</div>'
             f'<h2 class="card-title">{esc(title)}</h2>'
             f'<p class="card-date">{esc(date_text) if date_text else "&nbsp;"}</p>{extra}'
-            f'<a class="{kind}" href="/jobs/{esc(job_id)}">{action}</a></div></li>')
+            f'<a class="btn card-action" href="/jobs/{esc(job_id)}">{action}</a></div></li>')
 
 
 def job_list_page(views: Sequence[JobView], *, csrf: str, owner: bool = False) -> str:
     if not views:
-        body = ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
-                '<p>No tours yet. Film a home and turn it into a 3D tour.</p>'
-                '<a class="btn btn-primary" href="/start">Start one</a></div>')
+        body = _empty("<strong>No tours yet.</strong> Film a home and turn it into a 3D tour.",
+                      '<a class="btn btn-primary" href="/start">Start one</a>')
     else:
         cards = "".join(
             _card(v.job_id, v.job_id, job_date(v.job_id, v.started_at),
                   _pill(v.status, status_text(v)),
                   f'<p class="card-meta">{esc(v.preset)} preset</p>' if v.preset else "",
-                  "Open tour" if v.status in DONE else "View job", primary=v.status in DONE)
+                  "Open tour" if v.status in DONE else "View job")
             for v in views)
         body = f'<ul class="cards jobs">{cards}</ul>'
     manage = ('<a class="btn" href="/owner/showcase">Manage the showcase</a>' if owner else "")
-    actions = f'{manage}<a class="btn btn-primary" href="/start">New tour</a>'
+    # The page's one primary button: New tour, or the empty state's own when there's no tour.
+    start = '<a class="btn btn-primary" href="/start">New tour</a>' if views else ""
+    actions = f'{manage}{start}'
     head = _head("Your tours", "Every job you have started, newest first. Open a finished one "
                  "to walk through it, share it or make a listing of it.", actions)
     return layout("Your tours", f'<div class="wrap">{head}{body}</div>', csrf=csrf,
@@ -684,16 +690,16 @@ def owner_showcase_page(entries: Sequence[tuple[ShowcaseEntry, Mapping[str, obje
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     add = ('<section class="owner-add panel"><h2>Add a finished job</h2>'
            '<p class="muted">It starts hidden. Show it below once its page looks right.</p>'
-           f'<form method="post" action="/owner/showcase" class="stack">{hidden}'
-           '<label for="add-job">Job ID</label><input id="add-job" name="job_id" required '
-           'autocapitalize="none" placeholder="20261201-120000-abcdef">'
+           f'<form method="post" action="/owner/showcase" class="owner-form">{hidden}'
+           '<div class="form-grid"><div class="field field-wide"><label for="add-job">Job ID'
+           '</label><input id="add-job" name="job_id" required autocapitalize="none" '
+           'placeholder="20261201-120000-abcdef"></div>'
            + _entry_words("add", "", "own", "", licences) +
-           '<button type="submit" class="btn btn-primary">Add to the showcase</button></form>'
-           '</section>')
+           '</div><button type="submit" class="btn btn-primary">Add to the showcase</button>'
+           '</form></section>')
     if not entries:
-        listed = ('<div class="empty"><p>Nothing in the showcase yet. Add a finished job above. '
-                  'Until something is shown, the public showcase sends people to the Lantern '
-                  'Room.</p></div>')
+        listed = _empty("<strong>Nothing in the showcase yet.</strong> Add a finished job above. "
+                        "Until one is shown, the public showcase says no rooms are shown yet.")
     else:
         listed = "".join(_owner_entry(entry, settings, splat, hidden, licences, wc)
                          for entry, settings, splat in entries)
@@ -707,12 +713,13 @@ def _entry_words(prefix: str, title: str, licence: str, credit: str,
                  licences: Mapping[str, str]) -> str:
     options = "".join(f'<option value="{esc(key)}"{" selected" if key == licence else ""}>'
                       f'{esc(name)}</option>' for key, name in licences.items())
-    return (f'<label for="{prefix}-title">Title</label>'
-            f'<input id="{prefix}-title" name="title" required value="{esc(title)}">'
-            f'<label for="{prefix}-licence">Footage licence</label>'
-            f'<select id="{prefix}-licence" name="licence">{options}</select>'
-            f'<label for="{prefix}-credit">Credit (needed for CC BY and CC BY-SA)</label>'
-            f'<input id="{prefix}-credit" name="credit" value="{esc(credit)}">')
+    return (f'<div class="field"><label for="{prefix}-title">Title</label>'
+            f'<input id="{prefix}-title" name="title" required value="{esc(title)}"></div>'
+            f'<div class="field"><label for="{prefix}-licence">Footage licence</label>'
+            f'<select id="{prefix}-licence" name="licence">{options}</select></div>'
+            f'<div class="field field-wide"><label for="{prefix}-credit">Credit</label>'
+            f'<input id="{prefix}-credit" name="credit" value="{esc(credit)}">'
+            '<span class="hint">Needed for CC BY and CC BY-SA footage.</span></div>')
 
 
 def _check(name: str, label: str, on: object, ident: str) -> str:
@@ -746,21 +753,26 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             'Preview it and set the start view</a> · '
             f'<a href="/showcase/{esc(entry.job_id)}">Its public page</a></p>'
             f'<p class="entry-splat" id="{ident}-splat">{esc(splat_line(splat, wc))}</p>'
-            f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}" class="stack">{hidden}'
+            f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}" class="owner-form">'
+            f'{hidden}<div class="form-grid">'
             + _entry_words(ident, entry.title, entry.licence, entry.credit or "", licences) +
-            '<div class="checks">'
+            '</div><div class="checks">'
             + _check("shown", "Shown in the public showcase", entry.shown, ident)
             + _check("featured", "Featured", entry.featured, ident) + '</div>'
-            f'<label for="{ident}-order">Place in the order (0 comes first)</label>'
+            '<div class="form-grid three">'
+            f'<div class="field"><label for="{ident}-order">Place in the order</label>'
             f'<input id="{ident}-order" name="order" type="number" min="0" '
             f'max="{wc.showcase_max_order}" value="{entry.order}">'
-            f'<label for="{ident}-fov">Field of view, horizontal degrees</label>'
+            '<span class="hint">0 comes first.</span></div>'
+            f'<div class="field"><label for="{ident}-fov">Field of view</label>'
             f'<input id="{ident}-fov" name="fov" type="number" min="{wc.showcase_fov_min}" '
             f'max="{wc.showcase_fov_max}" value="{esc(settings.get("fov"))}">'
-            f'<label for="{ident}-speed">Move speed, percent</label>'
+            '<span class="hint">Horizontal, in degrees.</span></div>'
+            f'<div class="field"><label for="{ident}-speed">Move speed</label>'
             f'<input id="{ident}-speed" name="move_speed" type="number" '
             f'min="{wc.showcase_speed_min_percent}" max="{wc.showcase_speed_max_percent}" '
             f'value="{esc(settings.get("move_speed"))}">'
+            '<span class="hint">In percent.</span></div></div>'
             '<div class="checks">'
             + _check("fullscreen", "Open in full screen", settings.get("fullscreen"), ident)
             + _check("tour", "Tour", settings.get("tour"), ident)
@@ -768,11 +780,11 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             + _check("smash", "Pumpkin smash", settings.get("smash"), ident)
             + _check("clear_view", "Clear the start view", False, ident) + '</div>'
             f'<p class="muted">{view}</p>'
-            f'<label for="{ident}-layout">Game layout (JSON, see docs/pumpkin-smash.md; empty '
-            'places pumpkins near the camera path)</label>'
+            f'<div class="field"><label for="{ident}-layout">Game layout</label>'
             f'<textarea id="{ident}-layout" name="layout" rows="6" spellcheck="false">'
-            f'{esc(layout_text)}</textarea>'
-            '<button type="submit" class="btn btn-primary">Save</button></form>'
+            f'{esc(layout_text)}</textarea><span class="hint">JSON, as docs/pumpkin-smash.md '
+            'describes. Left empty, the game places pumpkins near the camera path.</span></div>'
+            '<button type="submit" class="btn">Save</button></form>'
             + _stops_panel(entry, hidden) +
             f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}/remove">{hidden}'
             '<button type="submit" class="btn">Remove from the showcase</button></form>'
@@ -819,15 +831,14 @@ def facts_line(details: Details) -> str:
 def listings_page(listings: Sequence[tuple[Listing, str, int]], *, csrf: str,
                   made: str | None = None) -> str:
     """The Account's listings, each with its link, its state, its counts and its new enquiries."""
-    actions = '<a class="btn btn-primary" href="/listings/new">New listing</a>'
+    actions = '<a class="btn btn-primary" href="/listings/new">New listing</a>' if listings else ""
     head = _head("Your listings", "Each listing is one link with a home's 3D tour, its details and "
                  "a way to reach you. Send it to anyone.", actions)
     if not listings:
-        body = ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
-                '<p><strong>No listings yet.</strong> Film the home, start a tour, then make a '
-                'listing of it. You can fill in the details while the tour is being made.</p>'
-                '<div class="empty-actions"><a class="btn btn-primary" href="/start">Film a new '
-                'tour</a><a class="btn" href="/listings/new">Use a tour you have</a></div></div>')
+        body = _empty("<strong>No listings yet.</strong> Film the home, start a tour, then make a "
+                      "listing of it. You can fill in the details while the tour is being made.",
+                      '<a class="btn btn-primary" href="/start">Film a new tour</a>'
+                      '<a class="btn" href="/listings/new">Use a tour you have</a>')
     else:
         cards = "".join(_listing_card(listing, link, new, made) for listing, link, new in listings)
         body = f'<ul class="listing-cards">{cards}</ul>'
@@ -863,7 +874,7 @@ def _listing_card(listing: Listing, link: str, new: int, made: str | None) -> st
             'aria-label="Listing link">'
             f'<button type="button" class="btn btn-small" data-copy="link-{ident}">Copy</button>'
             '</div><div class="card-actions">'
-            f'<a class="btn btn-primary btn-small" href="/listings/{ident}">Manage</a>'
+            f'<a class="btn btn-small" href="/listings/{ident}">Manage</a>'
             f'<a class="btn btn-small" href="{esc(link)}">Open</a></div></li>')
 
 
@@ -1006,9 +1017,9 @@ def listing_new_page(jobs: Sequence[JobView], *, csrf: str, wc: WebsiteConfig,
                      error: str | None = None) -> str:
     head = _head("New listing", "Pick the home's tour and fill in what a visitor needs to know.")
     if not jobs:
-        body = ('<div class="empty"><p>A listing needs a tour of the home first. Film it and '
-                'start a tour, then come back.</p>'
-                '<a class="btn btn-primary" href="/start">Film a new tour</a></div>')
+        body = _empty("<strong>A listing needs a tour of the home first.</strong> Film it and "
+                      "start a tour, then come back.",
+                      '<a class="btn btn-primary" href="/start">Film a new tour</a>')
     else:
         body = message(error) + listing_form(action="/listings", csrf=csrf, wc=wc, details=None,
                                               values=values, jobs=jobs, job_id=job_id,
@@ -1031,7 +1042,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
     bar = ('<div class="result-bar"><div class="result-heading">'
            f'<h1>{esc(d.title)}</h1>{_state_pill(listing.state)}</div>'
            '<div class="result-actions">'
-           f'<a class="btn btn-primary" href="{esc(link)}">Open the listing</a>'
+           f'<a class="btn" href="{esc(link)}">Open the listing</a>'
            f'<a class="btn" href="https://wa.me/?text={esc(share_text)}" rel="noopener" '
            'target="_blank">Send on WhatsApp</a></div></div>')
     copy = ('<div class="panel link-panel"><label for="listing-link">The listing\'s link</label>'
@@ -1072,7 +1083,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
     if listing.state == "live":
         states.append(("paused", "Pause the listing", "btn"))
     else:
-        states.append(("live", "Publish the listing", "btn btn-primary"))
+        states.append(("live", "Publish the listing", "btn"))
     states.append(("removed", "Remove the listing", "btn btn-danger"))
     state_forms = "".join(f'<form method="post" action="/listings/{ident}/state">{hidden}'
                           f'<input type="hidden" name="state" value="{state}">'
@@ -1104,9 +1115,9 @@ def enquiries_page(enquiries: Sequence[Enquiry], titles: Mapping[str, str], *, c
     head = _head("Enquiries", f"Messages from your listings, newest first. Each is deleted "
                  f"{keep_days} days after it came in.")
     if not enquiries:
-        body = ('<div class="empty"><p>No enquiries yet. Send your listing\'s link to people '
-                'looking for a home, and their messages land here.</p>'
-                '<a class="btn btn-primary" href="/listings">Your listings</a></div>')
+        body = _empty("<strong>No enquiries yet.</strong> Send your listing's link to people "
+                      "looking for a home, and their messages land here.",
+                      '<a class="btn btn-primary" href="/listings">Your listings</a>')
         return layout("Enquiries", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
                       signed_in=True, current="/enquiries", heading=False)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -1231,15 +1242,17 @@ def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
     v = dict(values or {})
     buttons = []
     if d.whatsapp and d.contact_phone:
-        buttons.append(f'<a class="btn btn-primary btn-wide" '
+        buttons.append(f'<a class="btn btn-wide" '
                        f'href="{esc(_whatsapp_link(listing, link))}" rel="noopener" '
                        'target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         buttons.append(f'<a class="btn btn-wide" href="tel:{esc(d.contact_phone)}">Call '
                        f'{esc(shown_phone(d.contact_phone))}</a>')
     if d.contact_email:
-        buttons.append(f'<a class="btn btn-wide btn-quiet" href="mailto:{esc(d.contact_email)}">'
+        buttons.append(f'<a class="btn btn-wide" href="mailto:{esc(d.contact_email)}">'
                        'Email</a>')
+    if buttons:      # the first way to reach them is the card's one primary button
+        buttons[0] = buttons[0].replace('class="btn btn-wide"', 'class="btn btn-primary btn-wide"', 1)
     done = ('<p class="success notice" role="status">Sent. They have your message and will get '
             'back to you.</p>' if sent else "")
     wanted = v.get("message") or "Hi, I'm interested in this home. Is it still available?"
@@ -1263,7 +1276,8 @@ def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
             '<label for="e-visit">When suits you (optional)</label>'
             f'<input id="e-visit" name="visit_time" maxlength="{wc.listing_max_text_chars}" '
             f'value="{esc(v.get("visit_time", ""))}" placeholder="Saturday morning">'
-            '<button type="submit" class="btn btn-primary btn-wide">Send message</button></form>')
+            f'<button type="submit" class="btn{"" if buttons else " btn-primary"} btn-wide">'
+            'Send message</button></form>')
     privacy = (f'<p class="muted small">Your name and number go only to whoever listed this home, '
                f'and are deleted after {wc.enquiry_keep_days} days.</p>')
     return (f'<aside class="contact-card panel" id="contact"><p class="muted small">Listed by</p>'
@@ -1282,11 +1296,12 @@ def _phone_bar(listing: Listing, link: str) -> str:
     d = listing.details
     parts = []
     if d.whatsapp and d.contact_phone:
-        parts.append(f'<a class="btn btn-primary" href="{esc(_whatsapp_link(listing, link))}" '
+        parts.append(f'<a class="btn" href="{esc(_whatsapp_link(listing, link))}" '
                      'rel="noopener" target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         parts.append(f'<a class="btn" href="tel:{esc(d.contact_phone)}">Call</a>')
     parts.append('<a class="btn" href="#contact">Message</a>')
+    parts[0] = parts[0].replace('class="btn"', 'class="btn btn-primary"', 1)
     return f'<nav class="phone-bar" aria-label="Contact">{"".join(parts)}</nav>'
 
 
