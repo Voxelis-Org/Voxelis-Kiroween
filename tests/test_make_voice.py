@@ -46,7 +46,7 @@ def world(tmp_path: Path):
     # The repo's lines with no voice picked yet, so the tests don't depend on the one we chose.
     data = json.loads((REPO_ROOT / "app" / "viewer" / "audio" / "lines.json").read_text(encoding="utf-8"))
     data["speaker"] = ""
-    for key in ("pitch", "pace", "effect"):
+    for key in ("pitch", "pace", "temperature", "effect"):
         data.pop(key, None)
     lines.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return {"lines": lines, "folder": folder, "voice": tmp_path / ".voice",
@@ -68,27 +68,31 @@ def test_the_request_is_bulbul_v4_flash_in_en_in_with_the_key_in_its_header(worl
     assert len(sarvam.calls) == len(data["lines"]) == 12
     url, body, headers = sarvam.calls[0]
     assert url == "https://api.sarvam.ai/text-to-speech"
-    # Wisp's tone: a little deeper and slower than the voice's own, for listeners everywhere.
-    assert body == {"text": "Boo! Welcome to my haunted room. I'm Wisp.", "language_code": "en-IN",
+    # Wisp's tone: a little deeper and slower than the voice's own, for listeners everywhere, and
+    # a little more expressive than Sarvam's 0.6. The line's own punctuation carries the rest.
+    assert body == {"text": data["lines"][0]["text"], "language_code": "en-IN",
                     "model": "bulbul:v4-flash", "speaker": "aditi_en_stories", "pitch": -0.2,
-                    "pace": 0.88, "output_audio_codec": "mp3", "speech_sample_rate": 22050}
+                    "pace": 0.88, "temperature": 0.75, "output_audio_codec": "mp3",
+                    "speech_sample_rate": 22050}
     assert headers["api-subscription-key"] == KEY
     for line in data["lines"]:
         assert (world["folder"] / line["file"]).read_bytes() == MONO_CLIP
-    assert (data["speaker"], data["pitch"], data["pace"], data["effect"]) == (
-        "aditi_en_stories", -0.2, 0.88, "none")
+    assert (data["speaker"], data["pitch"], data["pace"], data["temperature"], data["effect"]) == (
+        "aditi_en_stories", -0.2, 0.88, 0.75, "none")
     assert KEY not in "\n".join(said) and KEY not in world["lines"].read_text(encoding="utf-8")
 
 
 def test_a_later_run_keeps_the_tone_lines_json_names_unless_told_otherwise(world) -> None:
-    run(world, ["--speaker", "varun_en_suspense", "--pitch", "-0.3", "--pace", "0.9"])
+    run(world, ["--speaker", "varun_en_suspense", "--pitch", "-0.3", "--pace", "0.9",
+                "--temperature", "0.5"])
     sarvam = FakeSarvam()
     run(world, ["--speaker", "varun_en_suspense"], post=sarvam)
-    assert {(b["pitch"], b["pace"]) for _, b, _ in sarvam.calls} == {(-0.3, 0.9)}
+    assert {(b["pitch"], b["pace"], b["temperature"]) for _, b, _ in sarvam.calls} == {(-0.3, 0.9, 0.5)}
 
 
 @pytest.mark.parametrize("argv", [["--pitch", "-0.6"], ["--pitch", "0.51"], ["--pace", "0.4"],
-                                  ["--pace", "2.5"]])
+                                  ["--pace", "2.5"], ["--temperature", "0"],
+                                  ["--temperature", "1.1"]])
 def test_a_tone_outside_sarvams_ranges_is_refused_before_any_call(world, argv, capsys) -> None:
     sarvam = FakeSarvam()
     assert run(world, ["--audition", *argv], post=sarvam)[0] == 1
@@ -108,6 +112,25 @@ def test_the_haunt_effect_runs_the_echo_filter_through_ffmpeg(world, monkeypatch
         make_voice.finish(MONO_CLIP, "a.mp3", "haunt")
 
 
+def test_the_screen_sends_no_temperature_so_sarvam_uses_its_own(world, monkeypatch) -> None:
+    monkeypatch.setattr(make_voice, "measure", lambda path: (100.0, 4.0))
+    sarvam = FakeSarvam()
+    assert run(world, ["--screen", "--speakers", "a,b"], post=sarvam)[0] == 0
+    assert all("temperature" not in body for _, body, _ in sarvam.calls)
+
+
+def test_wisps_lines_speak_their_feeling_through_punctuation_not_emoji() -> None:
+    """Bulbul has no SSML, and an emoji changed nothing in a clip, so each line carries its lift
+    and its pauses in plain punctuation: every line has a "!" or a "?", most hold a "..." pause,
+    and none has an emoji or a word in capitals, which a voice may spell out letter by letter."""
+    data = json.loads((REPO_ROOT / "app" / "viewer" / "audio" / "lines.json").read_text(encoding="utf-8"))
+    texts = [line["text"] for line in data["lines"]]
+    assert all("!" in text or "?" in text for text in texts)
+    assert sum("..." in text for text in texts) >= len(texts) // 2
+    assert all(text.isascii() for text in texts)
+    assert not any(word.isupper() and len(word) > 1 for text in texts for word in text.split())
+
+
 def test_the_screen_lists_the_voices_deepest_first(world, monkeypatch) -> None:
     pitches = {"low": 80.0, "mid": 120.0, "high": 220.0}
     monkeypatch.setattr(make_voice, "measure", lambda path: (pitches[path.stem.split("-")[1]], 4.0))
@@ -123,7 +146,9 @@ def test_the_audition_makes_intro_1_in_three_storyteller_voices(world) -> None:
     code, said = run(world, ["--audition"], post=sarvam)
     assert code == 0
     assert [body["speaker"] for _, body, _ in sarvam.calls] == list(make_voice.AUDITION_SPEAKERS)
-    assert {body["text"] for _, body, _ in sarvam.calls} == {"Boo! Welcome to my haunted room. I'm Wisp."}
+    intro_1 = json.loads(world["lines"].read_text(encoding="utf-8"))["lines"][0]["text"]
+    assert {body["text"] for _, body, _ in sarvam.calls} == {intro_1}
+    assert {body["temperature"] for _, body, _ in sarvam.calls} == {make_voice.GHOST_TEMPERATURE}
     made = sorted(path.name for path in (world["voice"] / "audition").iterdir())
     assert made == sorted(f"intro_1-{s}.mp3" for s in make_voice.AUDITION_SPEAKERS)
     assert json.loads(world["lines"].read_text(encoding="utf-8"))["speaker"] == ""   # not picked yet
