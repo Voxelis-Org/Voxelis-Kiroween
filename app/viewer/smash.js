@@ -15,7 +15,7 @@
 //   smash-physics.js: your body; smash-meshes.js and smash-human.js: the shapes; smash-sound.js.
 //
 // - Like a PC game on a laptop: the mouse is locked to the view while a round runs, so moving it
-//   looks around and a click throws at the aim dot in the middle. Esc frees the mouse and pauses;
+//   looks around and a click throws at the crosshair in the middle. Esc frees the mouse and pauses;
 //   Esc again, or End smash, ends the game. Phones keep drag to look and tap to throw.
 // - Walls: you walk on the floor with gravity (Space jumps, G flies with Q and E), and you bump
 //   into walls and things in the room, which come from the splat, leaving out floaters and fog.
@@ -31,7 +31,7 @@ import { openDepth, screenFit } from './smash-place.js';
 import { WEDGES, pumpkinParts, shapes } from './smash-meshes.js';
 import { HUMAN_PARTS, humanPose, humanShapes, rightHand } from './smash-human.js';
 import {
-    bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody, viewDepth,
+    bodyFits, bodyFor, canSee, catchCheck, chaseStep, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody, viewDepth,
 } from './smash-physics.js';
 import {
     CANDY_SIZE, FURY_CAUGHT, FURY_SMASH, FURY_THROW, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
@@ -93,13 +93,16 @@ const PIECES = 8 * (WEDGES + 1);
 const THROWS = 8;
 const STYLE_ID = 'splat-viewer-smash-style';
 const SWEETS_PER_BOWL = 5;
-// The chase, as the first game had it: a pumpkin notices you once it's on screen with nothing in
-// the way, looked at every SEE_EVERY seconds, or once you're within HEAR scene lengths. It waits
-// NOTICE seconds, then comes after you around the walls. A new one appears at least KEEP_AWAY
-// scene lengths from you, so it doesn't catch you at once.
+// The chase: a pumpkin notices you only once it's on screen with nothing in the way, looked at
+// every SEE_EVERY seconds. It waits NOTICE seconds, then comes after you around the walls at your
+// eye height, and it can only catch you while it's on screen, never from under or behind the view
+// (catchCheck). A new one appears at least KEEP_AWAY scene lengths from you, so it doesn't catch
+// you at once.
 const SEE_EVERY = 0.2;
-const HEAR = 0.25;
 const NOTICE = 0.8;
+// A pumpkin within reach must be on screen this long before it catches you, so there's a moment
+// to throw at one that comes into view.
+const CATCH_GRACE = 0.4;
 const KEEP_AWAY = 0.35;
 // The light: steady, with no flicker. A pumpkin's light fades in as it pops up and out over
 // LIGHT_FADE seconds once it's smashed, and how fired up you are moves the room's light only
@@ -414,6 +417,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         chasing: false,
         chaseFrom: 0,
         nextLook: 0,
+        seenSince: null,
         memory: { side: 1 },
         pose: { centre: [0, 0, 0], turn: [0, 0, 0, 1], radius: 0 },
     });
@@ -667,6 +671,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         slot.phase = random();
         slot.born = now + delay;
         slot.chasing = false;
+        slot.seenSince = null;
         slot.nextLook = now + delay + POP_IN;
         slot.memory = { side: 1 };
         face(slot);
@@ -785,9 +790,9 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         showPop(lost > 0 ? `−${lost} caught!` : 'Caught!', false);
     }
 
-    // The chase, as the first game had it: a pumpkin that sees you, or hears you close by, waits
-    // NOTICE seconds, then comes after you round the walls, slow at first and quicker as the level
-    // goes on. Hoppers stop hopping once they chase.
+    // The chase: a pumpkin you can see notices you, waits NOTICE seconds, then comes after you
+    // round the walls at your eye height, slow at first and quicker as the level goes on, and
+    // catches you only on screen. Out of view it holds back. Hoppers stop hopping once they chase.
     function chase(slot, step) {
         if (!game.chasing || now < slot.born || slot.kind === 'golden' || slot.hop !== null) {
             return;
@@ -798,24 +803,25 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             const height = canvas.clientHeight;
             const spot = projectPoint(view, slot.home, width, height);
             const onScreen = spot !== null && spot.x >= 0 && spot.x <= width && spot.y >= 0 && spot.y <= height;
-            const near = Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]) < HEAR * length;
-            if (near || (onScreen && canSee(grid, view.position, slot.home, radius))) {
+            if (onScreen && canSee(grid, view.position, slot.home, radius)) {
                 slot.chasing = true;
                 slot.chaseFrom = now + NOTICE;
             }
         }
         if (slot.chasing && now >= slot.chaseFrom) {
-            const speed = chaseSpeed(game.elapsed, game.roundSeconds) * length * (slot.kind === 'lantern' ? 0.6 : 1);
-            chaseStep(grid, slot.home, chest, speed, sizeOf(slot.kind) * 0.9, step, slot.memory);
-            slot.yaw = Math.atan2(chest[0] - slot.home[0], chest[2] - slot.home[2]);
-            // Caught once it reaches your chest or your eyes, so it never sits in the camera.
-            const gap = Math.min(
-                Math.hypot(slot.home[0] - chest[0], slot.home[1] - chest[1], slot.home[2] - chest[2]),
-                Math.hypot(slot.home[0] - eye[0], slot.home[1] - eye[1], slot.home[2] - eye[2]));
-            if (gap < sizeOf(slot.kind) + 1.5 * shape.radius) {
+            const reach = sizeOf(slot.kind) + 1.5 * shape.radius;
+            const check = catchCheck(view, eye, slot.home, reach, canvas.clientWidth, canvas.clientHeight);
+            slot.seenSince = check.seen ? (slot.seenSince ?? now) : null;
+            if (check.caught && now - slot.seenSince >= CATCH_GRACE) {
                 poseTarget(slot);
                 caughtBy(slot);
+                return;
             }
+            if (!check.wait) {
+                const speed = chaseSpeed(game.elapsed, game.roundSeconds) * length * (slot.kind === 'lantern' ? 0.6 : 1);
+                chaseStep(grid, slot.home, eye, speed, sizeOf(slot.kind) * 0.9, step, slot.memory);
+            }
+            slot.yaw = Math.atan2(eye[0] - slot.home[0], eye[2] - slot.home[2]);
         }
     }
 
@@ -934,8 +940,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
 
     const playing = () => mode === 'on' && game !== null && game.state === 'playing';
 
+    // The crosshair in the middle, on a laptop, all the while a round runs: every mouse throw
+    // leaves it, with the mouse locked or free.
     function showAim() {
-        aim.hidden = !(locked && playing() && !isPaused);
+        aim.hidden = !(!touch && playing() && !isPaused);
     }
 
     // ---- the game on screen ----
@@ -1104,6 +1112,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             } else if (event.type === 'go') {
                 story.countdown(0);
                 goUntil = now + GO_SECONDS;
+                showAim();
                 // Each one on its own spot, away from you where the scene has room.
                 game.targets.forEach((target, i) => putTarget(target, spotAwayFromYou(), i * POP_STAGGER));
             } else if (event.type === 'spawn') {
@@ -1439,8 +1448,13 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             crowded = false;
         }
         if (tap && mode === 'on' && !locked) {
-            const box = canvas.getBoundingClientRect();
-            throwCandy(event.clientX - box.left, event.clientY - box.top, box.width, box.height);
+            // A mouse aims with the crosshair, as when it's locked; a finger throws where it taps.
+            if (event.pointerType === 'mouse') {
+                throwAtAim();
+            } else {
+                const box = canvas.getBoundingClientRect();
+                throwCandy(event.clientX - box.left, event.clientY - box.top, box.width, box.height);
+            }
         }
     });
     listen(canvas, 'pointercancel', (event) => {

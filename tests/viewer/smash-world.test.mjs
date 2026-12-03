@@ -5,15 +5,16 @@
 // Node's own test runner, so no npm package is needed.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-
 import { forwardOf } from '../../app/viewer/cameras.js';
+import { projectPoint } from '../../app/viewer/haunt.js';
 import { WALK_KEYS, walk } from '../../app/viewer/controls.js';
 import {
     FOREARM, HUMAN_PARTS, SHIN, THIGH, THROW_POSE, UPPER_ARM, humanPose, humanShapes, rightHand,
 } from '../../app/viewer/smash-human.js';
 import {
-    COYOTE_SECONDS, EYE_SHARE, STEP_SHARE, bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, floorUnder,
+    COYOTE_SECONDS, EYE_SHARE, STAND_OFF, STEP_SHARE, bodyFits, bodyFor, canSee, catchCheck, chaseStep, createBody, eyeOf, floorUnder,
     followCamera, mouseLook, rescueBody, stepBody, viewDepth,
 } from '../../app/viewer/smash-physics.js';
 import { openestStart } from '../../app/viewer/smash-layout.js';
@@ -531,3 +532,61 @@ test('walking swings the legs, and a throw lifts the right hand and brings it ov
     const release = rightHand(humanPose([0, 0, 0], 0, height, { throwAge: 0.95 * THROW_POSE }));
     assert.ok(along(release) - along(shoulder) > 0.1 * height, 'and comes over in front');
 });
+
+test('a pumpkin catches you only on screen: never from under or behind the view', () => {
+    const view = { position: [0, 1.6, 0], yaw: 0, pitch: 0, fov: 60 };
+    const eye = [0, 1.6, 0];
+    const reach = 0.3;
+    // Just ahead, in the middle of the picture: caught.
+    assert.deepEqual(catchCheck(view, eye, [0, 1.6, -0.25], reach, 800, 600), { seen: true, caught: true, wait: false });
+    // As close, right under the view or behind you: not caught, and it holds back.
+    for (const p of [[0, 1.35, -0.02], [0, 1.6, 0.25], [0.25, 1.6, 0.02]]) {
+        assert.deepEqual(catchCheck(view, eye, p, reach, 800, 600), { seen: false, caught: false, wait: true }, String(p));
+    }
+    // Out of view and further than STAND_OFF times the reach: it keeps coming.
+    assert.deepEqual(catchCheck(view, eye, [0, 1.6, STAND_OFF * reach + 0.01], reach, 800, 600), { seen: false, caught: false, wait: false });
+    // On screen but out of reach: it keeps coming.
+    assert.deepEqual(catchCheck(view, eye, [0, 1.6, -2], reach, 800, 600), { seen: true, caught: false, wait: false });
+});
+
+test('property: a catch is always on screen and within reach, and an unseen pumpkin waits out of reach', () => {
+    let seed = 5;
+    const random = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+    };
+    for (let run = 0; run < 2000; run++) {
+        const view = { position: [random() * 4, random() * 2, random() * 4], yaw: random() * 360 - 180, pitch: random() * 120 - 60, fov: 40 + random() * 50 };
+        const eye = [...view.position];
+        const reach = 0.05 + random() * 0.5;
+        const p = eye.map((v) => v + (random() - 0.5) * 4 * reach);
+        const width = 300 + Math.floor(random() * 1500);
+        const height = 300 + Math.floor(random() * 900);
+        const check = catchCheck(view, eye, p, reach, width, height);
+        const gap = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
+        const spot = projectPoint(view, p, width, height);
+        const onScreen = spot !== null && spot.x >= 0 && spot.x <= width && spot.y >= 0 && spot.y <= height;
+        assert.equal(check.seen, onScreen, `run ${run}`);
+        if (check.caught) {
+            assert.ok(onScreen && gap < reach, `run ${run}`);
+        }
+        if (!onScreen) {
+            assert.equal(check.caught, false);
+            assert.equal(check.wait, gap < STAND_OFF * reach);
+        }
+    }
+});
+
+test('the chase notices you only by sight, and the crosshair aims every mouse throw', () => {
+    const smash = readFileSync(new URL('../../app/viewer/smash.js', import.meta.url), 'utf8');
+    const chase = smash.slice(smash.indexOf('function chase(slot, step)'), smash.indexOf('function spotAwayFromYou'));
+    assert.match(chase, /if \(onScreen && canSee\(grid, view\.position, slot\.home, radius\)\)/);
+    assert.doesNotMatch(chase, /HEAR|near \|\|/);
+    assert.match(chase, /catchCheck\(view, eye, slot\.home, reach/);
+    assert.match(chase, /check\.caught && now - slot\.seenSince >= CATCH_GRACE/);
+    assert.match(chase, /if \(!check\.wait\)/);
+    assert.match(smash, /aim\.hidden = !\(!touch && playing\(\) && !isPaused\);/);
+    const up = smash.slice(smash.indexOf("listen(canvas, 'pointerup'"), smash.indexOf("listen(canvas, 'pointercancel'"));
+    assert.match(up, /if \(event\.pointerType === 'mouse'\) \{\s+throwAtAim\(\);/);
+});
+
