@@ -36,7 +36,7 @@ The judges open the showcase on splattr.voxelis.in. This spec covers what `relea
 3.2 The Room_Layout puts pumpkins only on real surfaces: both beds, the table, the floor by the door and the window sill. None floats or sits inside a wall, and every one is visible from the play area. Candy bowls sit on the floor in two corners, and Wisp enters from the balcony door.
 3.3 The player stays inside the room and can't walk through walls or the beds.
 3.4 A throw leaves the crosshair on a visible arc. A hit counts only within the pumpkin's real size. Every smash has its effect and its sound.
-3.5 The rules stay: Wisp and the haunted paper with voice at the start, three rounds (still pumpkins, hopping pumpkins, then lanterns that need 2 hits and a rare golden pumpkin), combos, limited candy corn, and an end score sheet with stars and the local best. Wisp is never a target. No shooting words.
+3.5 The rules stay, with Samarth's two changes of 3 December: a rules page on the haunted paper before every level, and no recorded voice (no Sarvam), while the throw and every other sound stay. So: Wisp and the paper before each level, three rounds (still pumpkins, hopping pumpkins, then lanterns that need 2 hits and a rare golden pumpkin), combos, limited candy corn, and an end score sheet with stars and the local best. Wisp is never a target. No shooting words.
 3.6 Mouse lock on click, Esc pauses, touch controls on phones, and at least 50 frames a second on a laptop's integrated GPU.
 3.7 The game work is its own commit, so Samarth's review can change it without touching the rest.
 

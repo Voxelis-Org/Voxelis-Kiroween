@@ -1,13 +1,11 @@
 // Pumpkin smash's story, on the page over the canvas: Wisp, the haunted paper that unrolls with
-// the rules, Wisp's voice and its words, the 3-2-1, Wisp's line between rounds, and the paper
-// again as the score sheet. Wisp is a drawing on the page, never in the scene, so a throw can
-// never reach it.
+// the rules, Wisp's words, the 3-2-1, Wisp's line between rounds, and the paper again as the
+// score sheet. Wisp is a drawing on the page, never in the scene, so a throw can never reach it.
 //
-// The paper's rules are real text, in system fonts styled by smash.css, one line at a time as
-// Wisp says it: each line has its clip in audio/ (lines.json), played through one audio element,
-// which the Play click unlocked. Without a clip, or muted, a line stays up for a time that suits
-// its length, so the words always show. With reduced motion the paper doesn't sway and every
-// line shows at once.
+// The paper's rules are real text, in system fonts styled by smash.css, one line at a time, each
+// staying up for a time that suits its length. There's no recorded voice: Wisp's lines are words
+// on screen (audio/lines.json), and the game's sounds are smash-sound.js's. With reduced motion
+// the paper doesn't sway and every line shows at once.
 import { readBest, saveBest } from './smash-rules.js';
 
 // Wisp's lines, the same as audio/lines.json, for when that file can't load.
@@ -30,24 +28,21 @@ export const INTRO = ['intro_1', 'intro_2', 'intro_3', 'intro_4', 'intro_5', 'in
 export const CAPTION_SPEAKER = 'Wisp';
 export const CAPTION_LINGER_MS = 600;
 
-// How long a line stays up without its clip, in seconds: about how long it takes to say.
+// How long a line stays up, in seconds: about how long it takes to read.
 export function lineSeconds(text) {
     return Math.max(1.4, 0.065 * String(text).length + 0.6);
 }
 
-// The lines from lines.json's object: { id: { text, url } }, the defaults filling any gap. A line
-// has a clip only once scripts/make_voice.py has made them and written its voice into "speaker";
-// until then url is null and the words show on their own, with no requests for missing files.
-export function readLines(raw, base) {
-    const voiced = typeof raw?.speaker === 'string' && raw.speaker.trim() !== '';
+// The lines from lines.json's object: { id: { text } }, the defaults filling any gap. Only the
+// game's own ids count, and only their text: nothing in the file names a file to load.
+export function readLines(raw) {
     const lines = {};
     for (const [id, text] of Object.entries(DEFAULT_LINES)) {
-        lines[id] = { text, url: null };
+        lines[id] = { text };
     }
     for (const line of Array.isArray(raw?.lines) ? raw.lines : []) {
         if (typeof line?.id === 'string' && line.id in lines && typeof line.text === 'string' && line.text.trim()) {
-            const file = typeof line.file === 'string' && /^[a-z0-9_]+\.mp3$/.test(line.file) ? line.file : `${line.id}.mp3`;
-            lines[line.id] = { text: line.text.trim(), url: voiced ? new URL(`./audio/${file}`, base).href : null };
+            lines[line.id] = { text: line.text.trim() };
         }
     }
     return lines;
@@ -78,17 +73,17 @@ function button(text, className) {
 //   still             reduced motion
 //   scene             the scene's name, for the local best
 //   storage           localStorage, or anything like it
-//   muted(), setMuted(on)   the game's sound switch, which the voice follows
+//   muted(), setMuted(on)   the game's sound switch
 //   wispFrom()        where Wisp floats in from on screen, { x, y } in pixels, or null
 // Returns { open, countdown, say, sheet, hide, destroy }.
 export function createStory({ container, still, scene, storage, muted, setMuted, wispFrom }) {
     const base = import.meta.url;
-    let lines = readLines(null, base);
+    let lines = readLines(null);
     fetch(new URL('./audio/lines.json', base))
         .then((answer) => (answer.ok ? answer.json() : null))
         .then((raw) => {
             if (raw) {
-                lines = readLines(raw, base);
+                lines = readLines(raw);
             }
         })
         .catch(() => {});
@@ -98,8 +93,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     const wisp = element('img', 'smash-wisp');
     wisp.src = new URL('./wisp.svg', base).href;
     wisp.alt = 'Wisp the ghost';
-    // The captions: whatever Wisp is saying, along the bottom, in time with the voice, and with
-    // the sound off too, so every listener can follow, whatever their first language.
+    // The captions: Wisp's line along the bottom, for as long as it takes to read.
     const caption = element('p', 'smash-caption');
     caption.setAttribute('aria-live', 'polite');
     caption.hidden = true;
@@ -120,8 +114,6 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         layer.classList.add('is-still');
     }
 
-    const voice = new Audio();
-    voice.preload = 'auto';
     let token = 0;
     let timer = 0;
     let waiting = null;
@@ -133,7 +125,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         captionText.textContent = text;
         caption.hidden = text === '';
     };
-    // The caption stays up a moment after the voice ends, so a slow reader finishes it.
+    // The caption stays up a moment after its time, so a slow reader finishes it.
     const hideCaption = (after = 0) => {
         clearTimeout(captionTimer);
         captionTimer = setTimeout(() => {
@@ -144,18 +136,17 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     const stopVoice = () => {
         token += 1;
         clearTimeout(timer);
-        voice.pause();
         waiting?.();
         waiting = null;
         hideCaption();
     };
 
-    // Says one line and resolves once it's done: when its clip ends, or after lineSeconds when
-    // there's no clip or the sound is off. Resolves at once if something else stopped it.
+    // Shows one line and resolves once its reading time is up. Resolves at once if something
+    // else stopped it.
     const sayLine = (id) => new Promise((resolve) => {
         stopVoice();
         const mine = token;
-        const line = lines[id] ?? { text: '', url: '' };
+        const line = lines[id] ?? { text: '' };
         let done = false;
         showCaption(line.text);
         const finish = () => {
@@ -165,28 +156,11 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
                     hideCaption(CAPTION_LINGER_MS);
                 }
                 clearTimeout(timer);
-                voice.onended = null;
-                voice.onerror = null;
                 resolve(mine === token);
             }
         };
         waiting = finish;
-        const fallback = () => {
-            clearTimeout(timer);
-            timer = setTimeout(finish, lineSeconds(line.text) * 1000);
-        };
-        if (muted() || !line.url) {
-            fallback();
-            return;
-        }
-        voice.onended = finish;
-        voice.onerror = fallback;
-        voice.src = line.url;
-        voice.currentTime = 0;
-        const playing = voice.play();
-        playing?.catch?.(fallback);
-        // A clip that never starts or never ends still moves on.
-        timer = setTimeout(finish, (lineSeconds(line.text) + 4) * 1000);
+        timer = setTimeout(finish, lineSeconds(line.text) * 1000);
     });
 
     const muteButton = () => {
@@ -197,9 +171,6 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
         };
         node.addEventListener('click', () => {
             setMuted(!muted());
-            if (muted()) {
-                voice.pause();
-            }
             show();
         });
         show();
@@ -361,7 +332,6 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
             stopVoice();
             clearTimeout(sayTimer);
             clearTimeout(captionTimer);
-            voice.removeAttribute('src');
             layer.remove();
         },
     };

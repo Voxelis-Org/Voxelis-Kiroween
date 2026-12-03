@@ -4,7 +4,7 @@
 # Secrets
 .env
 .env.*
-# Samarth's own recordings and the voice audition for Pumpkin smash (scripts/make_voice.py).
+# Samarth's own recordings for Pumpkin smash, kept out of git. The game has no recorded voice.
 /.voice/
 
 # Python

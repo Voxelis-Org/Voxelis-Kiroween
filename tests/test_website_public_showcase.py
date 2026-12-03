@@ -25,7 +25,7 @@ OTHER = "20261202-120000-fedcba"
 def deps(tmp_path: Path):
     deps = website(tmp_path)
     deps.static.update({"/viewer/stage-page.js": b"export {};", "/viewer/stage.css": b".stage{}",
-                        "/viewer/audio/intro_1.mp3": b"ID3" + b"\x00" * 2000})
+                        "/viewer/audio/lines.json": b'{"version": 2, "lines": []}'})
     seed_job(deps, account="judges")
     return deps
 
@@ -88,7 +88,7 @@ def test_a_shown_entry_is_public_with_its_viewer_and_scene_files(deps) -> None:
     assert f'data-settings-url="/showcase/{JOB_ID}/settings.json"' in html
     assert 'data-credit="Footage: Ada, example.org, CC BY"' in html
     policy = page["headers"]["Content-Security-Policy"]
-    assert "media-src 'self'" in policy and "worker-src blob:" in policy
+    assert "worker-src blob:" in policy and "media-src" not in policy
     assert "https://voxelis-kiroween-jobs-fake.s3.us-east-1.amazonaws.com" in policy
     assert "/download" not in html and "/jobs/" not in html and "csrf" not in html
 
@@ -179,15 +179,16 @@ def test_the_settings_are_the_defaults_until_the_owner_sets_them(deps) -> None:
                     "haunted": False, "move_speed": 100, "smash": True, "layout": None}
 
 
-def test_the_viewer_files_and_the_voice_are_public_only_beside_a_shown_entry(deps) -> None:
+def test_the_viewer_files_and_wisps_lines_are_public_only_beside_a_shown_entry(deps) -> None:
     put_entry(deps, shown=True)
     module = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/stage-page.js")
     assert module["statusCode"] == 200 and module["headers"]["Cache-Control"] == "public, max-age=3600"
-    voice = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/intro_1.mp3",
-                 headers={"accept-encoding": "gzip"})
-    assert voice["statusCode"] == 200 and voice["headers"]["Content-Type"] == "audio/mpeg"
-    assert "Content-Encoding" not in voice["headers"]
-    for bad in ("audio/../handler.py", "audio/missing.mp3", "README.md", "page.js"):
+    lines = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/lines.json")
+    assert lines["statusCode"] == 200 and lines["headers"]["Content-Type"] == "application/json"
+    # There's no voice: no clip is served, even one put in the bundle.
+    deps.static["/viewer/audio/intro_1.mp3"] = b"ID3" + b"\x00" * 2000
+    for bad in ("audio/../handler.py", "audio/intro_1.mp3", "audio/missing.mp3", "README.md",
+                "page.js"):
         assert call(deps, "GET", f"/showcase/{JOB_ID}/viewer/{bad}")["statusCode"] == 404, bad
     assert_404(call(deps, "GET", f"/showcase/{OTHER}/viewer/stage-page.js"))
 

@@ -53,4 +53,4 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 
 Voxelis is released under the [MIT License](LICENSE).
 
-Voice: Sarvam AI Bulbul v4 Flash. Wisp's lines in Pumpkin smash are made once, offline, by [`scripts/make_voice.py`](scripts/make_voice.py); the browser never calls Sarvam.
+Pumpkin smash has no recorded voice: Wisp's lines are words on screen, and its sounds are made in code with Web Audio.

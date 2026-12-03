@@ -459,39 +459,35 @@ test('with no layout, spots go near the filmed path, as smash-place.js places pu
 
 // ---- Wisp's lines ----
 
-test("Wisp's lines in lines.json are the game's lines, each with its clip", () => {
+test("Wisp's lines in lines.json are the game's lines, as words with no voice clips", () => {
     const file = json('audio/lines.json');
     const ids = file.lines.map((line) => line.id);
     assert.deepEqual(ids.sort(), Object.keys(DEFAULT_LINES).sort());
     for (const line of file.lines) {
         assert.equal(line.text, DEFAULT_LINES[line.id], line.id);
-        assert.equal(line.file, `${line.id}.mp3`);
+        assert.deepEqual(Object.keys(line).sort(), ['id', 'text'], line.id);
     }
+    assert.equal(file.speaker, undefined);
     assert.deepEqual(INTRO, ['intro_1', 'intro_2', 'intro_3', 'intro_4', 'intro_5', 'intro_6']);
-    const base = 'https://x.test/viewer/smash-story.js';
     const edited = [{ id: 'intro_1', text: 'Boo, edited.', file: '../x.mp3' }, { id: 'nope', text: 'x' }];
-    const lines = readLines({ speaker: 'aditi_en_stories', lines: edited }, base);
-    assert.equal(lines.intro_1.text, 'Boo, edited.');
-    assert.equal(lines.intro_1.url, 'https://x.test/viewer/audio/intro_1.mp3');   // no path tricks
+    const lines = readLines({ speaker: 'anyone', lines: edited });
+    assert.deepEqual(lines.intro_1, { text: 'Boo, edited.' });     // a file named in the JSON is never used
     assert.equal(lines.nope, undefined);
-    // Until make_voice.py names its voice, there are no clips to ask for, only the words.
-    assert.equal(readLines({ speaker: '', lines: edited }, base).intro_1.url, null);
-    assert.equal(readLines(null, base).intro_2.url, null);
-    assert.equal(readLines(null, base).intro_2.text, DEFAULT_LINES.intro_2);
+    assert.equal(readLines(null).intro_2.text, DEFAULT_LINES.intro_2);
     assert.ok(lineSeconds('Three, two, one, go!') >= 1.4 && lineSeconds('x'.repeat(100)) > lineSeconds('x'));
 });
 
-test('every spoken line is captioned in time with the voice, and with the sound off too', () => {
+test("Wisp's lines show for their reading time, and nothing plays a recording", () => {
     assert.equal(CAPTION_SPEAKER, 'Wisp');
     assert.ok(CAPTION_LINGER_MS > 0 && CAPTION_LINGER_MS < 2000);
     const story = readFileSync(new URL('smash-story.js', VIEWER), 'utf8');
     const say = story.slice(story.indexOf('const sayLine'), story.indexOf('const muteButton'));
-    // The caption goes up before the sound starts or the muted wait begins, and comes down after.
-    assert.ok(say.indexOf('showCaption(line.text)') < say.indexOf('if (muted() || !line.url)'));
+    assert.match(say, /showCaption\(line\.text\)/);
+    assert.match(say, /lineSeconds\(line\.text\) \* 1000/);
     assert.match(say, /hideCaption\(CAPTION_LINGER_MS\)/);
-    assert.doesNotMatch(story, /smash-bubble/);
-    const css = readFileSync(new URL('smash.css', VIEWER), 'utf8');
-    assert.match(css, /\.smash-caption \{/);
+    for (const name of ['smash-story.js', 'smash.js', 'smash-sound.js', 'viewer.js', 'stage.js']) {
+        assert.doesNotMatch(readFileSync(new URL(name, VIEWER), 'utf8'), /new Audio\(|\.mp3/, name);
+    }
 });
 
 test('no line, rule or layout talks of shooting, guns or killing, and Wisp is never a target', () => {

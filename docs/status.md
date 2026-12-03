@@ -12,7 +12,7 @@ Last reviewed 3 December 2026 against `release/judging`, the branch that brings 
 | AWS jobs | Launch one GPU instance per job, record progress and reports, enforce an instance deadline, and support status checks and downloads from the CLI. |
 | Website | Splattr at [splattr.voxelis.in](https://splattr.voxelis.in/), a Cloudflare Worker in front of the function URL: a signed-out landing page, sign-in, a direct multipart S3 upload or our sample video, fast/default/quality presets, quota reserved before launch, live status, a finished job's download and revocable share link, and home listings with named rooms and an enquiry inbox. |
 | Showcase | The public showcase the account owner curates in the app. An entry serves a hand-edited `out/showcase.sog` in place of `clean.sog` when its job has one, and says so on its page, and the manager can remove entries. |
-| Browser viewer | Drag to look, scroll or pinch to zoom, walk with keyboard controls or joysticks, a tour, haunted mode and Pumpkin smash, hosted by Wisp the ghost with a recorded voice. |
+| Browser viewer | Drag to look, scroll or pinch to zoom, walk with keyboard controls or joysticks, a tour, haunted mode and Pumpkin smash, hosted by Wisp the ghost, with its sounds made in code. |
 | Public demo | Open an interactive, procedurally built Lantern Room at [kiroween.voxelis.in](https://kiroween.voxelis.in/), whose Showcase and Make your own buttons go to splattr.voxelis.in. |
 
 ## Open work

@@ -71,10 +71,7 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON,
-                ".mp3": "audio/mpeg"}
-# Files that are compressed already, so gzip would only cost time.
-_PACKED = (".mp3",)
+                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON}
 OPEN_STATIC = {
     "/static/style.css": "style.css",
     "/static/public.js": "public.js",
@@ -91,8 +88,6 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "wisp.svg",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")
-# Wisp's voice clips, app/viewer/audio/<line>.mp3, named in audio/lines.json.
-VOICE_FILE = re.compile(r"audio/[a-z0-9_]+\.mp3")
 _TEXT_PREFIXES = ("text/", "application/json")
 
 
@@ -259,13 +254,12 @@ def refusal_response(ctx: Ctx, kind: str, refusal: PublicRefusal, route: Route |
 
 
 def csp(deps: Deps, *, viewer: bool, signed_in: bool) -> str:
-    """The Content-Security-Policy. A viewer page may also load blob images and workers, and play
-    Wisp's voice files from the website itself (media-src)."""
+    """The Content-Security-Policy. A viewer page may also load blob images and workers."""
     origin = ""
     if signed_in and deps.stack is not None:
         origin = " " + s3_origin(deps.stack.bucket, deps.aws.region)
     images = "'self' blob:" if viewer else "'self'"
-    workers = "; worker-src blob:; media-src 'self'" if viewer else ""
+    workers = "; worker-src blob:" if viewer else ""
     return (f"default-src 'none'; script-src 'self'; style-src 'self'; img-src {images}{workers}; "
             f"connect-src 'self'{origin}; form-action 'self'; frame-ancestors 'none'; "
             "base-uri 'none'")
@@ -303,8 +297,7 @@ def static_response(ctx: Ctx, key: str, *, cache: str) -> Response:
     suffix = key[key.rfind("."):]
     response = Response(OK, STATIC_TYPES.get(suffix, "application/octet-stream"), body,
                         headers={"Cache-Control": cache})
-    if ("gzip" in ctx.request.headers.get("accept-encoding", "") and len(body) > _GZIP_FLOOR
-            and suffix not in _PACKED):
+    if "gzip" in ctx.request.headers.get("accept-encoding", "") and len(body) > _GZIP_FLOOR:
         response.body = _gzipped(key, body)
         response.headers["Content-Encoding"] = "gzip"
         response.headers["Vary"] = "Accept-Encoding"
@@ -332,8 +325,8 @@ def page_static(ctx: Ctx) -> Response:
 
 
 def viewer_file(name: str) -> bool:
-    """Whether the viewer serves a file of app/viewer: one of VIEWER_FILES, or a voice clip."""
-    return name in VIEWER_FILES or VOICE_FILE.fullmatch(name) is not None
+    """Whether the viewer serves a file of app/viewer: one of VIEWER_FILES."""
+    return name in VIEWER_FILES
 
 
 def viewer_static(ctx: Ctx, scope: str = "private") -> Response:
@@ -1105,7 +1098,5 @@ def load_static(root: Path) -> dict[str, bytes]:
     files = {url: base / "static" / name for url, name in OPEN_STATIC.items()}
     files["/static/app.js"] = base / "static" / "app.js"
     files.update({f"/viewer/{name}": base / "viewer" / name for name in VIEWER_FILES})
-    files.update({f"/viewer/audio/{path.name}": path
-                  for path in sorted((base / "viewer" / "audio").glob("*.mp3"))})
     return {url: path.read_bytes() for url, path in files.items() if path.is_file()}
 

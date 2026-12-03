@@ -31,7 +31,7 @@ These commands require Python 3.11+, Node.js 22+, and access to the Cloudflare a
 
 Wrangler uses the account's existing login. The [Worker configuration](../deploy/cloudflare/wrangler.jsonc) maps only `kiroween.voxelis.in` as a custom domain. Cloudflare manages the hostname's DNS and TLS.
 
-[`scripts/stage_site.sh`](../scripts/stage_site.sh) stages the public pages, `_headers`, `_redirects`, and every viewer module, stylesheet and drawing, with the game's layouts and Wisp's voice, under `dist/kiroween-site/`. It copies the E2 logo and favicon from `app/static/`, generates the sample PLY and cameras JSON, and fetches the pinned PlayCanvas engine and its MIT licence. AWS job files, uploads, account data and credentials are outside that list.
+[`scripts/stage_site.sh`](../scripts/stage_site.sh) stages the public pages, `_headers`, `_redirects`, and every viewer module, stylesheet and drawing, with the game's layouts and Wisp's lines, under `dist/kiroween-site/`. It copies the E2 logo and favicon from `app/static/`, generates the sample PLY and cameras JSON, and fetches the pinned PlayCanvas engine and its MIT licence. AWS job files, uploads, account data and credentials are outside that list.
 
 Use Wrangler to serve the staged files locally.
 

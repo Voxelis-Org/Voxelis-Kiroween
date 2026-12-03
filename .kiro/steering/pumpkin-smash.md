@@ -9,9 +9,9 @@ Use this when changing Pumpkin smash or fitting it to a scene. The how-to is [do
 ## The game's rules
 
 - Wisp the ghost hosts the game and is never a target. Wisp lives on the page, not in the scene, so nothing can hit Wisp. Never add a ghost, a person or an animal as something to hit.
-- Players throw candy corn and smash pumpkins. No shooting, guns, bullets, weapons or killing, in code comments, words on screen, voice lines or docs.
+- Players throw candy corn and smash pumpkins. No shooting, guns, bullets, weapons or killing, in code comments, words on screen, Wisp's lines or docs.
 - Three levels, each adding to the one before. Level 1 is the original chase: pumpkins come after you once they see you, and come back after a smash. Level 2 adds hoppers. Level 3 adds glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A catch costs a point; the score never goes below 0. A combo for smashes within 1.5 s. Limited candy corn, refilled at candy bowls. Keep level 1 simple and fun, and add complexity only in later levels.
-- Sound only after the Play click, with a mute button. The words always show: every spoken line is captioned along the bottom, in time with the voice and with the sound off, for listeners whose first language isn't English.
+- Sound only after the Play click, with a mute button: the throw, the smashes, the lanterns' glass and the catches, made in code with Web Audio. No recorded voice and no text-to-speech service: Wisp's lines are words on the paper, in plain English for listeners whose first language isn't English.
 - With reduced motion, nothing sways or floats and every rule shows at once.
 - The light is steady: no flicker and no flash. Lights fade in and out over at least half a second.
 - The player must never get stuck: keep the rules in smash-physics.js that walk a body out of a wall and free one held still, and the jump buffer.
