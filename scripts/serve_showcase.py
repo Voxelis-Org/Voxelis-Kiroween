@@ -91,7 +91,7 @@ def view_from(text: str | None) -> dict[str, Any] | None:
     return {"position": [x, y, z], "yaw": yaw, "pitch": max(-90.0, min(90.0, pitch))}
 
 
-def answer(entry: Entry, target: str, site: str) -> Answer:
+def answer(entry: Entry, target: str) -> Answer:
     """The answer to one GET, by its path, as the website's public showcase routes give it.
     `?view=x,y,z,yaw,pitch` on the page opens it at that view, for trying a spot."""
     parts = urlsplit(target)
@@ -102,7 +102,7 @@ def answer(entry: Entry, target: str, site: str) -> Answer:
         page = stage_page(title=entry.title, credit=None, base=f"{ENTRY}/viewer",
                           splat_url=f"{ENTRY}/clean.sog",
                           cameras_url=f"{ENTRY}/cameras.json" if entry.cameras else None,
-                          settings_url=settings_url, site=site, note=entry.note)
+                          settings_url=settings_url, note=entry.note)
         return Answer(HTTPStatus.OK, "text/html; charset=utf-8", page.encode("utf-8"))
     if path == f"{ENTRY}/clean.sog":
         return file_answer(entry.splat)
@@ -138,7 +138,7 @@ def serve(entry: Entry, port: int) -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802, the name http.server calls
-            result = answer(entry, self.path, site)
+            result = answer(entry, self.path)
             self.send_response(result.status)
             self.send_header("Content-Type", result.content_type)
             self.send_header("Content-Length", str(len(result.body)))
