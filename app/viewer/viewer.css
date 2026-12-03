@@ -158,6 +158,63 @@
   outline: 2px solid #7aa7ff;
   outline-offset: 2px;
 }
+/* The tour's bar, bottom middle while the tour plays: the stop's name and number, larger while
+   it holds there, and Previous, Pause, Next and End. */
+.splat-viewer-tour {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: calc(100% - 16rem);
+  padding: 0.3rem 0.3rem 0.3rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(20, 20, 26, 0.8);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font: 600 0.85rem/1.2 system-ui, sans-serif;
+  transform: translateX(-50%);
+}
+.splat-viewer-tour[hidden] {
+  display: none;
+}
+.splat-viewer-tour-where {
+  margin: 0 0.4rem 0 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.splat-viewer-tour-where.is-holding {
+  font-size: 1.05rem;
+  color: #ffc389;
+}
+.splat-viewer-tour-button {
+  min-width: 2.4rem;
+  min-height: 2.4rem;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.splat-viewer-tour-button:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+.splat-viewer-tour-button:focus-visible {
+  outline: 2px solid #7aa7ff;
+  outline-offset: 2px;
+}
+@media (max-width: 40rem) {
+  .splat-viewer-tour {
+    bottom: 4rem;
+    max-width: calc(100% - 1.5rem);
+  }
+}
 
 .splat-viewer-hint {
   right: 12rem;

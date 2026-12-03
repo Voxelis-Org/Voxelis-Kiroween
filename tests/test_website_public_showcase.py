@@ -10,10 +10,12 @@ import json
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from app import pages
 from app.handler import handle
-from app.showcase import check_layout, check_settings, settings_of
+from app.showcase import changed_stops, check_layout, check_settings, check_stop, settings_of
 from cloud.errors import CloudError
 from tests.website_helpers import JOB_ID, event, json_body, seed_job, sign_in_as, website, website_config
 
@@ -176,7 +178,8 @@ def test_the_settings_are_the_defaults_until_the_owner_sets_them(deps) -> None:
     put_entry(deps, shown=True)
     data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))
     assert data == {"fov": 100, "start_view": None, "fullscreen": True, "tour": True,
-                    "haunted": False, "move_speed": 100, "smash": True, "layout": None}
+                    "haunted": False, "move_speed": 100, "smash": True, "layout": None,
+                    "tour_stops": []}
 
 
 def test_the_viewer_files_and_wisps_lines_are_public_only_beside_a_shown_entry(deps) -> None:
@@ -185,6 +188,16 @@ def test_the_viewer_files_and_wisps_lines_are_public_only_beside_a_shown_entry(d
     assert module["statusCode"] == 200 and module["headers"]["Cache-Control"] == "public, max-age=3600"
     lines = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/lines.json")
     assert lines["statusCode"] == 200 and lines["headers"]["Content-Type"] == "application/json"
+    # The game's three sound effects and their licence are served beside a shown entry.
+    from app.handler import load_static
+    from tests.website_helpers import REPO_ROOT
+    bundle = load_static(REPO_ROOT)
+    for name in ("laser-3.wav", "explode-3.wav", "collect-3.wav", "SFX-LICENSE.txt"):
+        deps.static[f"/viewer/audio/{name}"] = bundle[f"/viewer/audio/{name}"]
+        answer = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/{name}")
+        assert answer["statusCode"] == 200, name
+    wav = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/laser-3.wav")
+    assert wav["headers"]["Content-Type"] == "audio/wav"
     # There's no voice: no clip is served, even one put in the bundle.
     deps.static["/viewer/audio/intro_1.mp3"] = b"ID3" + b"\x00" * 2000
     for bad in ("audio/../handler.py", "audio/intro_1.mp3", "audio/missing.mp3", "README.md",
@@ -221,8 +234,28 @@ def test_featured_opens_the_featured_shown_entry(deps) -> None:
     put_entry(deps, shown=True, featured=True)
     answer = call(deps, "GET", "/showcase/featured")
     assert answer["statusCode"] == 302 and answer["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    # The public site's hero links here with the mode to open in, which goes along.
+    for mode in ("explore", "tour", "play"):
+        moved = call(deps, "GET", "/showcase/featured", query=f"mode={mode}")
+        assert moved["headers"]["Location"] == f"/showcase/{JOB_ID}?mode={mode}"
+    for odd in ("mode=evil", "mode=play%26x%3D1", "mode=https://example.org", "play"):
+        assert call(deps, "GET", "/showcase/featured", query=odd)["headers"]["Location"] == f"/showcase/{JOB_ID}"
     put_entry(deps, shown=False, featured=True)
     assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
+    assert call(deps, "GET", "/showcase/featured", query="mode=play")["headers"]["Location"] == f"{SITE}/#play"
+    assert call(deps, "GET", "/showcase/featured", query="mode=x")["headers"]["Location"] == f"{SITE}/#explore"
+
+
+def test_the_landing_page_has_the_featured_rooms_tour_and_game_as_two_buttons(deps) -> None:
+    landing = text(call(deps, "GET", "/"))
+    assert "Take the tour" not in landing                   # nothing shown yet
+    put_entry(deps, shown=True)
+    landing = text(call(deps, "GET", "/"))
+    assert "Real rooms." in landing and "Take the tour" not in landing   # shown, not featured
+    put_entry(deps, shown=True, featured=True)
+    landing = text(call(deps, "GET", "/"))
+    assert f'href="/showcase/{JOB_ID}?mode=tour">Take the tour</a>' in landing
+    assert f'href="/showcase/{JOB_ID}?mode=play">Play Pumpkin smash</a>' in landing
 
 
 def test_shown_entries_are_listed_in_their_order(deps) -> None:
@@ -375,8 +408,150 @@ def test_the_cloudshell_command_still_adds_and_the_manager_lists_it(deps) -> Non
     assert "From CloudShell" in page and "Hidden" in page
 
 
-# The checks on their own
+# Tour stops
 
+VIEW = {"position": [1, 2, 3], "yaw": 30, "pitch": -5}
+STOP = {"name": "By the window", "view": VIEW}
+
+
+def add_stop(deps, cookies: dict, csrf: str, stop: object) -> dict:
+    return call(deps, "POST", f"/api/showcase/{JOB_ID}/stops", cookies=cookies,
+                headers={"x-csrf-token": csrf}, body=json.dumps(stop))
+
+
+def stop_names(deps) -> list[str]:
+    return [stop["name"] for stop in json.loads(entry_item(deps).get("tour_stops", "[]"))]
+
+
+def test_the_owner_adds_tour_stops_on_the_job_page_and_they_are_served_in_order(deps) -> None:
+    put_entry(deps, shown=True)
+    cookies, csrf = owner(deps)
+    result = text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert f'data-stops-url="/api/showcase/{JOB_ID}/stops"' in result
+    for name in ("Door", "By the window"):
+        answer = add_stop(deps, cookies, csrf, {**STOP, "name": f"  {name} "})
+        assert answer["statusCode"] == 200 and json_body(answer) == {"ok": True, "name": name}
+    data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))
+    assert [stop["name"] for stop in data["tour_stops"]] == ["Door", "By the window"]
+    assert data["tour_stops"][0]["view"] == {"position": [1.0, 2.0, 3.0], "yaw": 30.0, "pitch": -5.0}
+    # The owner's preview on the job's page tours the same stops.
+    result = text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert "&quot;tour_stops&quot;:[{&quot;name&quot;:&quot;Door&quot;" in result
+    judges, _ = sign_in_as(deps, "judges")
+    assert "data-stops-url" not in text(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=judges))
+
+
+def test_a_stop_needs_the_owner_a_sign_in_and_the_csrf_token(deps) -> None:
+    put_entry(deps, shown=True, tour_stops=json.dumps([STOP]))
+    before = dict(entry_item(deps))
+    cookies, csrf = sign_in_as(deps, "judges")
+    refused = add_stop(deps, cookies, csrf, STOP)
+    assert refused["statusCode"] == 403 and json_body(refused)["error"] == "forbidden"
+    assert call(deps, "POST", f"/owner/showcase/{JOB_ID}/stops", cookies=cookies,
+                body=form(csrf, stop="0", action="remove"))["statusCode"] == 403
+    owner_cookies, owner_csrf = owner(deps)
+    assert call(deps, "POST", f"/api/showcase/{JOB_ID}/stops", cookies=owner_cookies,
+                body=json.dumps(STOP))["statusCode"] == 403
+    assert call(deps, "POST", f"/owner/showcase/{JOB_ID}/stops", cookies=owner_cookies,
+                body=form("wrong", stop="0", action="remove"))["statusCode"] == 403
+    signed_out = call(deps, "POST", f"/owner/showcase/{JOB_ID}/stops",
+                      body=form(owner_csrf, stop="0", action="remove"))
+    assert signed_out["statusCode"] == 303 and signed_out["headers"]["Location"] == "/signin"
+    assert call(deps, "POST", f"/api/showcase/{JOB_ID}/stops", headers={"x-csrf-token": owner_csrf},
+                body=json.dumps(STOP))["statusCode"] in (401, 403)
+    assert entry_item(deps) == before
+    assert add_stop(deps, owner_cookies, owner_csrf, STOP)["statusCode"] == 200
+
+
+@pytest.mark.parametrize(("stop", "words"), [
+    ({**STOP, "name": ""}, "name"), ({**STOP, "name": "   "}, "name"),
+    ({**STOP, "name": "x" * 41}, "name"), ({**STOP, "name": "a\x07b"}, "name"), ({"view": VIEW}, "name"),
+    ({**STOP, "view": {"position": [0, 0], "yaw": 0, "pitch": 0}}, "view"),
+    ({**STOP, "view": {"position": [0, 0, 0], "yaw": 0, "pitch": 91}}, "view"),
+    ({"name": "Door"}, "view"), (["Door"], "understood"),
+])
+def test_a_bad_stop_is_refused_with_a_readable_message(deps, stop, words) -> None:
+    put_entry(deps, shown=True)
+    before = dict(entry_item(deps))
+    cookies, csrf = owner(deps)
+    answer = add_stop(deps, cookies, csrf, stop)
+    assert answer["statusCode"] == 400 and words in json_body(answer)["message"].lower()
+    assert entry_item(deps) == before
+
+
+def test_an_entry_holds_at_most_its_limit_of_stops(deps) -> None:
+    assert website_config().showcase_max_stops == 12
+    put_entry(deps, shown=True)
+    cookies, csrf = owner(deps)
+    for n in range(12):
+        assert add_stop(deps, cookies, csrf, {**STOP, "name": f"Stop {n}"})["statusCode"] == 200
+    full = add_stop(deps, cookies, csrf, {**STOP, "name": "One more"})
+    assert full["statusCode"] == 400 and "at most 12 tour stops" in json_body(full)["message"]
+    assert len(stop_names(deps)) == 12
+
+
+def test_the_manager_moves_and_removes_stops(deps) -> None:
+    put_entry(deps, shown=True, tour_stops=json.dumps([{"name": n, "view": VIEW} for n in "ABC"]))
+    cookies, csrf = owner(deps)
+    page = text(call(deps, "GET", "/owner/showcase", cookies=cookies))
+    assert page.count(f'action="/owner/showcase/{JOB_ID}/stops"') == 3 and "1. A" in page
+
+    def act(index: int, action: str) -> dict:
+        return call(deps, "POST", f"/owner/showcase/{JOB_ID}/stops", cookies=cookies,
+                    body=form(csrf, stop=str(index), action=action))
+
+    moved = act(2, "up")
+    assert moved["statusCode"] == 303 and moved["headers"]["Location"] == f"/owner/showcase#entry-{JOB_ID}"
+    assert stop_names(deps) == ["A", "C", "B"]
+    assert act(0, "down")["statusCode"] == 303 and stop_names(deps) == ["C", "A", "B"]
+    assert act(0, "up")["statusCode"] == 303 and stop_names(deps) == ["C", "A", "B"]
+    assert act(1, "remove")["statusCode"] == 303 and stop_names(deps) == ["C", "B"]
+    assert act(5, "remove")["statusCode"] == 400 and act(0, "sideways")["statusCode"] == 400
+    assert stop_names(deps) == ["C", "B"]
+    act(0, "remove")
+    act(0, "remove")
+    assert "tour_stops" not in entry_item(deps)
+    assert json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))["tour_stops"] == []
+    assert "No tour stops yet" in text(call(deps, "GET", "/owner/showcase", cookies=cookies))
+
+
+def test_a_stored_stop_that_no_longer_reads_is_left_out(deps) -> None:
+    stored = [STOP, {"name": "", "view": VIEW}, {"name": "Bad", "view": {"position": [0]}}, "x"]
+    put_entry(deps, shown=True, tour_stops=json.dumps(stored))
+    data = json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))
+    assert [stop["name"] for stop in data["tour_stops"]] == ["By the window"]
+    put_entry(deps, shown=True, tour_stops="not json")
+    assert json_body(call(deps, "GET", f"/showcase/{JOB_ID}/settings.json"))["tour_stops"] == []
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.integers(0, 12), st.lists(st.tuples(st.integers(-1, 14), st.sampled_from(["up", "down", "remove"])),
+                                    max_size=30))
+def test_property_moves_and_removes_keep_every_stop_not_removed_once_each(count, actions) -> None:
+    names = [f"S{n}" for n in range(count)]
+    stops = [{"name": name, "view": VIEW} for name in names]
+    removed = []
+    for index, action in actions:
+        if not 0 <= index < len(stops):
+            with pytest.raises(CloudError):
+                changed_stops(stops, index, action)
+            continue
+        if action == "remove":
+            removed.append(stops[index]["name"])
+        stops = changed_stops(stops, index, action)
+    kept = [stop["name"] for stop in stops]
+    assert len(set(kept)) == len(kept)
+    assert sorted(kept + removed) == sorted(names)
+
+
+def test_check_stop_trims_the_name_and_keeps_the_view() -> None:
+    wc = website_config()
+    assert check_stop({"name": " Door ", "view": VIEW}, wc) == {
+        "name": "Door", "view": {"position": [1.0, 2.0, 3.0], "yaw": 30.0, "pitch": -5.0}}
+    assert check_stop({"name": "x" * 40, "view": VIEW}, wc)["name"] == "x" * 40
+
+
+# The checks on their own
 def test_check_settings_keeps_the_limits() -> None:
     wc = website_config()
     good = {"fov": 60, "move_speed": 25, "fullscreen": False, "tour": False, "haunted": True,
@@ -395,6 +570,45 @@ def test_stored_settings_that_no_longer_fit_fall_back_to_the_defaults() -> None:
     entry = ShowcaseEntry(JOB_ID, "t", "own", None, 0, settings={"fov": 500})
     assert settings_of(entry, wc)["fov"] == 100
     assert settings_of(None, wc)["fullscreen"] is True
+
+
+def test_the_repos_room_layouts_pass_the_check_as_they_are() -> None:
+    wc = website_config()
+    root = Path(__file__).resolve().parents[1] / "app" / "viewer" / "game"
+    for name in ("img0653-room.json", "lantern-room.json"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert len(text.encode("utf-8")) <= wc.showcase_layout_max_bytes, name
+        assert check_layout(text, wc) == json.loads(text), name
+
+
+@pytest.mark.parametrize(("field", "value", "words"), [
+    ("blocks", [{"min": [1, 0, 0], "max": [0, 0, 0]}], "blocks"),
+    ("blocks", [{"min": [0, 0, 0]}], "blocks"),
+    ("blocks", "beds", "blocks"),
+    ("radius", 0, "radius"),
+    ("radius", True, "radius"),
+    ("start", {"position": [0, 0], "yaw": 0, "pitch": 0}, "start"),
+    ("start", {"position": [0, 0, 0], "yaw": 0, "pitch": 95}, "start"),
+    ("rounds", [{"chase": "no"}], "rounds"),
+    ("rounds", [{"name": "x" * 41}], "rounds"),
+    ("rounds", [{"name": "two\nlines"}], "rounds"),
+    ("floor", {"point": [0, 0, 0], "normal": [1, 0, 0]}, "floor"),
+    ("floor", {"point": [0, 0], "normal": [0, 1, 0]}, "floor"),
+])
+def test_check_layout_refuses_bad_blocks_start_radius_and_rounds(field, value, words) -> None:
+    spot = {"position": [0, 0, 0], "normal": [0, 1, 0]}
+    with pytest.raises(CloudError, match=words):
+        check_layout(json.dumps({"pumpkins": [spot], field: value}), website_config())
+
+
+def test_check_layout_takes_true_or_false_and_a_name_in_rounds() -> None:
+    spot = {"position": [0, 0, 0], "normal": [0, 1, 0]}
+    rounds = [{"name": "Still pumpkins", "chase": False, "hop_seconds": 0}, {}, {"lanterns": 2}]
+    data = {"pumpkins": [spot], "rounds": rounds, "radius": 0.3,
+            "start": {"position": [1, 2, 3], "yaw": 10, "pitch": -20},
+            "blocks": [{"min": [0, 0, 0], "max": [1, 1, 1]}],
+            "floor": {"point": [0, -1, 0], "normal": [-0.1, 1, 0]}}
+    assert check_layout(json.dumps(data), website_config()) == data
 
 
 def test_check_layout_limits_its_size_and_spots() -> None:

@@ -225,6 +225,9 @@ legend { padding: 0; margin-bottom: 12px; font-size: 1.1rem; font-weight: 800; l
 .hero h1 .line { display: block; }
 .hero .sub { max-width: 34ch; color: var(--paper); font-size: clamp(1.1rem, 1.7vw, 1.3rem); opacity: 0.92; }
 .hero-ctas { display: flex; flex-wrap: wrap; gap: 12px; }
+.featured-room { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px 32px; margin-bottom: 24px; }
+.featured-room h3 { margin: 10px 0 6px; font-size: 1.6rem; font-weight: 800; }
+.featured-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .hero-art { position: relative; min-height: 420px; }
 .room { position: absolute; inset: 0 0 40px 0; overflow: hidden; border: 1px solid var(--line); border-radius: 22px; background: linear-gradient(180deg, #0f1730, #0a0f1f); }
 .room .floor { position: absolute; left: -30%; right: -30%; bottom: -10%; height: 70%; transform: perspective(500px) rotateX(62deg); background:
@@ -425,6 +428,8 @@ progress::-moz-progress-bar { background: var(--signal); border-radius: 6px; }
 .room-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
 .room-list li { display: inline-flex; align-items: center; gap: 4px; padding-left: 14px; border: 1px solid var(--line-strong); border-radius: 999px; font-weight: 650; }
 .room-list .btn { min-height: 34px; }
+.stops-panel { margin: 18px 0; }
+.stops-panel .room-list form { display: inline-flex; gap: 2px; }
 .danger-zone { margin-top: 22px; border-color: var(--danger-line); }
 .danger-zone .row { margin-top: 12px; }
 .enquiry { display: flex; flex-direction: column; gap: 8px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--deep); }

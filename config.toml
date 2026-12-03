@@ -1046,6 +1046,11 @@ showcase_max_order = 999
 showcase_layout_max_bytes = 16384
 # Most pumpkin spots, and separately candy bowl spots, in one game layout.
 showcase_layout_max_spots = 64
+# Most tour stops a showcase entry may have: named views its owner saves on the job's page, which
+# the tour walks to in order. With none, the viewer picks its own from the filmed path.
+showcase_max_stops = 12
+# Longest tour stop name, in characters.
+showcase_stop_name_chars = 40
 # A shown entry's public page serves this file from its job's out/ folder in place of clean.sog
 # when the job has one: a copy of the splat edited by hand after training. The job's own page,
 # download and files stay as the pipeline made them.

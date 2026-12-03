@@ -16,17 +16,25 @@ export const RESPAWN_SECONDS = 1;
 // The pumpkin's radius, in scene lengths.
 export const PUMPKIN_RADIUS = 0.035;
 
-// The throw: it starts this far in front of the camera, in scene lengths, low in the view, and
-// reaches where it was aimed in THROW_SECONDS. A throw that passes no pumpkin flies MISS_DISTANCE
+// The throw: it leaves the crosshair, THROW_LEAD scene lengths in front of the camera on the
+// aim's ray, and flies at THROW_SPEED scene lengths a second, for THROW_SECONDS to
+// THROW_MAX_SECONDS, on an arc that rises THROW_ARC of its length above the aim's ray and comes
+// down where it was aimed, so you see it go. A throw that passes no pumpkin flies MISS_DISTANCE
 // scene lengths and fades.
 export const THROW_SECONDS = 0.2;
-const THROW_START = 0.06;
-const THROW_DROP = 0.7;
+export const THROW_MAX_SECONDS = 0.55;
+export const THROW_SPEED = 2.2;
+const THROW_LEAD = 0.03;
 export const MISS_DISTANCE = 0.8;
 // The candy corn's length, in pumpkin radii, and how high its flight arcs, as a share of its length.
 export const CANDY_SIZE = 0.55;
-const THROW_ARC = 0.04;
-
+export const THROW_ARC = 0.08;
+// The shapes' real size, as smash-meshes.js draws them: a pumpkin is a radius wide each way and
+// PUMPKIN_HALF_HEIGHT radii high each way; a lantern is LANTERN_HALF_WIDTH of its size wide each
+// way and LANTERN_HALF_HEIGHT high each way. A throw counts only inside these.
+export const PUMPKIN_HALF_HEIGHT = 0.7;
+export const LANTERN_HALF_WIDTH = 0.25;
+export const LANTERN_HALF_HEIGHT = 0.5;
 // The burst, in pumpkin radii and seconds. Everything is gone PIECE_SECONDS after the smash.
 export const PIECE_SECONDS = 1.5;
 export const MAX_PARTICLES = 300;
@@ -117,16 +125,17 @@ export function furyKick(fury, amount) {
 // The light for a fury from 0 to 1: how much of its own colour a splat keeps (a cool dim room when
 // calm, warmer and brighter when fired up), how bright the pumpkins' light is, and the warm light
 // around the player, its strength and its reach in scene lengths.
+// The room stays a haunted dusk whatever the fury: fired up, it warms a little, never to a glare.
 const CALM_ROOM = [0.46, 0.45, 0.54];
-const FIRED_ROOM = [0.74, 0.65, 0.56];
+const FIRED_ROOM = [0.58, 0.53, 0.54];
 export function lightingFor(fury) {
     const f = smoothstep(fury);
     const mix = (a, b) => a + (b - a) * f;
     return {
         keep: CALM_ROOM.map((value, c) => mix(value, FIRED_ROOM[c])),
-        pumpkinGain: mix(1.1, 1.8),
-        playerStrength: mix(0.35, 0.9),
-        playerReach: mix(0.16, 0.3),
+        pumpkinGain: mix(0.9, 1.2),
+        playerStrength: mix(0.25, 0.45),
+        playerReach: mix(0.12, 0.18),
     };
 }
 
@@ -170,40 +179,62 @@ export function screenRay(view, x, y, width, height) {
     return { origin: [...view.position], direction };
 }
 
-// The pumpkin a throw smashes: the nearest one whose middle the ray passes within its radius of,
-// as { index, distance }, with the distance along the ray to where the ray enters it. targets is
-// [{ centre, radius }], with null for an empty place. Pumpkins behind the start, or further than
-// maxDistance, don't count. null when the throw passes every pumpkin.
+// Where a ray from origin along unit direction enters a target, or null when it passes it. A
+// target is { centre, radius } for a ball, or with height, its half-height, for a shape that's
+// radius wide each way across and height each way up: the ray is squashed upright by
+// radius / height so the shape is a ball, which keeps the distance along the ray the same.
+export function enterDistance(origin, direction, target) {
+    const squash = target.height > 0 ? target.radius / target.height : 1;
+    const c = [target.centre[0] - origin[0], (target.centre[1] - origin[1]) * squash, target.centre[2] - origin[2]];
+    const d = [direction[0], direction[1] * squash, direction[2]];
+    const a = dot(d, d);
+    const b = dot(d, c);
+    const disc = b * b - a * (dot(c, c) - target.radius * target.radius);
+    if (disc < 0 || a < 1e-18) {
+        return null;
+    }
+    const root = Math.sqrt(disc);
+    if ((b + root) / a < 0) {
+        return null;                     // the shape is behind the start
+    }
+    return Math.max(0, (b - root) / a);
+}
+// The pumpkin a throw smashes: the nearest one the ray passes through, by its real shape, as
+// { index, distance }, with the distance along the ray to where the ray enters it. targets is
+// [{ centre, radius, height? }], with null for an empty place. Pumpkins behind the start, or
+// further than maxDistance, don't count. null when the throw passes every pumpkin.
 export function throwHit(origin, direction, targets, maxDistance = Infinity) {
     let best = null;
     targets.forEach((target, index) => {
         if (!target) {
             return;
         }
-        const d = [target.centre[0] - origin[0], target.centre[1] - origin[1], target.centre[2] - origin[2]];
-        const along = dot(d, direction);
-        const missSquared = dot(d, d) - along * along;
-        const radiusSquared = target.radius * target.radius;
-        if (along < 0 || missSquared > radiusSquared) {
-            return;
-        }
-        const distance = Math.max(0, along - Math.sqrt(radiusSquared - missSquared));
-        if (distance <= maxDistance && (best === null || distance < best.distance)) {
+        const distance = enterDistance(origin, direction, target);
+        if (distance !== null && distance <= maxDistance && (best === null || distance < best.distance)) {
             best = { index, distance };
         }
     });
     return best;
 }
-
-// Where the candy corn starts: just below the middle of the view, a little in front of the camera.
-export function throwStart(view) {
-    const { forward, up } = cameraAxes(view);
-    const ahead = THROW_START * view.sceneLength;
-    const drop = ahead * Math.tan((view.fov * Math.PI) / 360) * THROW_DROP;
-    return [0, 1, 2].map((c) => view.position[c] + forward[c] * ahead - up[c] * drop);
+// The real shape of a target as drawn, for throwHit: a pumpkin of drawn radius r, or a lantern of
+// drawn size s.
+export function targetShape(kind, centre, size) {
+    return kind === 'lantern'
+        ? { centre, radius: size * LANTERN_HALF_WIDTH, height: size * LANTERN_HALF_HEIGHT }
+        : { centre, radius: size, height: size * PUMPKIN_HALF_HEIGHT };
 }
 
-// A throw from start to target, arcing a little upward, over seconds.
+// Where the candy corn starts: on the aim's ray, a little in front of the camera, so it leaves
+// the crosshair. ray is { origin, direction }, as screenRay gives it.
+export function throwStart(view, ray = screenRay(view, 0.5, 0.5, 1, 1)) {
+    const ahead = THROW_LEAD * view.sceneLength;
+    return [0, 1, 2].map((c) => ray.origin[c] + ray.direction[c] * ahead);
+}
+// How long a throw of this length takes, in seconds: at THROW_SPEED, within its limits.
+export function throwSeconds(length, sceneLength) {
+    return clamp(length / (THROW_SPEED * sceneLength), THROW_SECONDS, THROW_MAX_SECONDS);
+}
+// A throw from start to target, arcing upward, over seconds.
 export function createThrow(start, target, seconds = THROW_SECONDS) {
     const length = Math.hypot(target[0] - start[0], target[1] - start[1], target[2] - start[2]);
     return { start: [...start], target: [...target], seconds, arc: length * THROW_ARC };

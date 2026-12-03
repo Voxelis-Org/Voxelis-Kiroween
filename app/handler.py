@@ -44,10 +44,11 @@ from app import listings, pages, proxy, sessions, shares, uploads, website_start
 from app.errors import (BAD_REQUEST, FORBIDDEN, NOT_FOUND, SERVER, TOO_LARGE, PublicRefusal,
                         bad_request, not_found)
 from app.limits import is_stopped, stop_line
-from app.showcase import (FOOTAGE_LICENCES, ShowcaseEntry, add_entry, check_entry, check_layout,
-                          check_order, check_settings, check_view, entry_key, featured_entry,
-                          licence_line, list_entries, public_splat, read_entry, remove_entry,
-                          set_featured, settings_of, settings_text, shown_entries, update_entry)
+from app.showcase import (FOOTAGE_LICENCES, ShowcaseEntry, add_entry, add_stop, change_stop,
+                          check_entry, check_layout, check_order, check_settings, check_view,
+                          entry_key, featured_entry, licence_line, list_entries, public_splat,
+                          read_entry, remove_entry, set_featured, settings_of, settings_text,
+                          shown_entries, update_entry)
 from app.statuses import DONE, FINAL, JobView, job_view, list_jobs, may_see, out_prefix, status_text
 from app.web import Deps, Request, Response
 from cloud.aws import aws_setting, s3_origin
@@ -64,6 +65,8 @@ UNAUTHORIZED = 401
 OWNERS_ONLY = "Only the showcase's owners can change it."
 # Where a public page sends people when the showcase has nothing to show yet.
 LANTERN_ROOM = "/#explore"
+# The stage's modes, which /showcase/featured passes on in ?mode= (app/viewer/modes.js).
+MODES = ("explore", "tour", "play")
 _GZIP_FLOOR = 1024
 _MS = 1000
 _MINUTE = 60
@@ -71,7 +74,7 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON}
+                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav"}
 OPEN_STATIC = {
     "/static/style.css": "style.css",
     "/static/public.js": "public.js",
@@ -84,7 +87,9 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "smash-place.js", "smash-meshes.js", "smash-sound.js", "smash-physics.js",
                 "smash-human.js", "smash.css", "smash-rules.js", "smash-layout.js", "smash-story.js",
                 "game/rounds.json", "game/lantern-room.json", "audio/lines.json",
+                "audio/laser-3.wav", "audio/explode-3.wav", "audio/collect-3.wav", "audio/SFX-LICENSE.txt",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
+                "modes.js", "stops.js",
                 "wisp.svg",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")
@@ -367,10 +372,12 @@ def home(ctx: Ctx) -> Response:
     if sessions.current(ctx.request, ctx.deps, ctx.now) is not None:
         return sessions.redirect("/jobs")
     try:
-        entries = [(entry.job_id, entry.title) for entry in shown_entries(ctx.deps.aws)][:3]
+        shown = shown_entries(ctx.deps.aws)
     except CloudError:
-        entries = []
-    return html_response(pages.landing_page(entries))
+        shown = []
+    entries = [(entry.job_id, entry.title) for entry in shown][:3]
+    featured = next(((entry.job_id, entry.title) for entry in shown if entry.featured), None)
+    return html_response(pages.landing_page(entries, featured=featured))
 
 
 def jobs_page(ctx: Ctx) -> Response:
@@ -433,7 +440,7 @@ def _visible(ctx: Ctx) -> tuple[str, Mapping[str, Any] | None, Mapping[str, Any]
 
 
 def _viewer(ctx: Ctx, view: JobView, base: str, *, settings: str | None = None,
-            use_view_url: str | None = None) -> pages.Viewer | None:
+            use_view_url: str | None = None, stops_url: str | None = None) -> pages.Viewer | None:
     if view.status not in DONE or view.result_file is None:
         return None
     deps = ctx.deps
@@ -444,7 +451,7 @@ def _viewer(ctx: Ctx, view: JobView, base: str, *, settings: str | None = None,
                if view.has_cameras else None)
     ctx.viewer_page = True
     return pages.Viewer(splat_url=splat, cameras_url=cameras, base=base, settings=settings,
-                        use_view_url=use_view_url)
+                        use_view_url=use_view_url, stops_url=stops_url)
 
 
 def result(ctx: Ctx, share: pages.ShareState | None = None) -> Response:
@@ -456,13 +463,18 @@ def result(ctx: Ctx, share: pages.ShareState | None = None) -> Response:
     finished = view.status in DONE and view.result_file is not None
     if held is not None and finished and share is None:
         share = pages.ShareState(on=isinstance(held.get("share_hash"), str))
-    # A showcase entry opens with its own settings, so its owner sees what the public will, and
-    # an owner gets "Use this view" to save the start view.
-    settings = settings_text(settings_of(shown, deps.website)) if shown else None
-    use_view = f"/api/showcase/{job_id}/view" if shown and _is_owner(ctx) else None
+    # A showcase entry opens with its own settings and tour stops, so its owner sees what the
+    # public will, and an owner gets "Use this view" to save the start view and a box to add the
+    # view as a tour stop.
+    settings = (settings_text({**settings_of(shown, deps.website),
+                               "tour_stops": list(shown.tour_stops)}) if shown else None)
+    owner = shown is not None and _is_owner(ctx)
+    use_view = f"/api/showcase/{job_id}/view" if owner else None
+    stops_url = f"/api/showcase/{job_id}/stops" if owner else None
     page = pages.result_page(view, csrf=session.csrf, poll_seconds=round(deps.cloud.poll_seconds),
                              viewer=_viewer(ctx, view, "/viewer", settings=settings,
-                                            use_view_url=use_view), download=True,
+                                            use_view_url=use_view, stops_url=stops_url),
+                             download=True,
                              share=share if held is not None and finished else None,
                              showcase_line=licence_line(shown) if shown else None,
                              title=shown.title if shown else None,
@@ -625,6 +637,29 @@ def api_use_view(ctx: Ctx) -> Response:
     return json_response(OK, {"ok": True})
 
 
+def api_add_stop(ctx: Ctx) -> Response:
+    _owner(ctx)
+    entry = _owned_entry(ctx)
+    try:
+        stop = add_stop(ctx.deps.aws, entry, _json(ctx), ctx.deps.website)
+    except CloudError as error:
+        raise bad_request(str(error)) from None
+    return json_response(OK, {"ok": True, "name": stop["name"]})
+
+
+def owner_stop(ctx: Ctx) -> Response:
+    """The manager's Up, Down and Remove on one tour stop: fields `stop` (its place, from 0) and
+    `action`."""
+    _owner(ctx)
+    entry = _owned_entry(ctx)
+    fields = sessions.form(ctx.request)
+    try:
+        change_stop(ctx.deps.aws, entry, _whole_field(fields, "stop"), fields.get("action", ""))
+    except CloudError as error:
+        raise bad_request(str(error)) from None
+    return sessions.redirect(f"/owner/showcase#entry-{entry.job_id}")
+
+
 # The public showcase: read-only, with no sign-in. Only a shown entry whose Job finished with a
 # clean.sog answers; anything else is the same 404 as a page that doesn't exist.
 
@@ -658,9 +693,15 @@ def showcase_list(ctx: Ctx) -> Response:
 
 
 def showcase_featured(ctx: Ctx) -> Response:
+    """The featured entry's page, or the Lantern Room when there's none, in the mode ?mode= asks
+    for. Any other ?mode= value is left out."""
     entry = featured_entry(ctx.deps.aws)
-    target = (f"/showcase/{entry.job_id}" if entry is not None
-              else ctx.deps.website.public_site + LANTERN_ROOM)
+    mode = ctx.request.query.get("mode")
+    mode = mode if mode in MODES else None
+    if entry is None:
+        target = ctx.deps.website.public_site + (f"/#{mode}" if mode else LANTERN_ROOM)
+    else:
+        target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode else "")
     return _found(target, "no-store")
 
 
@@ -697,7 +738,8 @@ def showcase_cameras(ctx: Ctx) -> Response:
 
 def showcase_settings(ctx: Ctx) -> Response:
     entry, _, _ = _public_view(ctx)
-    data = {**settings_of(entry, ctx.deps.website), "layout": entry.layout}
+    data = {**settings_of(entry, ctx.deps.website), "layout": entry.layout,
+            "tour_stops": list(entry.tour_stops)}
     return json_response(OK, data)
 
 
@@ -1064,6 +1106,7 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/owner/showcase", "page", owner_add),
     _route("POST", rf"/owner/showcase/{_JOB}", "page", owner_save),
     _route("POST", rf"/owner/showcase/{_JOB}/remove", "page", owner_remove),
+    _route("POST", rf"/owner/showcase/{_JOB}/stops", "page", owner_stop),
     _route("GET", r"/listings", "page", listings_list),
     _route("GET", r"/listings/new", "page", listing_new),
     _route("POST", r"/listings", "page", listing_create),
@@ -1086,6 +1129,7 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/api/jobs/sample", "script", api_start_sample),
     _route("GET", rf"/api/jobs/{_JOB}/status", "script", api_status),
     _route("POST", rf"/api/showcase/{_JOB}/view", "script", api_use_view),
+    _route("POST", rf"/api/showcase/{_JOB}/stops", "script", api_add_stop),
     _route("POST", rf"/api/listings/{_LISTING}/rooms", "script", api_listing_room),
     _route("POST", rf"/api/listings/{_LISTING}/view", "script", api_listing_view),
 )

@@ -11,14 +11,17 @@ import { CamerasError, fallbackView, parseCameras, startView, verticalFov, viewe
 import { WALK_KEYS, dolly, pinchLengths, turn, walk, wheelLengths } from './controls.js';
 import { createHaunt, tapCounter } from './haunt.js';
 import { loadingProgress } from './loading.js';
-import { createMotionScale, transformMoved } from './motion.js';
+import { transformMoved } from './motion.js';
 import {
     MOVE_KEYS, cameraDriver, configure, createNavigation, doubleTaps, joystickSpot, keepKeysInside,
 } from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
 import { checkView, viewerSettings } from './settings.js';
 import { createPumpkinSmash } from './smash.js';
-import { buildTourPath, createTour } from './tour.js';
+import { readLayout } from './smash-layout.js';
+import { buildWallsGrid } from './smash-place.js';
+import { autoStops, createPlanner, createStopTour } from './stops.js';
+import { PACE_SECONDS, buildTourPath } from './tour.js';
 
 // Drawing at the screen's full pixel ratio costs a phone, or a laptop's integrated GPU, a lot for
 // little gain on a splat, so every screen draws at most 1.5 pixels per CSS pixel. On a laptop's
@@ -38,8 +41,8 @@ const PICK_ALPHA = 0.1;
 
 const HINT_TOUCH = 'Drag to turn around the room, two fingers to pan, pinch to zoom, double-tap to focus.';
 const HINT_MOUSE = 'Drag to turn around the room, right-drag to pan, scroll to zoom, WASD to move, double-click to focus.';
-const HINT_TOUR_TOUCH = ' Tap Tour to walk the filmed path.';
-const HINT_TOUR_MOUSE = ' Space or Tour walks the filmed path.';
+const HINT_TOUR_TOUCH = ' Tap Tour for a walk through the room.';
+const HINT_TOUR_MOUSE = ' Tour walks through the room, stop by stop: Space pauses it.';
 // What the Walk button says each mode does, on a touch screen and with a mouse.
 const MODE_TOUCH = {
     orbit: 'Orbit: drag to turn around the room, pinch to zoom.',
@@ -128,8 +131,11 @@ function loadSplat(app, url, onProgress) {
 // Returns the viewer's handle at once; loading goes on in the background and shows its progress
 // and any error in the container. The handle:
 //   destroy()      takes the viewer down
-//   toggleTour()   plays or pauses the tour
-//   playGame()     opens Pumpkin smash, from its opening
+//   toggleTour()   starts the tour, or pauses it and carries on while it plays
+//   startTour()    starts the tour, giving false when there's none or a game has the camera
+//   stopTour()     ends the tour where it is, handing the camera to the controls
+//   playGame()     opens Pumpkin smash, from its opening, giving false when there's no game
+//   stopGame()     ends Pumpkin smash and puts the room back
 //   currentView()  { position, yaw, pitch } of the camera now, or null before it loads
 //   goToView(view) puts the camera at a { position, yaw, pitch } view, like a listing's room,
 //                  stopping the tour; false before the splat loads or while a game has the camera
@@ -167,6 +173,24 @@ export function mountViewer(container, sources, options = {}) {
     walkButton.type = 'button';
     walkButton.hidden = true;
     walkButton.setAttribute('aria-pressed', 'false');
+    // The tour's bar while it plays (stops.js): the stop it's at or walking to, with Previous,
+    // Pause, Next and End.
+    const tourBar = element('div', 'splat-viewer-tour');
+    tourBar.hidden = true;
+    const tourWhere = element('p', 'splat-viewer-tour-where');
+    tourWhere.setAttribute('aria-live', 'polite');
+    const tourButton = (text, label) => {
+        const made = element('button', 'splat-viewer-tour-button', text);
+        made.type = 'button';
+        made.title = label;
+        made.setAttribute('aria-label', label);
+        return made;
+    };
+    const tourPrevious = tourButton('⏮', 'Previous stop');
+    const tourPause = tourButton('❚❚', 'Pause the tour');
+    const tourNext = tourButton('⏭', 'Next stop');
+    const tourEnd = tourButton('✕', 'End the tour');
+    tourBar.append(tourWhere, tourPrevious, tourPause, tourNext, tourEnd);
     const toast = element('p', 'splat-viewer-toast');
     toast.setAttribute('aria-live', 'polite');
     toast.hidden = true;
@@ -220,7 +244,7 @@ export function mountViewer(container, sources, options = {}) {
     };
     cleanups.push(() => clearTimeout(toastTimer));
     const haunt = createHaunt(container, announce);
-    container.append(sticks, loading, status, hint, logo, play, walkButton, toast);
+    container.append(sticks, loading, status, hint, logo, play, walkButton, tourBar, toast);
 
     const show = (text) => {
         status.textContent = text;
@@ -271,38 +295,83 @@ export function mountViewer(container, sources, options = {}) {
             knob.hidden = true;
         }
     };
+    // The tour's bar shows the stop it's at, by name, or the one it's walking to, redrawn only
+    // when the tour moves on.
+    let shownChanges = -1;
+    const showTour = () => {
+        const state = tour?.state ?? null;
+        tourBar.hidden = state === null;
+        if (state === null || state.changes === shownChanges) {
+            shownChanges = state === null ? -1 : shownChanges;
+            return;
+        }
+        shownChanges = state.changes;
+        const where = `${state.index + 1} of ${state.count}`;
+        tourWhere.textContent = state.holding ? `${state.name} · ${where}` : `Next: ${state.name} · ${where}`;
+        tourWhere.classList.toggle('is-holding', state.holding);
+        tourPause.textContent = state.paused ? '▶' : '❚❚';
+        const label = state.paused ? 'Carry on with the tour' : 'Pause the tour';
+        tourPause.title = label;
+        tourPause.setAttribute('aria-label', label);
+    };
     const updatePlay = () => {
         const on = tour !== null && tour.playing;
-        play.textContent = on ? '❚❚ Pause' : '▶ Tour';
-        play.setAttribute('aria-label', on ? 'Pause the tour' : 'Play the tour of the filmed path');
+        play.textContent = on ? '■ End tour' : '▶ Tour';
+        play.setAttribute('aria-label', on ? 'End the tour' : 'Walk through the room, stop by stop');
         play.setAttribute('aria-pressed', String(on));
+        showTour();
         options.onChange?.();
     };
-    // Moving with the controls takes the camera back from the tour, where the tour left it.
+    // Moving with the controls ends the tour and takes the camera back where the tour left it.
     // Turning doesn't: that looks around while the tour walks on.
     const takeOver = () => {
         if (tour !== null && tour.playing) {
-            tour.pause();
+            tour.stop();
             updatePlay();
             settle();
         }
+    };
+    const startTour = () => {
+        if (!tour.play(view)) {
+            announce('This room has no tour stops.');
+            return;
+        }
+        hint.hidden = true;
+        hideSticks();
+        updatePlay();
+        settle();
     };
     const togglePlay = () => {
         // While something borrows the camera the tour waits. Pumpkin smash has Space for jumping.
         if (tour === null || view === null || settle() === 'borrowed') {
             return;
         }
-        if (tour.playing) {
-            takeOver();
-            return;
+        if (!tour.playing) {
+            startTour();
+        } else if (tour.paused) {
+            tour.resume();
+        } else {
+            tour.pause();
         }
-        tour.play(view);
-        hint.hidden = true;
-        hideSticks();
-        updatePlay();
-        settle();
+        showTour();
     };
-    listen(play, 'click', togglePlay);
+    listen(play, 'click', () => (tour?.playing ? takeOver() : togglePlay()));
+    const fromBar = (act) => () => {
+        if (tour?.playing) {
+            act();
+            if (tour.playing) {
+                showTour();
+            } else {
+                updatePlay();
+                settle();
+            }
+        }
+        container.focus({ preventScroll: true });
+    };
+    listen(tourPrevious, 'click', fromBar(() => tour.previous()));
+    listen(tourPause, 'click', fromBar(() => togglePlay()));
+    listen(tourNext, 'click', fromBar(() => tour.next()));
+    listen(tourEnd, 'click', fromBar(() => takeOver()));
     listen(walkButton, 'click', () => {
         if (nav === null || settle() === 'borrowed') {
             return;
@@ -332,9 +401,10 @@ export function mountViewer(container, sources, options = {}) {
             device.destroy();
             return;
         }
-        const resting = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
-        device.maxPixelRatio = resting;
-
+        // One pixel ratio for the viewer's whole life. The canvas changes size only when its
+        // container does, never for moving: resizing a WebGL canvas clears its picture, so a
+        // switch to a lower resolution while the camera moves blurs the view and flashes it black.
+        device.maxPixelRatio = Math.min(window.devicePixelRatio || 1, touch ? MAX_PIXEL_RATIO_TOUCH : MAX_PIXEL_RATIO_MOUSE);
         const appOptions = new pc.AppOptions();
         appOptions.graphicsDevice = device;
         appOptions.componentSystems = [pc.CameraComponentSystem, pc.GSplatComponentSystem, pc.ScriptComponentSystem];
@@ -368,26 +438,18 @@ export function mountViewer(container, sources, options = {}) {
         camera.addComponent('camera', { clearColor: BACKGROUND });
         app.root.addChild(camera);
 
-        // Half resolution while the camera moves (motion.js). Every frame's end compares the
-        // camera's world transform with the last frame's: moving, the canvas drops to half the
-        // resting ratio; still for STILL_MS, it goes back and that frame is drawn. Frames keep
-        // coming while it waits, so the full picture always returns.
-        const motion = createMotionScale(resting);
+        // Frames keep coming while the camera moves: every frame's end compares the camera's
+        // world transform with the last frame's (motion.js), and a camera that moved asks for the
+        // next frame, even while the engine isn't drawing on its own.
         const lastTransform = new Float32Array(16);
         let seen = false;
         app.on('frameend', () => {
             const now = camera.getWorldTransform().data;
-            const moved = seen && transformMoved(now, lastTransform, view?.sceneLength ?? 1);
-            lastTransform.set(now);
-            seen = true;
-            const state = motion.step(moved, performance.now());
-            if (state.changed) {
-                device.maxPixelRatio = state.ratio;
-                resize();
-            }
-            if (state.changed || state.waiting) {
+            if (seen && transformMoved(now, lastTransform, view?.sceneLength ?? 1)) {
                 app.renderNextFrame = true;
             }
+            lastTransform.set(now);
+            seen = true;
         });
         app.start();
 
@@ -408,9 +470,11 @@ export function mountViewer(container, sources, options = {}) {
         }
 
         let path = null;
+        let poses = [];
         if (cameras !== null) {
             view = startView(cameras);
-            path = buildTourPath(viewerPoses(cameras).poses, view.sceneLength);
+            poses = viewerPoses(cameras).poses;
+            path = buildTourPath(poses, view.sceneLength);
         } else {
             const box = asset.resource?.aabb;
             const centre = box ? [box.center.x, box.center.y, box.center.z] : [0, 0, 0];
@@ -460,11 +524,33 @@ export function mountViewer(container, sources, options = {}) {
         cleanups.push(keepKeysInside(controls._desktopInput, container, window));
         driver = cameraDriver(() => nav.attach());
 
+        // The walls grid from the splat's centres, built once when the tour or the game first
+        // needs it, so both keep to the same walls. It covers the filmed path and a Layout's
+        // pumpkin and bowl spots, as the game always built it.
+        let walls;
+        const wallsGrid = () => {
+            if (walls === undefined) {
+                const m = splat.getWorldTransform().data;
+                const toViewer = { rows: [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]], offset: [m[12], m[13], m[14]] };
+                const scene = readLayout(settings.layout);
+                const extra = scene === null ? [] : [...scene.pumpkins, ...scene.bowls].map((spot) => spot.position);
+                walls = path === null ? null : buildWallsGrid(asset.resource?.centers ?? null, toViewer, path, extra, view.sceneLength);
+            }
+            return walls;
+        };
         if (path !== null) {
             haunt.setPath(path, view);
         }
-        if (path !== null && settings.tour) {
-            tour = createTour(path);
+        // The tour walks the owner's stops, or with none, stops picked from the filmed cameras,
+        // worked out on its first play, at the filmed-path tour's walking pace.
+        if (settings.tour && (settings.tourStops.length > 0 || path !== null)) {
+            const speed = view.sceneLength / PACE_SECONDS;
+            let planner = null;
+            tour = createStopTour(() => (settings.tourStops.length > 0 ? settings.tourStops
+                : autoStops({ grid: wallsGrid(), poses, fov: { horizontal, vertical: view.fov }, reach: view.sceneLength, speed })), {
+                plan: (from, to) => (planner ??= createPlanner(wallsGrid())).plan(from, to),
+                speed,
+            });
             updatePlay();
             play.hidden = Boolean(options.staged);
             hint.textContent += touch ? HINT_TOUR_TOUCH : HINT_TOUR_MOUSE;
@@ -472,7 +558,7 @@ export function mountViewer(container, sources, options = {}) {
         bindInput(camera, place);
         if (path !== null && settings.smash) {
             smash = createPumpkinSmash({
-                app, container, canvas, view, place, path, splat, resource: asset.resource, touch, announce,
+                app, container, canvas, view, place, path, wallsGrid, touch, announce,
                 stopTour: takeOver, haunt, before: play, layout: settings.layout, staged: Boolean(options.staged),
                 onChange: () => options.onChange?.(),
             });
@@ -637,6 +723,17 @@ export function mountViewer(container, sources, options = {}) {
             if (event.altKey || event.ctrlKey || event.metaKey) {
                 return;
             }
+            // While the tour plays, the left and right arrows go to the previous and next stop,
+            // and Esc ends it.
+            if (tour !== null && tour.playing && (event.code === 'ArrowLeft' || event.code === 'ArrowRight' || event.key === 'Escape')) {
+                event.preventDefault();
+                if (event.key === 'Escape') {
+                    takeOver();
+                } else if (!event.repeat) {
+                    fromBar(() => (event.code === 'ArrowLeft' ? tour.previous() : tour.next()))();
+                }
+                return;
+            }
             // A focused button handles its own Space.
             if (event.code === 'Space' && !(event.target instanceof HTMLButtonElement)) {
                 event.preventDefault();
@@ -674,6 +771,8 @@ export function mountViewer(container, sources, options = {}) {
                 if (ended) {
                     updatePlay();
                     settle();
+                } else {
+                    showTour();
                 }
             } else if (who === 'borrowed') {
                 walk(view, held, step);
@@ -703,8 +802,31 @@ export function mountViewer(container, sources, options = {}) {
             app = null;
         },
         toggleTour: togglePlay,
+        startTour() {
+            if (tour === null) {
+                return false;
+            }
+            if (!tour.playing) {
+                togglePlay();
+            }
+            return tour.playing;
+        },
+        // The tour's stop now, as stops.js's state gives it, or null when it isn't playing.
+        get tourState() {
+            return tour?.state ?? null;
+        },
+        stopTour() {
+            takeOver();
+        },
         playGame() {
-            smash?.play();
+            if (smash === null) {
+                return false;
+            }
+            smash.play();
+            return true;
+        },
+        stopGame() {
+            smash?.stop();
         },
         currentView() {
             return view === null ? null : { position: [...view.position], yaw: view.yaw, pitch: view.pitch };

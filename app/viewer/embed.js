@@ -3,7 +3,8 @@
 // viewer's settings as JSON, and data-use-view-url, on an owner's page, adds a "Use this view"
 // button that saves where the camera is as the start view. A listing adds data-rooms, a JSON list
 // of { name, view }, which become buttons that jump the camera to each room, and on its owner's
-// page data-rooms-url, which adds a box to name the room the camera is in and save it. See
+// page data-rooms-url, which adds a box to name the room the camera is in and save it. A showcase
+// owner's job page adds data-stops-url, the same box for naming the view as a tour stop. See
 // README.md.
 import { ViewerError, viewerSources } from './params.js';
 import { mountViewer } from './viewer.js';
@@ -91,17 +92,18 @@ function roomButtons(viewer, rooms) {
     return list;
 }
 
-// The listing owner's box: name the room the camera is in, and save it.
-function roomTools(viewer, url) {
+// A box to name the view the camera has and post it to url as { name, view }, then reload: the
+// listing owner's rooms and the showcase owner's tour stops.
+function namedViewTools(viewer, url, words) {
     const box = element('form', 'splat-viewer-room-add');
-    const label = element('label', 'splat-viewer-room-add-label', 'Name the room the camera is in');
+    const label = element('label', 'splat-viewer-room-add-label', words.label);
     const input = element('input', 'splat-viewer-room-name');
-    input.id = 'room-name';
+    input.id = words.id;
     label.htmlFor = input.id;
-    input.maxLength = 120;
-    input.placeholder = 'Kitchen';
+    input.maxLength = words.maxLength;
+    input.placeholder = words.placeholder;
     input.required = true;
-    const button = element('button', 'splat-viewer-use-view', 'Save this room');
+    const button = element('button', 'splat-viewer-use-view', words.button);
     button.type = 'submit';
     const status = element('p', 'splat-viewer-use-view-status');
     status.setAttribute('role', 'status');
@@ -117,7 +119,7 @@ function roomTools(viewer, url) {
         try {
             const { ok, data } = await post(url, { name: input.value, view });
             if (ok) {
-                status.textContent = `Saved ${data.name ?? 'the room'}. Reloading…`;
+                status.textContent = `Saved ${data.name ?? words.thing}. Reloading…`;
                 location.reload();
                 return;
             }
@@ -130,6 +132,22 @@ function roomTools(viewer, url) {
     return box;
 }
 
+// The listing owner's box: name the room the camera is in, and save it.
+function roomTools(viewer, url) {
+    return namedViewTools(viewer, url, {
+        label: 'Name the room the camera is in', id: 'room-name', maxLength: 120, placeholder: 'Kitchen',
+        button: 'Save this room', thing: 'the room',
+    });
+}
+
+// The showcase owner's box: name the view the camera has as the entry's next tour stop. The
+// website keeps names to config.toml's showcase_stop_name_chars.
+function stopTools(viewer, url) {
+    return namedViewTools(viewer, url, {
+        label: 'Name this view as a tour stop', id: 'stop-name', maxLength: 40, placeholder: 'By the window',
+        button: 'Add tour stop', thing: 'the stop',
+    });
+}
 for (const container of document.querySelectorAll('[data-splat-url]')) {
     try {
         const sources = viewerSources(container.dataset.splatUrl, container.dataset.camerasUrl, location.href);
@@ -141,6 +159,9 @@ for (const container of document.querySelectorAll('[data-splat-url]')) {
         }
         if (container.dataset.roomsUrl) {
             after.push(roomTools(viewer, container.dataset.roomsUrl));
+        }
+        if (container.dataset.stopsUrl) {
+            after.push(stopTools(viewer, container.dataset.stopsUrl));
         }
         if (container.dataset.useViewUrl) {
             after.push(...useViewTools(viewer, container.dataset.useViewUrl));

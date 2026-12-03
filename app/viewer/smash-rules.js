@@ -16,7 +16,6 @@
 
 export const DEFAULT_RULES = Object.freeze({
     countdown_seconds: 3,
-    between_seconds: 3.5,
     combo_window: 1.5,
     combo_max: 5,
     golden_bonus_seconds: 5,
@@ -85,7 +84,6 @@ export function readRules(raw, layoutRounds = null) {
     const two = whole(r.two_stars_score, d.two_stars_score, 1, 10000);
     return {
         countdown_seconds: whole(r.countdown_seconds, d.countdown_seconds, 1, 5),
-        between_seconds: number(r.between_seconds, d.between_seconds, 1, 10),
         combo_window: number(r.combo_window, d.combo_window, 0.1, 10),
         combo_max: whole(r.combo_max, d.combo_max, 1, 10),
         golden_bonus_seconds: number(r.golden_bonus_seconds, d.golden_bonus_seconds, 0, 30),
@@ -123,9 +121,51 @@ function newTarget(rules, id, kind) {
     return { id, kind, hitsLeft: kind === 'lantern' ? rules.lantern_hits : 1, alive: true };
 }
 
-// The stars for a game's score: 3 from three_stars_score, 2 from two_stars_score, else 1.
+// The stars for a game's score: 3 from three_stars_score, 2 from two_stars_score, 1 for any
+// points, and none for a game of 0.
 export function starsFor(score, rules = DEFAULT_RULES) {
+    if (!(score > 0)) {
+        return 0;
+    }
     return score >= rules.three_stars_score ? 3 : score >= rules.two_stars_score ? 2 : 1;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The rules page's list for level i (0, 1 or 2), from its settings, so it's right for every
+// scene: what the targets do, what's new, the candy and the clock, and how to play on this
+// screen. Plain words for every reader, and never a word of shooting.
+export function levelRules(rules, i, touch = false) {
+    const r = rules.rounds[i];
+    const items = [];
+    const pumpkins = plural(r.pumpkins, 'pumpkin', 'pumpkins');
+    if (r.chase) {
+        items.push(`${pumpkins} come after you once they see you. One that reaches you costs a point.`);
+    } else if (r.hop_seconds > 0) {
+        items.push(`${pumpkins} hop to a new spot every few seconds. Smash them before they move.`);
+    } else {
+        items.push(`${pumpkins} sit still around the room. Find them all.`);
+    }
+    if (r.chase && r.hop_seconds > 0) {
+        items.push('They hop to a new spot every few seconds, too.');
+    }
+    if (r.lanterns > 0) {
+        items.push(`${plural(r.lanterns, 'glowing lantern needs', 'glowing lanterns need')} ${rules.lantern_hits} hits, for ${rules.points.lantern} points each.`);
+    }
+    if (r.golden > 0) {
+        items.push(`A rare golden pumpkin gives +${rules.golden_bonus_seconds} s and ${rules.golden_multiplier} times the points.`);
+    }
+    items.push(`Smash pumpkins within ${rules.combo_window} s of each other for a combo, up to ×${rules.combo_max}.`);
+    items.push(`You have ${r.candy} candy corn. ${touch ? 'Tap' : 'Click'} a candy bowl, or walk up to one, for ${r.bowl_refill} more.`);
+    items.push(`${Math.round(r.seconds)} seconds on the clock.`);
+    return items;
+}
+
+// How to play on this screen, for the rules page.
+export function controlsLine(touch = false) {
+    return touch
+        ? 'Tap to throw candy corn. Drag to look, pinch to move.'
+        : 'Click to throw candy corn at the crosshair. Move the mouse to look, WASD to walk, Space to jump. Esc pauses.';
 }
 
 // Wisp's end line for a number of stars, an id of audio/lines.json.
@@ -166,8 +206,8 @@ export function saveBest(storage, scene, score) {
 // One game of three rounds. random() gives numbers in [0, 1), for when the golden pumpkin comes
 // and when each target hops.
 //
-// state: 'ready' until start(), 'countdown', 'playing', 'between' (Wisp's line before the next
-// round), and 'over' after the last round.
+// state: 'ready' until start(), 'countdown', 'playing', 'rules' (the next level's rules page,
+// until next() is called when the player presses Start), and 'over' after the last round.
 //
 // step(dt) moves the clock on and returns what happened, as a list of events:
 //   { type: 'count', n }            a countdown number, 3, 2, 1
@@ -177,7 +217,7 @@ export function saveBest(storage, scene, score) {
 //   { type: 'golden-gone', id }     it leaves, unsmashed
 //   { type: 'hop', id }             a target hops to a new spot
 //   { type: 'round-end', round, cleared }
-//   { type: 'between', round, line }  Wisp's line before the next round
+//   { type: 'rules', round, line }  the next level's rules page, with Wisp's line for it
 //   { type: 'over', stars, line }
 export function createGame(rules, random = Math.random) {
     let state = 'ready';
@@ -234,9 +274,9 @@ export function createGame(rules, random = Math.random) {
         spawns = [];
         if (round + 1 < rules.rounds.length) {
             round += 1;
-            state = 'between';
-            timeLeft = rules.between_seconds;
-            events.push({ type: 'between', round, line: roundLine(round) });
+            state = 'rules';
+            timeLeft = 0;
+            events.push({ type: 'rules', round, line: roundLine(round) });
         } else {
             state = 'over';
             const stars = starsFor(score, rules);
@@ -296,10 +336,21 @@ export function createGame(rules, random = Math.random) {
             lastCount = rules.countdown_seconds + 1;
         },
 
+        // The player read the next level's rules and pressed Start: its countdown begins.
+        next() {
+            if (state !== 'rules') {
+                return false;
+            }
+            state = 'countdown';
+            timeLeft = rules.countdown_seconds;
+            lastCount = rules.countdown_seconds + 1;
+            return true;
+        },
+
         step(dt) {
             const events = [];
             const t = Math.max(0, dt);
-            if (state === 'ready' || state === 'over') {
+            if (state === 'ready' || state === 'over' || state === 'rules') {
                 return events;
             }
             clock += t;
@@ -310,13 +361,6 @@ export function createGame(rules, random = Math.random) {
                     lastCount = n;
                     events.push({ type: 'count', n });
                 }
-                if (timeLeft <= 0) {
-                    startRound(events);
-                }
-                return events;
-            }
-            if (state === 'between') {
-                timeLeft -= t;
                 if (timeLeft <= 0) {
                     startRound(events);
                 }

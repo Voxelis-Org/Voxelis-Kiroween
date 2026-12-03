@@ -69,7 +69,7 @@ def test_values_are_escaped_everywhere(value: str) -> None:
                                     title=v),
         lambda v: pages.message_page(v, v, csrf=v),
         lambda v: pages.start_page([("fast", 30)], "fast", csrf=v, stop_line=None, part_retries=3),
-        lambda v: pages.landing_page([("20261201-120000-abcdef", v)]),
+        lambda v: pages.landing_page([("20261201-120000-abcdef", v)], featured=("20261201-120000-abcdef", v)),
     ]
     for page in built:
         hostile, safe = page(value), page(plain)

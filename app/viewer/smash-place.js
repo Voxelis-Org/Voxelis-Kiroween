@@ -161,6 +161,24 @@ export function buildOpenGrid(centres, toViewer, box, options = {}) {
     return grid;
 }
 
+// The walls grid for a scene, as the tour and the game share it: the splat's centres (a flat list,
+// in the splat's own frame) counted over the filmed path and the extra points, like a Layout's
+// pumpkin and bowl spots, so the walls between them are counted, with the path kept open. Outside
+// the grid counts as open, so the play bounds and the start needn't be in it, which keeps its
+// cubes small and the walls true. toViewer is as buildOpenGrid takes it, path is the filmed path
+// (tour.js) and length the scene's length. Null with no centres.
+export function buildWallsGrid(centres, toViewer, path, extra, length) {
+    if (!centres || centres.length < 3) {
+        return null;
+    }
+    const include = [...path.positions, ...extra];
+    return buildOpenGrid(centres, toViewer, boxAround(include, GRID_MARGIN * length), {
+        include,
+        keepOpen: path.positions,
+        openRadius: PATH_OPEN * length,
+    });
+}
+
 // Opens every cube whose middle is within radius of one of the points.
 function openAround(grid, points, radius) {
     const { lo, cell, dims, mask } = grid;

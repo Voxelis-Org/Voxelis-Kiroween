@@ -9,6 +9,7 @@
 // so the player flies freely.
 
 import { forwardOf } from './cameras.js';
+import { projectPoint } from './haunt.js';
 import { isOpen, openDepth } from './smash-place.js';
 
 // The body, as shares of the player's height: the phone was held at EYE_SHARE of it, the body is
@@ -295,6 +296,19 @@ export function canSee(grid, eye, p, radius) {
 // The turns, in degrees about +y, a chasing pumpkin tries when the straight way is blocked: first
 // all of them to the side it's going round by, then to the other side.
 const DETOURS = [35, 70, 110, 150];
+
+// A chasing pumpkin holds back this many times its catching reach while it's out of your view.
+export const STAND_OFF = 1.6;
+
+// Whether a chasing pumpkin at p catches you now: within reach of your eye and on screen in
+// front of the camera (view, drawn width by height), so nothing ever catches you from under or
+// behind the view. One out of view stops at STAND_OFF times the reach: { seen, caught, wait }.
+export function catchCheck(view, eye, p, reach, width, height) {
+    const gap = Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]);
+    const spot = projectPoint(view, p, width, height);
+    const seen = spot !== null && spot.x >= 0 && spot.x <= width && spot.y >= 0 && spot.y <= height;
+    return { seen, caught: seen && gap < reach, wait: !seen && gap < reach * STAND_OFF };
+}
 
 // Moves a chasing pumpkin of this radius at p (changed in place) towards target at speed for dt
 // seconds, around anything solid. memory { side } is the side it goes round things by, 1 or -1. It

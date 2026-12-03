@@ -49,7 +49,7 @@ _WHOLE_FLOORS: dict[str, int] = {
     "showcase_link_seconds": 1, "showcase_cache_seconds": 0, "showcase_fov_min": 1,
     "showcase_fov_default": 1, "showcase_fov_max": 1, "showcase_speed_min_percent": 1,
     "showcase_speed_max_percent": 1, "showcase_max_order": 0, "showcase_layout_max_bytes": 2,
-    "showcase_layout_max_spots": 1,
+    "showcase_layout_max_spots": 1, "showcase_max_stops": 0, "showcase_stop_name_chars": 1,
     "listing_max_per_account": 1, "listing_max_rooms": 0, "listing_max_description_chars": 1,
     "listing_max_text_chars": 1, "listing_max_price": 1, "listing_max_area_sqft": 1,
     "listing_max_count": 1, "listing_max_floor": 0, "enquiry_max_message_chars": 1,
@@ -133,6 +133,8 @@ class WebsiteConfig:
     showcase_max_order: int
     showcase_layout_max_bytes: int
     showcase_layout_max_spots: int
+    showcase_max_stops: int
+    showcase_stop_name_chars: int
     showcase_sog: str                   # a file name in a job's out/, like "showcase.sog"
     showcase_sog_note: str
     sample_video_key: str               # "" when there's no sample video

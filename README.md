@@ -13,7 +13,7 @@ The public demo opens a fictional Lantern Room in the same PlayCanvas viewer use
 - **Film and reconstruct.** The pipeline picks frames, solves cameras, optionally estimates depth, trains a splat, then optionally cleans and compresses it. Job reports record timing and warnings for each stage.
 - **Run and monitor jobs.** The web app uploads video directly to S3, starts a per-job GPU worker within configured limits, and displays upload progress and job status.
 - **Explore, download, and share.** The browser viewer opens cleaned SOG files or falls back to the training PLY. Finished tours can be downloaded, added to a signed-in showcase, or shared through a revocable link.
-- **Work in progress.** The showcase viewer's three modes, its room tour and Pumpkin smash in the IMG_0653 room come with the judging release. See [project status](docs/status.md) for what remains to verify.
+- **Work in progress.** The judging release, on `release/judging`, waits for Samarth's merge and deploy. See [project status](docs/status.md) for what remains.
 
 ## Install
 
@@ -53,4 +53,4 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 
 Voxelis is released under the [MIT License](LICENSE).
 
-Pumpkin smash has no recorded voice: Wisp's lines are words on screen, and its sounds are made in code with Web Audio.
+Pumpkin smash has no recorded voice: Wisp's lines are words on screen. Its sound effects are three MIT-licensed 8-bit sounds from Marcos Mendes's [8bit-SFX-Library](https://github.com/iamdevmarcos/8bit-SFX-Library).

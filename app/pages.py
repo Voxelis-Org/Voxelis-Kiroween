@@ -52,7 +52,8 @@ def esc(value: object) -> str:
 @dataclass(frozen=True)
 class Viewer:
     """The Viewer_Slot's two links, where its files are served from, the viewer's settings as
-    JSON text, the owner's "Use this view" address, and a listing's rooms and room address."""
+    JSON text, the owner's "Use this view" address, a listing's rooms and room address, and a
+    showcase owner's tour stop address."""
 
     splat_url: str
     cameras_url: str | None
@@ -61,6 +62,7 @@ class Viewer:
     use_view_url: str | None = None
     rooms: str | None = None
     rooms_url: str | None = None
+    stops_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,8 +200,10 @@ _FAQ = (("How long does a tour take?",
          "They go only to the account that made the listing, and they're deleted after 90 days."))
 
 
-def landing_page(entries: Sequence[tuple[str, str]]) -> str:
-    """The signed-out home page: what Splattr does, for homes, and a few real tours."""
+def landing_page(entries: Sequence[tuple[str, str]],
+                 featured: tuple[str, str] | None = None) -> str:
+    """The signed-out home page: what Splattr does, for homes, a few real tours, and the featured
+    one's tour and game."""
     hero = ('<section class="hero"><div class="wrap hero-row"><div class="hero-copy">'
             + _eyebrow("Home tours from one phone video") +
             '<h1><span class="line">Every home,</span><span class="line">in 3D.</span></h1>'
@@ -226,7 +230,8 @@ def landing_page(entries: Sequence[tuple[str, str]]) -> str:
         tiles = "".join(_showcase_tile(job_id, title, None) for job_id, title in entries)
         real = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Real rooms.</h2>'
                 '<a class="pill-link" href="/showcase"><span class="dot" aria-hidden="true"></span>'
-                f'See the showcase</a></div><ul class="tiles">{tiles}</ul></div></section>')
+                f'See the showcase</a></div>{_featured_card(featured)}'
+                f'<ul class="tiles">{tiles}</ul></div></section>')
     faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a)}</p></details>'
                   for q, a in _FAQ)
     questions = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Questions.</h2>'
@@ -235,6 +240,19 @@ def landing_page(entries: Sequence[tuple[str, str]]) -> str:
                   signed_in=False, page="landing", heading=False, public=True,
                   head=['<meta name="description" content="Film a home on your phone and send '
                         'one link with its 3D tour, its details and a way to reach you.">'])
+
+
+def _featured_card(featured: tuple[str, str] | None) -> str:
+    """The featured room, with its tour and its game as two separate ways in."""
+    if featured is None:
+        return ""
+    job_id, title = featured
+    base = f"/showcase/{esc(job_id)}"
+    return ('<div class="featured-room panel"><div><p class="eyebrow">Featured room</p>'
+            f'<h3>{esc(title)}</h3><p class="muted">Filmed on a phone, in 3D. Take a walk through it, '
+            'stop by stop, or play Pumpkin smash in it.</p></div><div class="featured-actions">'
+            f'<a class="btn btn-primary" href="{base}?mode=tour">Take the tour</a>'
+            f'<a class="btn" href="{base}?mode=play">Play Pumpkin smash</a></div></div>')
 
 
 def _hero_art() -> str:
@@ -460,7 +478,7 @@ def _viewer_slot(viewer: Viewer | None, label: str = "3D viewer") -> str:
     if viewer is not None:
         extra = {"cameras-url": viewer.cameras_url, "settings": viewer.settings,
                  "use-view-url": viewer.use_view_url, "rooms": viewer.rooms,
-                 "rooms-url": viewer.rooms_url}
+                 "rooms-url": viewer.rooms_url, "stops-url": viewer.stops_url}
         attributes = "".join(f' data-{name}="{esc(value)}"' for name, value in extra.items() if value)
         inner = f'<div class="splat-viewer" data-splat-url="{esc(viewer.splat_url)}"{attributes}></div>'
     return ('<section id="viewer-slot" aria-labelledby="viewer-label">'
@@ -655,13 +673,36 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             f'<textarea id="{ident}-layout" name="layout" rows="6" spellcheck="false">'
             f'{esc(layout_text)}</textarea>'
             '<button type="submit" class="btn btn-primary">Save</button></form>'
+            + _stops_panel(entry, hidden) +
             f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}/remove">{hidden}'
             '<button type="submit" class="btn">Remove from the showcase</button></form>'
             '</section>')
 
 
-# Listings: the owner's pages
+def _stops_panel(entry: ShowcaseEntry, hidden: str) -> str:
+    """An entry's tour stops in the order the tour walks them, each with Up, Down and Remove."""
+    job = esc(entry.job_id)
+    head = ('<h3>Tour stops</h3><p class="muted">The tour walks these in order and holds 3 s at '
+            f'each. Add one on <a href="/jobs/{job}">the job\'s page</a>: walk to a spot, name it '
+            'and press Add tour stop.</p>')
+    if not entry.tour_stops:
+        return (f'<div class="stops-panel">{head}<p class="muted">No tour stops yet, so the tour '
+                'picks its own views from the filmed path.</p></div>')
+    last = len(entry.tour_stops) - 1
+    rows = []
+    for n, stop in enumerate(entry.tour_stops):
+        buttons = "".join(
+            f'<button type="submit" name="action" value="{action}" class="btn btn-small btn-quiet"'
+            f'{" disabled" if off else ""}>{label}</button>'
+            for action, label, off in (("up", "Up", n == 0), ("down", "Down", n == last),
+                                       ("remove", "Remove", False)))
+        rows.append(f'<li><span>{n + 1}. {esc(stop["name"])}</span>'
+                    f'<form method="post" action="/owner/showcase/{job}/stops">{hidden}'
+                    f'<input type="hidden" name="stop" value="{n}">{buttons}</form></li>')
+    return f'<div class="stops-panel">{head}<ul class="room-list">{"".join(rows)}</ul></div>'
 
+
+# Listings: the owner's pages
 def price_line(details: Details) -> str:
     """Like ₹35,000 /month for rent, or ₹1.25 Cr for a sale."""
     if details.kind == "rent":

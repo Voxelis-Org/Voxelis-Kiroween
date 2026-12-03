@@ -1,6 +1,7 @@
 // A public showcase entry's page: the full-window stage. The page's <main id="stage"> carries the
 // entry's addresses and words in data attributes (app/pages.py's stage_page); its settings and
 // game layout come from settings.json.
+import { modeFromSearch } from './modes.js';
 import { ViewerError, viewerSources } from './params.js';
 import { openStage } from './stage.js';
 
@@ -30,7 +31,7 @@ try {
         note: data.note,
         home: data.home,
         logo: data.logo,
-        intent: new URLSearchParams(location.search).get('play') !== null ? 'play' : 'explore',
+        intent: modeFromSearch(location.search),
     });
 } catch (error) {
     const message = document.createElement('p');

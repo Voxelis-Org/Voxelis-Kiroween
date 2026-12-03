@@ -302,6 +302,9 @@ def test_rooms_and_the_start_view_come_from_the_owners_viewer(deps) -> None:
     assert [room["name"] for room in rooms] == ["Kitchen", "Bedroom 1"]
     shown = json.loads(re.search(r'data-settings="([^"]+)"', html).group(1).replace("&quot;", '"'))
     assert shown["start_view"] == {"pitch": -10.0, "position": [0.5, 1.2, -2.0], "yaw": 90.0}
+    # The listing's tour walks its named rooms, in order.
+    assert [stop["name"] for stop in shown["tour_stops"]] == ["Kitchen", "Bedroom 1"]
+    assert shown["tour_stops"][0]["view"] == rooms[0]["view"]
     removed = call(deps, "POST", f"/listings/{listing_id}/rooms/remove", cookies=cookies,
                    body=f"csrf={csrf}&room=0", headers=SAME)
     assert removed["statusCode"] == 303

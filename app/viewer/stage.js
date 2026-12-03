@@ -2,12 +2,15 @@
 // A public showcase entry's page (stage-page.js) and the Lantern Room on the public site both use
 // it.
 //
-// - The bar has the logo, the title and credit, and Full screen, Tour, Play and Help. It hides
-//   after IDLE_MS without input and comes back on any input.
+// - The bar has the logo, the title and credit, the three modes, Explore, Tour and Play, one at a
+//   time (modes.js), and Full screen and Help. It hides after IDLE_MS without input and comes
+//   back on any input.
 // - Browsers only enter full screen from a click, so "Click to explore" covers the first frame.
 //   That click enters real full screen when the settings say so, with WebKit's calls as the
 //   fallback; an iPhone has neither and stays full-window. F toggles full screen and Esc leaves it.
-// - The same click lets the game play sound, so "Click to play" opens Pumpkin smash straight away.
+// - The same click lets the game play sound, so "Click to play" opens Pumpkin smash straight away,
+//   and "Click to start the tour" starts the tour.
+import { createModeSwitch } from './modes.js';
 import { IDLE_MS, fullscreenApi, helpLines, idleClock, stageKey } from './stage-controls.js';
 import { viewerSettings } from './settings.js';
 import { mountViewer } from './viewer.js';
@@ -34,7 +37,7 @@ function barButton(text, label) {
 //   title         the scene's name; credit, an optional footage credit line
 //   note          an optional line about the splat, like what was edited by hand
 //   home, logo    where the logo goes, and its image
-//   intent        'explore', or 'play' to open Pumpkin smash after the first click
+//   intent        the mode to start after the first click: 'explore', 'tour' or 'play'
 //   onClose()     when given, the bar has a Close button that calls it
 // Returns { viewer, destroy() }.
 export function openStage(root, options) {
@@ -66,12 +69,18 @@ export function openStage(root, options) {
         words.append(element('p', 'stage-credit stage-note', options.note));
     }
     const full = barButton('⛶ Full screen', 'Full screen');
-    const tourButton = barButton('▶ Tour', 'Play the tour of the filmed path');
+    const exploreButton = barButton('Explore', 'Explore: look around and walk');
+    const tourButton = barButton('▶ Tour', 'Tour: a walk from stop to stop');
     const playButton = barButton('🎃 Play', 'Play Pumpkin smash');
+    const modeButtons = { explore: exploreButton, tour: tourButton, play: playButton };
+    const modeGroup = element('div', 'stage-modes');
+    modeGroup.setAttribute('role', 'group');
+    modeGroup.setAttribute('aria-label', 'Modes');
+    modeGroup.append(exploreButton, tourButton, playButton);
     const helpButton = barButton('? Help', 'How to move around');
     helpButton.setAttribute('aria-expanded', 'false');
     const buttons = element('div', 'stage-buttons');
-    buttons.append(full, tourButton, playButton, helpButton);
+    buttons.append(modeGroup, full, helpButton);
     if (options.onClose) {
         const close = barButton('✕', 'Close the 3D view');
         close.classList.add('stage-close');
@@ -88,9 +97,13 @@ export function openStage(root, options) {
 
     const start = element('button', 'stage-start');
     start.type = 'button';
-    const play = options.intent === 'play';
-    start.append(element('span', 'stage-start-label', play ? 'Click to play' : 'Click to explore'),
-        element('span', 'stage-start-note', play ? 'Pumpkin smash, with sound' : (touch ? 'Tap to look around' : 'Drag to look around, F for full screen')));
+    const intent = ['tour', 'play'].includes(options.intent) ? options.intent : 'explore';
+    const startWords = {
+        explore: ['Click to explore', touch ? 'Tap to look around' : 'Drag to look around, F for full screen'],
+        tour: ['Click to start the tour', 'A walk-through, stop by stop'],
+        play: ['Click to play', 'Pumpkin smash, with sound'],
+    }[intent];
+    start.append(element('span', 'stage-start-label', startWords[0]), element('span', 'stage-start-note', startWords[1]));
     root.replaceChildren(holder, bar, help, start);
 
     const api = fullscreenApi(document, root);
@@ -111,18 +124,38 @@ export function openStage(root, options) {
         listen(document, api.event, showFull);
     }
 
-    let wantPlay = false;
+    let wanted = null;
     let ready = false;
+    // One mode at a time: starting one stops the other, and the viewer's own controls take the
+    // camera back from wherever the tour or the game left it.
+    const modes = createModeSwitch({
+        start: (mode) => (mode === 'tour' ? viewer.startTour() : viewer.playGame()),
+        stop: (mode) => (mode === 'tour' ? viewer.stopTour() : viewer.stopGame()),
+        onChange: () => showModes(),
+    });
+    const showModes = () => {
+        for (const [mode, button] of Object.entries(modeButtons)) {
+            button.setAttribute('aria-pressed', String(modes.mode === mode));
+            button.classList.toggle('is-on', modes.mode === mode);
+        }
+    };
     const update = () => {
         tourButton.hidden = !viewer.hasTour;
-        const touring = viewer.touring;
-        tourButton.textContent = touring ? '❚❚ Pause' : '▶ Tour';
-        tourButton.setAttribute('aria-pressed', String(touring));
         playButton.hidden = !viewer.hasGame;
-        playButton.disabled = viewer.gameOn;
+        // A tour that reached its end, or a game left from its score sheet, is Explore again,
+        // and Space on a laptop can start or stop the tour by itself.
+        modes.sync(viewer.gameOn ? 'play' : viewer.touring ? 'tour' : 'explore');
+        showModes();
         if (ready) {
             help.replaceChildren(element('h2', 'stage-help-title', 'Getting around'),
                 ...helpLines({ touch, tour: viewer.hasTour, game: viewer.hasGame }).map((line) => element('p', '', line)));
+        }
+    };
+    const switchTo = (mode) => {
+        help.hidden = true;
+        modes.switchTo(mode);
+        if (mode !== 'play') {
+            holder.focus({ preventScroll: true });
         }
     };
     const viewer = mountViewer(holder, options.sources, {
@@ -131,9 +164,9 @@ export function openStage(root, options) {
         onReady: () => {
             ready = true;
             update();
-            if (wantPlay) {
-                wantPlay = false;
-                viewer.playGame();
+            if (wanted !== null) {
+                switchTo(wanted);
+                wanted = null;
             }
         },
         onChange: () => update(),
@@ -146,23 +179,18 @@ export function openStage(root, options) {
         }
         start.remove();
         holder.focus({ preventScroll: true });
-        if (play) {
+        if (intent !== 'explore') {
             if (ready) {
-                viewer.playGame();
+                switchTo(intent);
             } else {
-                wantPlay = true;
+                wanted = intent;
             }
         }
     });
     listen(full, 'click', toggleFull);
-    listen(tourButton, 'click', () => {
-        viewer.toggleTour();
-        holder.focus({ preventScroll: true });
-    });
-    listen(playButton, 'click', () => {
-        help.hidden = true;
-        viewer.playGame();
-    });
+    for (const [mode, button] of Object.entries(modeButtons)) {
+        listen(button, 'click', () => switchTo(mode));
+    }
     const toggleHelp = () => {
         help.hidden = !help.hidden;
         helpButton.setAttribute('aria-expanded', String(!help.hidden));
@@ -205,6 +233,10 @@ export function openStage(root, options) {
 
     return {
         viewer,
+        get mode() {
+            return modes.mode;
+        },
+        switchTo,
         destroy() {
             cleanups.forEach((cleanup) => cleanup());
             if (api?.active()) {

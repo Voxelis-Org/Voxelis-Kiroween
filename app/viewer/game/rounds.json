@@ -1,8 +1,7 @@
 {
-  "version": 2,
-  "note": "Pumpkin smash's levels, for every scene: level 1 is the chase, level 2 adds hoppers, level 3 adds lanterns that take two hits and a golden pumpkin. A smashed or caught pumpkin comes back after respawn_seconds. A scene's layout can change any level with its own \"rounds\". See docs/pumpkin-smash.md.",
+  "version": 3,
+  "note": "Pumpkin smash's levels, for every scene: level 1 is the chase, level 2 adds hoppers, level 3 adds lanterns that take two hits and a golden pumpkin. A smashed or caught pumpkin comes back after respawn_seconds. Before every level its rules page waits for Start. A scene's layout can change any level with its own \"rounds\". See docs/pumpkin-smash.md.",
   "countdown_seconds": 3,
-  "between_seconds": 3.5,
   "combo_window": 1.5,
   "combo_max": 5,
   "golden_bonus_seconds": 5,

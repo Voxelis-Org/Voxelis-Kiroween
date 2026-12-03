@@ -1,6 +1,6 @@
 // Pumpkin smash's story, on the page over the canvas: Wisp, the haunted paper that unrolls with
-// the rules, Wisp's words, the 3-2-1, Wisp's line between rounds, and the paper again as the
-// score sheet. Wisp is a drawing on the page, never in the scene, so a throw can never reach it.
+// each level's rules before it starts, Wisp's words, the 3-2-1, and the paper again as the score
+// sheet. Wisp is a drawing on the page, never in the scene, so a throw can never reach it.
 //
 // The paper's rules are real text, in system fonts styled by smash.css, one line at a time, each
 // staying up for a time that suits its length. There's no recorded voice: Wisp's lines are words
@@ -24,6 +24,15 @@ export const DEFAULT_LINES = Object.freeze({
     end_try: 'The pumpkins won this round. Want another go?',
 });
 export const INTRO = ['intro_1', 'intro_2', 'intro_3', 'intro_4', 'intro_5', 'intro_6'];
+// Wisp's lines on level i's rules page, for its round's settings: the welcome and how to play
+// before level 1, with the chase line only when its pumpkins chase; the hoppers before level 2;
+// and the lanterns and the gold before level 3.
+export function levelLines(round, i) {
+    if (i === 0) {
+        return ['intro_1', ...(round?.chase ? ['intro_2'] : []), 'intro_3', 'intro_5', 'intro_6'];
+    }
+    return i === 1 ? ['round_2', 'intro_6'] : ['round_3', 'intro_4', 'intro_6'];
+}
 // Who the captions name, and how long a caption stays up after its line ends, in milliseconds.
 export const CAPTION_SPEAKER = 'Wisp';
 export const CAPTION_LINGER_MS = 600;
@@ -75,7 +84,7 @@ function button(text, className) {
 //   storage           localStorage, or anything like it
 //   muted(), setMuted(on)   the game's sound switch
 //   wispFrom()        where Wisp floats in from on screen, { x, y } in pixels, or null
-// Returns { open, countdown, say, sheet, hide, destroy }.
+// Returns { rules, countdown, sheet, best, hide, destroy }.
 export function createStory({ container, still, scene, storage, muted, setMuted, wispFrom }) {
     const base = import.meta.url;
     let lines = readLines(null);
@@ -204,47 +213,58 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
     }
 
     return {
-        // The opening: Wisp, the paper, and the rules one line at a time. onStart() when the
-        // player presses Start.
-        open({ onStart }) {
+        // A level's rules page: Wisp and the paper, which writes out Wisp's lines one at a time at
+        // reading speed, each with its subtitle, then the level's rules and how to play. Skip
+        // writes it all out at once. onStart() when the player presses Start.
+        rules({ title, lines: ids, items, controls, onStart }) {
             hide();
             layer.hidden = false;
             layer.classList.add('is-reading');
             bringWisp('is-side');
-            const title = element('h2', 'smash-paper-title', 'Pumpkin smash');
+            const heading = element('h2', 'smash-paper-title', title);
             const list = element('ol', 'smash-paper-lines');
-            const items = INTRO.map((id) => {
-                const item = element('li', 'smash-paper-line', lines[id].text);
+            const said = ids.map((id) => {
+                const item = element('li', 'smash-paper-line', lines[id]?.text ?? '');
                 list.append(item);
                 return item;
             });
+            const rulesList = element('ul', 'smash-paper-rules');
+            for (const rule of items) {
+                rulesList.append(element('li', 'smash-paper-rule', rule));
+            }
+            const how = element('p', 'smash-paper-how', controls);
             const start = button('Start', 'is-main');
             const skip = button('Skip', '');
             const actions = element('div', 'smash-paper-actions');
             actions.append(start, skip, muteButton());
-            paper.replaceChildren(title, list, actions);
+            paper.replaceChildren(heading, list, rulesList, how, actions);
             paperWrap.hidden = false;
             paperWrap.classList.remove('is-unrolled');
             requestAnimationFrame(() => requestAnimationFrame(() => paperWrap.classList.add('is-unrolled')));
-            const inkAll = () => items.forEach((item) => item.classList.add('is-inked'));
+            const inkAll = () => {
+                said.forEach((item) => item.classList.add('is-inked'));
+                rulesList.classList.add('is-inked');
+                how.classList.add('is-inked');
+            };
             if (still) {
                 inkAll();
             }
             const read = async () => {
-                for (let i = 0; i < INTRO.length; i++) {
-                    items[i].classList.add('is-inked', 'is-speaking');
-                    const finished = await sayLine(INTRO[i]);
-                    items[i].classList.remove('is-speaking');
+                for (let i = 0; i < ids.length; i++) {
+                    said[i].classList.add('is-inked', 'is-speaking');
+                    const finished = await sayLine(ids[i]);
+                    said[i].classList.remove('is-speaking');
                     if (!finished) {
                         return;
                     }
                 }
+                inkAll();
             };
             // The paper unrolls first, then Wisp starts.
             timer = setTimeout(read, still ? 0 : 700);
             skip.addEventListener('click', () => {
                 stopVoice();
-                items.forEach((item) => item.classList.remove('is-speaking'));
+                said.forEach((item) => item.classList.remove('is-speaking'));
                 inkAll();
                 start.focus({ preventScroll: true });
             });
@@ -272,18 +292,7 @@ export function createStory({ container, still, scene, storage, muted, setMuted,
             }
         },
 
-        // Wisp pops in with a line, between rounds, with its caption, and goes again after seconds.
-        say(id, seconds) {
-            layer.hidden = false;
-            bringWisp('is-pop');
-            sayLine(id);
-            clearTimeout(sayTimer);
-            sayTimer = setTimeout(() => {
-                wisp.classList.remove('is-in');
-            }, seconds * 1000);
-        },
-
-        // The score sheet, on the paper again, while Wisp says its end line.
+        // The score sheet, on the paper again, with Wisp's end line as its subtitle.
         sheet({ score, stars, results, line, onAgain, onBack }) {
             hide();
             const { best, isNew } = saveBest(storage, scene, score);
