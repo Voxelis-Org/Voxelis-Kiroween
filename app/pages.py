@@ -52,7 +52,8 @@ def esc(value: object) -> str:
 @dataclass(frozen=True)
 class Viewer:
     """The Viewer_Slot's two links, where its files are served from, the viewer's settings as
-    JSON text, the owner's "Use this view" address, and a listing's rooms and room address."""
+    JSON text, the owner's "Use this view" address, a listing's rooms and room address, and a
+    showcase owner's tour stop address."""
 
     splat_url: str
     cameras_url: str | None
@@ -61,6 +62,7 @@ class Viewer:
     use_view_url: str | None = None
     rooms: str | None = None
     rooms_url: str | None = None
+    stops_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -476,7 +478,7 @@ def _viewer_slot(viewer: Viewer | None, label: str = "3D viewer") -> str:
     if viewer is not None:
         extra = {"cameras-url": viewer.cameras_url, "settings": viewer.settings,
                  "use-view-url": viewer.use_view_url, "rooms": viewer.rooms,
-                 "rooms-url": viewer.rooms_url}
+                 "rooms-url": viewer.rooms_url, "stops-url": viewer.stops_url}
         attributes = "".join(f' data-{name}="{esc(value)}"' for name, value in extra.items() if value)
         inner = f'<div class="splat-viewer" data-splat-url="{esc(viewer.splat_url)}"{attributes}></div>'
     return ('<section id="viewer-slot" aria-labelledby="viewer-label">'
@@ -671,13 +673,36 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             f'<textarea id="{ident}-layout" name="layout" rows="6" spellcheck="false">'
             f'{esc(layout_text)}</textarea>'
             '<button type="submit" class="btn btn-primary">Save</button></form>'
+            + _stops_panel(entry, hidden) +
             f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}/remove">{hidden}'
             '<button type="submit" class="btn">Remove from the showcase</button></form>'
             '</section>')
 
 
-# Listings: the owner's pages
+def _stops_panel(entry: ShowcaseEntry, hidden: str) -> str:
+    """An entry's tour stops in the order the tour walks them, each with Up, Down and Remove."""
+    job = esc(entry.job_id)
+    head = ('<h3>Tour stops</h3><p class="muted">The tour walks these in order and holds 3 s at '
+            f'each. Add one on <a href="/jobs/{job}">the job\'s page</a>: walk to a spot, name it '
+            'and press Add tour stop.</p>')
+    if not entry.tour_stops:
+        return (f'<div class="stops-panel">{head}<p class="muted">No tour stops yet, so the tour '
+                'picks its own views from the filmed path.</p></div>')
+    last = len(entry.tour_stops) - 1
+    rows = []
+    for n, stop in enumerate(entry.tour_stops):
+        buttons = "".join(
+            f'<button type="submit" name="action" value="{action}" class="btn btn-small btn-quiet"'
+            f'{" disabled" if off else ""}>{label}</button>'
+            for action, label, off in (("up", "Up", n == 0), ("down", "Down", n == last),
+                                       ("remove", "Remove", False)))
+        rows.append(f'<li><span>{n + 1}. {esc(stop["name"])}</span>'
+                    f'<form method="post" action="/owner/showcase/{job}/stops">{hidden}'
+                    f'<input type="hidden" name="stop" value="{n}">{buttons}</form></li>')
+    return f'<div class="stops-panel">{head}<ul class="room-list">{"".join(rows)}</ul></div>'
 
+
+# Listings: the owner's pages
 def price_line(details: Details) -> str:
     """Like ₹35,000 /month for rent, or ₹1.25 Cr for a sale."""
     if details.kind == "rent":

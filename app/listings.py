@@ -509,10 +509,11 @@ def count_view(deps: Deps, listing: Listing) -> None:
 
 
 def viewer_settings(listing: Listing, wc: WebsiteConfig) -> dict[str, Any]:
-    """The viewer's settings for a listing: the tour and the owner's start view, and none of the
-    showcase's Halloween extras."""
+    """The viewer's settings for a listing: the tour, which walks the listing's named rooms in
+    order, the owner's start view, and none of the showcase's Halloween extras."""
     return {"fov": wc.showcase_fov_default, "start_view": listing.start_view, "fullscreen": False,
-            "tour": True, "haunted": False, "ghosts": False, "move_speed": 100, "smash": False}
+            "tour": True, "haunted": False, "ghosts": False, "move_speed": 100, "smash": False,
+            "tour_stops": [{"name": room.name, "view": dict(room.view)} for room in listing.rooms]}
 
 
 # Enquiries

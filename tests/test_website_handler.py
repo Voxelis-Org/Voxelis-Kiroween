@@ -330,6 +330,7 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                f"/showcase/{JOB_ID}/viewer/embed.js", f"/showcase/{JOB_ID}/clean.ply",
                f"/showcase/{JOB_ID}/train.ply", f"/showcase/{JOB_ID}/download",
                "/owner/showcase", f"/owner/showcase/{JOB_ID}", f"/owner/showcase/{JOB_ID}/remove",
+               f"/owner/showcase/{JOB_ID}/stops", f"/api/showcase/{JOB_ID}/stops",
                f"/api/showcase/{JOB_ID}/view", f"/l/{LISTING_ID}", f"/l/{LISTING_ID}/enquire",
                f"/l/{LISTING_ID}/viewer/embed.js", "/l/short", "/listings", "/listings/new",
                f"/listings/{LISTING_ID}", f"/listings/{LISTING_ID}/state", "/enquiries",

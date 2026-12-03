@@ -428,6 +428,8 @@ progress::-moz-progress-bar { background: var(--signal); border-radius: 6px; }
 .room-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; padding: 0; list-style: none; }
 .room-list li { display: inline-flex; align-items: center; gap: 4px; padding-left: 14px; border: 1px solid var(--line-strong); border-radius: 999px; font-weight: 650; }
 .room-list .btn { min-height: 34px; }
+.stops-panel { margin: 18px 0; }
+.stops-panel .room-list form { display: inline-flex; gap: 2px; }
 .danger-zone { margin-top: 22px; border-color: var(--danger-line); }
 .danger-zone .row { margin-top: 12px; }
 .enquiry { display: flex; flex-direction: column; gap: 8px; padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--deep); }

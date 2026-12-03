@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import math
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -37,13 +37,14 @@ LAYOUT_KEYS = frozenset({"version", "scene", "note", "radius", "start", "pumpkin
                          "bounds", "blocks", "floor", "rounds"})
 # The longest name a level of a layout's rounds may have, in characters, as the viewer keeps it.
 ROUND_NAME_CHARS = 40
-
-
+# What the showcase manager can do to a tour stop.
+STOP_ACTIONS = ("up", "down", "remove")
 @dataclass(frozen=True)
 class ShowcaseEntry:
     """An entry as the table holds it. `shown` is False until an owner shows it, so an entry from
     before the public showcase, or from the CloudShell command, starts hidden. `settings` and
-    `layout` are the checked JSON objects, or None when the entry has none yet."""
+    `layout` are the checked JSON objects, or None when the entry has none yet. `tour_stops` are
+    the owner's named views, `{name, view}`, in the order the tour walks them."""
 
     job_id: str
     title: str
@@ -55,6 +56,7 @@ class ShowcaseEntry:
     featured: bool = False
     settings: Mapping[str, Any] | None = None
     layout: Mapping[str, Any] | None = None
+    tour_stops: tuple[Mapping[str, Any], ...] = ()
 
 
 def entry_key(job_id: str) -> Key:
@@ -118,7 +120,8 @@ def read_entry(item: Mapping[str, Scalar]) -> ShowcaseEntry:
                          shown=item.get("shown") is True, order=_whole(item.get("order")),
                          featured=item.get("featured") is True,
                          settings=_json_object(item.get("settings")),
-                         layout=_json_object(item.get("layout")))
+                         layout=_json_object(item.get("layout")),
+                         tour_stops=_stored_stops(item.get("tour_stops")))
 
 
 def list_entries(aws: Aws) -> list[ShowcaseEntry]:
@@ -146,8 +149,26 @@ def _json_object(value: object) -> Mapping[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-# The owner's changes
+def _stored_stops(value: object) -> tuple[dict[str, Any], ...]:
+    """The stored tour stops, leaving out any that no longer read as a name and a view."""
+    if not isinstance(value, str):
+        return ()
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return ()
+    stops = []
+    for item in data if isinstance(data, list) else []:
+        if not (isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()):
+            continue
+        try:
+            stops.append({"name": item["name"], "view": check_view(item.get("view"))})
+        except CloudError:
+            continue
+    return tuple(stops)
 
+
+# The owner's changes
 def settings_of(entry: ShowcaseEntry | None, wc: WebsiteConfig) -> dict[str, Any]:
     """The entry's viewer and game settings, every one present, the defaults filling any gap."""
     settings = {"fov": wc.showcase_fov_default, "start_view": None, "fullscreen": True,
@@ -284,6 +305,59 @@ def _in_range(value: object, low: int, high: int, what: str, unit: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
         raise CloudError(f"{what} must be a whole number of {unit} from {low} to {high}.")
     return value
+
+
+def check_stop(raw: object, wc: WebsiteConfig) -> dict[str, Any]:
+    """A tour stop from the owner's viewer: a name of 1 to `showcase_stop_name_chars` characters
+    with no control characters, and the camera's view as check_view takes it."""
+    most = wc.showcase_stop_name_chars
+    name = raw.get("name") if isinstance(raw, Mapping) else None
+    if not isinstance(name, str) or not 0 < len(name.strip()) <= most or _has_control(name):
+        raise CloudError(f"Give the stop a name of 1 to {most} characters, like By the window.")
+    try:
+        view = check_view(raw.get("view"))
+    except CloudError:
+        raise CloudError("The stop's view must have a position of 3 numbers, a yaw and a pitch, "
+                         f"the pitch between -{RIGHT_ANGLE} and {RIGHT_ANGLE}.") from None
+    return {"name": name.strip(), "view": view}
+
+
+def stops_text(stops: Sequence[Mapping[str, Any]]) -> str:
+    return json.dumps([{"name": stop["name"], "view": dict(stop["view"])} for stop in stops],
+                      separators=(",", ":"), sort_keys=True)
+
+
+def add_stop(aws: Aws, entry: ShowcaseEntry, raw: object, wc: WebsiteConfig) -> dict[str, Any]:
+    """Add the owner's named view as the entry's last tour stop."""
+    if len(entry.tour_stops) >= wc.showcase_max_stops:
+        raise CloudError(f"An entry can have at most {wc.showcase_max_stops} tour stops. Remove "
+                         "one in the showcase manager first.")
+    stop = check_stop(raw, wc)
+    update_entry(aws, entry.job_id, {"tour_stops": stops_text([*entry.tour_stops, stop])})
+    return stop
+
+
+def changed_stops(stops: Sequence[Mapping[str, Any]], index: int | None,
+                  action: str) -> list[dict[str, Any]]:
+    """The stops after the manager's Up, Down or Remove on the stop at `index`. Up on the first
+    stop and Down on the last leave the order as it is."""
+    if action not in STOP_ACTIONS:
+        raise CloudError("A tour stop can only move up, move down or be removed.")
+    if index is None or not 0 <= index < len(stops):
+        raise CloudError("That tour stop isn't on this entry any more. Reload the page.")
+    changed = [dict(stop) for stop in stops]
+    if action == "remove":
+        del changed[index]
+        return changed
+    other = index - 1 if action == "up" else index + 1
+    if 0 <= other < len(changed):
+        changed[index], changed[other] = changed[other], changed[index]
+    return changed
+
+
+def change_stop(aws: Aws, entry: ShowcaseEntry, index: int | None, action: str) -> None:
+    stops = changed_stops(entry.tour_stops, index, action)
+    update_entry(aws, entry.job_id, {"tour_stops": stops_text(stops) if stops else None})
 
 
 def check_order(value: object, wc: WebsiteConfig) -> int:

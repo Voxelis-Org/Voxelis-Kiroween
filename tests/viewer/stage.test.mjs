@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
     MAX_HORIZONTAL_FOV, MIN_HORIZONTAL_FOV, clampHorizontalFov, pictureHorizontalFov, verticalFov,
 } from '../../app/viewer/cameras.js';
-import { DEFAULTS, MAX_SPEED, MIN_SPEED, checkView, viewerSettings } from '../../app/viewer/settings.js';
+import { DEFAULTS, MAX_SPEED, MAX_STOPS, MIN_SPEED, checkView, viewerSettings } from '../../app/viewer/settings.js';
 import { IDLE_MS, fullscreenApi, helpLines, idleClock, stageKey } from '../../app/viewer/stage-controls.js';
 
 const CLOSE = 1e-9;
@@ -42,7 +42,7 @@ test("a showcase entry's settings come from settings.json and are clamped", () =
     assert.deepEqual(settings, {
         fov: 100, startView: { position: [1, 2, 3], yaw: 30, pitch: -20 }, fullscreen: false,
         tour: false, haunted: true, ghosts: true, moveSpeed: 1.5, smash: false,
-        layout: { pumpkins: [] },
+        layout: { pumpkins: [] }, tourStops: [],
     });
     const wild = viewerSettings({ fov: 400, move_speed: 9000, start_view: { position: [0, 0], yaw: 0, pitch: 0 } });
     assert.equal(wild.fov, MAX_HORIZONTAL_FOV);
@@ -62,6 +62,14 @@ test("a listing's settings turn haunted mode's keys and taps off, and a room's v
         { position: [1, 2, Number.NaN], yaw: 0, pitch: 0 }, { position: [1, 2, 3], yaw: '0', pitch: 0 }]) {
         assert.equal(checkView(bad), null);
     }
+});
+test("an entry's tour stops are read in order, and a stop without a name or a view is left out", () => {
+    const view = { position: [1, 2, 3], yaw: 30, pitch: -20 };
+    const settings = viewerSettings({ tour_stops: [{ name: ' Door ', view }, { name: '', view }, { name: 'Bad', view: { position: [1] } },
+        'x', { name: 'Window', view: { ...view, pitch: 120 } }] });
+    assert.deepEqual(settings.tourStops, [{ name: 'Door', view }, { name: 'Window', view: { ...view, pitch: 89 } }]);
+    assert.equal(viewerSettings({ tour_stops: Array.from({ length: 50 }, () => ({ name: 'S', view })) }).tourStops.length, MAX_STOPS);
+    assert.deepEqual(viewerSettings({ tour_stops: 'Door' }).tourStops, []);
 });
 test('missing or broken settings are the defaults', () => {
     for (const raw of [null, undefined, 'x', [], { fov: 'wide', tour: 'yes', layout: [1] }]) {
