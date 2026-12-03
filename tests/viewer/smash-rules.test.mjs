@@ -9,13 +9,15 @@ import { test } from 'node:test';
 import { buildTourPath } from '../../app/viewer/tour.js';
 import { buildOpenGrid, isOpen, openDepth } from '../../app/viewer/smash-place.js';
 import {
-    DEFAULT_RULES, MAX_TARGETS, createGame, endLine, readBest, readRules, roundLine, roundTargets, saveBest, starsFor,
+    DEFAULT_RULES, MAX_TARGETS, controlsLine, createGame, endLine, levelRules, readBest, readRules, roundLine,
+    roundTargets, saveBest, starsFor,
 } from '../../app/viewer/smash-rules.js';
 import {
-    HOP_HEIGHT, HOP_SECONDS, autoSpots, dealSpots, freeSpot, hopAt, inBounds, openestStart, readLayout, seat,
+    HOP_HEIGHT, HOP_SECONDS, autoSpots, dealSpots, freeSpot, hopAt, inBlock, inBounds, keepOutOfBlocks,
+    openestStart, planeHeight, readBlocks, readLayout, readPlane, seat,
 } from '../../app/viewer/smash-layout.js';
 import {
-    CAPTION_LINGER_MS, CAPTION_SPEAKER, DEFAULT_LINES, INTRO, lineSeconds, readLines, starText,
+    CAPTION_LINGER_MS, CAPTION_SPEAKER, DEFAULT_LINES, INTRO, levelLines, lineSeconds, readLines, starText,
 } from '../../app/viewer/smash-story.js';
 
 const VIEWER = new URL('../../app/viewer/', import.meta.url);
@@ -39,6 +41,13 @@ function runUntil(game, state, events = [], limit = 400) {
     } while (i < limit && game.state !== state);
     assert.equal(game.state, state);
     return events;
+}
+
+// From a cleared level to the next one: its rules page, Start, then its countdown.
+function nextLevel(game, events = []) {
+    runUntil(game, 'rules', events);
+    assert.equal(game.next(), true);
+    return runUntil(game, 'playing', events);
 }
 
 const smashAll = (game) => {
@@ -84,9 +93,10 @@ test('level 1 is the chase the first game had, and each level adds to it', () =>
     }
 });
 
-test('a game counts down 3, 2, 1, plays three levels with Wisp between, then ends', () => {
+test('a game counts down 3, 2, 1, and every later level waits on its rules page for Start', () => {
     const game = createGame(CLEARABLE, seeded(1));
     assert.equal(game.state, 'ready');
+    assert.equal(game.next(), false);
     game.start();
     const events = runUntil(game, 'playing');
     assert.deepEqual(events.filter((e) => e.type === 'count').map((e) => e.n), [3, 2, 1]);
@@ -97,9 +107,21 @@ test('a game counts down 3, 2, 1, plays three levels with Wisp between, then end
         assert.equal(game.round, round);
         assert.equal(game.timeLeft, CLEARABLE.rounds[round].seconds);
         smashAll(game);
-        const after = round < 2 ? runUntil(game, 'playing') : runUntil(game, 'over');
-        assert.deepEqual(after[0], { type: 'round-end', round, cleared: true });
-        lines.push(...after.filter((e) => e.type === 'between').map((e) => e.line));
+        if (round < 2) {
+            const after = runUntil(game, 'rules');
+            assert.deepEqual(after[0], { type: 'round-end', round, cleared: true });
+            lines.push(...after.filter((e) => e.type === 'rules').map((e) => e.line));
+            // However long the page stays up, nothing happens until Start.
+            for (let k = 0; k < 50; k++) {
+                assert.deepEqual(game.step(10), []);
+            }
+            assert.equal(game.state, 'rules');
+            assert.equal(game.next(), true);
+            const counted = runUntil(game, 'playing');
+            assert.deepEqual(counted.filter((e) => e.type === 'count').map((e) => e.n), [3, 2, 1]);
+        } else {
+            assert.deepEqual(runUntil(game, 'over')[0], { type: 'round-end', round, cleared: true });
+        }
     }
     assert.deepEqual(lines, ['round_2', 'round_3']);
     assert.equal(game.chasing, false);
@@ -127,7 +149,7 @@ test('a smashed pumpkin comes back somewhere else after respawn_seconds, all lev
         game.step(RULES.rounds[0].respawn_seconds + 0.01);
         assert.equal(game.state, 'playing');
     }
-    const end = runUntil(game, 'between');
+    const end = runUntil(game, 'rules');
     assert.equal(end.find((e) => e.type === 'round-end').round, 0);
     assert.ok(game.results[0].smashed >= 20);
 });
@@ -168,7 +190,7 @@ test('level 2 pumpkins hop, and level 1 pumpkins never do', () => {
     }
     assert.ok(!roundOne.some((e) => e.type === 'hop'));
     smashAll(game);
-    runUntil(game, 'playing');
+    nextLevel(game);
     const roundTwo = [];
     for (let i = 0; i < 40; i++) {
         roundTwo.push(...game.step(0.25));
@@ -208,9 +230,9 @@ test('a lantern pumpkin cracks on the first hit and smashes on the second for it
     game.start();
     runUntil(game, 'playing');
     smashAll(game);
-    runUntil(game, 'playing');
+    nextLevel(game);
     smashAll(game);
-    runUntil(game, 'playing');
+    nextLevel(game);
     assert.equal(game.round, 2);
     const lantern = game.targets.find((t) => t.kind === 'lantern');
     const before = game.score;
@@ -226,9 +248,9 @@ test('the golden pumpkin comes once in level 3, gives 5 s and double points, and
         game.start();
         runUntil(game, 'playing');
         smashAll(game);
-        runUntil(game, 'playing');
+        nextLevel(game);
         smashAll(game);
-        return runUntil(game, 'playing');
+        return nextLevel(game);
     };
     const game = createGame(CLEARABLE, seeded(7));
     assert.ok(!toLevel3(game).some((e) => e.type === 'golden'));
@@ -311,7 +333,9 @@ test('stars come from the whole game score, each with its end line', () => {
     assert.equal(starsFor(RULES.three_stars_score - 1, RULES), 2);
     assert.equal(starsFor(RULES.two_stars_score, RULES), 2);
     assert.equal(starsFor(RULES.two_stars_score - 1, RULES), 1);
-    assert.equal(starsFor(0, RULES), 1);
+    assert.equal(starsFor(1, RULES), 1);
+    assert.equal(starsFor(0, RULES), 0);
+    assert.equal(starText(0), '☆☆☆');
     assert.ok(RULES.three_stars_score > RULES.two_stars_score);
     assert.deepEqual([3, 2, 1].map(endLine), ['end_great', 'end_good', 'end_try']);
     assert.deepEqual([0, 1, 2].map(roundLine), [null, 'round_2', 'round_3']);
@@ -389,6 +413,121 @@ test("a player outside the walls' grid is never stuck, and a throw still meets t
     assert.equal(isOpen(grid, player, 0.1), true);
     const down = openDepth(grid, player, [0, -0.6, -0.8], 10);
     assert.ok(down > 2, `the ray goes ${down} before it meets the slab`);
+});
+
+test("the IMG_0653 room's layout reads whole: still pumpkins on its surfaces, bowls, Wisp, bounds and blocks", () => {
+    const raw = json('game/img0653-room.json');
+    const layout = readLayout(raw);
+    assert.equal(layout.scene, 'img0653-room');
+    const rules = readRules(DEFAULT_RULES, layout.rounds);
+    const most = Math.max(...rules.rounds.map((r) => r.pumpkins + r.lanterns + r.golden));
+    assert.ok(layout.pumpkins.length >= most + 4, 'room for hoppers to go');
+    assert.ok(layout.pumpkins.every((s) => Math.abs(Math.hypot(...s.normal) - 1) < 1e-3));
+    assert.equal(layout.bowls.length, 2);
+    assert.ok(layout.wisp !== null && layout.bounds !== null && layout.start !== null);
+    assert.equal(layout.blocks.length, raw.blocks.length);
+    assert.ok(layout.blocks.length >= 3, 'both beds and the table at least');
+    for (const spot of [...layout.pumpkins, ...layout.bowls]) {
+        assert.deepEqual(inBounds(spot.position, layout.bounds), spot.position);
+    }
+    // The player starts, and can reach the bowls, outside every block.
+    const body = { radius: 0.48, height: 3.67 };
+    const feet = [layout.start.position[0], layout.start.position[1] - 3.42, layout.start.position[2]];
+    assert.equal(inBlock(feet, body.radius, body.height, layout.blocks), false);
+    for (const bowl of layout.bowls) {
+        assert.equal(inBlock(bowl.position, 0.1, 0.1, layout.blocks), false);
+    }
+    // Spots are far enough apart for two pumpkins side by side.
+    const r = layout.radius;
+    for (let i = 0; i < layout.pumpkins.length; i++) {
+        for (let j = i + 1; j < layout.pumpkins.length; j++) {
+            const a = seat(layout.pumpkins[i], r);
+            const b = seat(layout.pumpkins[j], r);
+            assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 2 * r, `${i} ${j}`);
+        }
+    }
+    // Still pumpkins, then hoppers, then lanterns and gold, and nobody comes after you.
+    const [one, two, three] = rules.rounds;
+    assert.ok(!one.chase && one.hop_seconds === 0 && one.lanterns + one.golden === 0);
+    assert.ok(!two.chase && two.hop_seconds > 0);
+    assert.ok(!three.chase && three.lanterns > 0 && three.golden === 1);
+    assert.equal(one.name, 'Still pumpkins');
+});
+
+test('the blocks keep a body out of the beds: it stops at one, slides along it, and walks out of one it starts in', () => {
+    const blocks = readBlocks([{ min: [0, 0, 0], max: [2, 1, 4] }, { min: [1], max: [0, 0, 0] }, 'bed']);
+    assert.equal(blocks.length, 1);
+    const radius = 0.25;
+    const height = 1.7;
+    // Walking straight at the bed's side stops at it.
+    assert.deepEqual(keepOutOfBlocks([-0.5, 0, 2], [-0.1, 0, 2], radius, height, blocks), [-0.5, 0, 2]);
+    // Walking at it slantwise slides along its side.
+    assert.deepEqual(keepOutOfBlocks([-0.5, 0, 2], [-0.1, 0, 2.3], radius, height, blocks), [-0.5, 0, 2.3]);
+    // Above the bed, or beside it, nothing stops the body.
+    assert.deepEqual(keepOutOfBlocks([1, 1.2, 2], [1.1, 1.2, 2], radius, height, blocks), [1.1, 1.2, 2]);
+    assert.deepEqual(keepOutOfBlocks([-1, 0, 2], [-0.8, 0, 2], radius, height, blocks), [-0.8, 0, 2]);
+    // A body that starts inside walks out, never stuck.
+    assert.deepEqual(keepOutOfBlocks([1, 0, 2], [1.2, 0, 2], radius, height, blocks), [1.2, 0, 2]);
+    assert.deepEqual(keepOutOfBlocks([1, 0, 2], [1, 0, 2.1], radius, height, []), [1, 0, 2.1]);
+});
+
+test("a layout's floor plane gives the floor's height anywhere, and one that isn't a floor is none", () => {
+    const flat = readPlane({ point: [0, 1, 0], normal: [0, 2, 0] });
+    assert.deepEqual(flat.normal, [0, 1, 0]);
+    assert.equal(planeHeight(flat, 3, -4), 1);
+    // A floor that rises along +x by 0.1 a unit.
+    const slope = readPlane({ point: [0, 0, 0], normal: [-0.1, 1, 0] });
+    assert.ok(Math.abs(planeHeight(slope, 2, 5) - 0.2) < 1e-12);
+    for (const bad of [null, {}, { point: [0, 0, 0] }, { point: [0, 0, 0], normal: [1, 0, 0] }, { point: [0, 0], normal: [0, 1, 0] }]) {
+        assert.equal(readPlane(bad), null);
+    }
+    const room = readLayout(json('game/img0653-room.json'));
+    assert.ok(room.floor !== null && room.floor.normal[1] > 0.9);
+    // The room's start stands on its floor, at the eye height above it.
+    const under = planeHeight(room.floor, room.start.position[0], room.start.position[2]);
+    assert.ok(room.start.position[1] - under > 3 && room.start.position[1] - under < 4);
+});
+
+test('property: a walk from outside never ends inside a block', () => {
+    const random = seeded(31);
+    const blocks = [{ min: [0, 0, 0], max: [2, 1, 4] }, { min: [3, 0, -2], max: [4, 2, 0] }];
+    for (let run = 0; run < 60; run++) {
+        let feet = [-1 - random(), 0, random() * 4];
+        for (let k = 0; k < 200; k++) {
+            const step = [(random() - 0.5) * 0.3, 0, (random() - 0.5) * 0.3];
+            feet = keepOutOfBlocks(feet, [feet[0] + step[0], 0, feet[2] + step[2]], 0.2, 1.7, blocks);
+            assert.equal(inBlock(feet, 0.2, 1.7, blocks), false, `run ${run} step ${k}`);
+        }
+    }
+});
+
+test("each level's rules page says what that level does, for this scene's settings", () => {
+    const lantern = readRules(DEFAULT_RULES);
+    const room = readRules(DEFAULT_RULES, json('game/img0653-room.json').rounds);
+    assert.match(levelRules(lantern, 0)[0], /come after you/);
+    assert.match(levelRules(room, 0)[0], /sit still/);
+    assert.match(levelRules(room, 1)[0], /hop/);
+    const three = levelRules(room, 2).join(' ');
+    assert.match(three, /lanterns need 2 hits/);
+    assert.match(three, /golden pumpkin gives \+5 s/);
+    for (const rules of [lantern, room]) {
+        for (let i = 0; i < 3; i++) {
+            const page = levelRules(rules, i).join(' ');
+            assert.match(page, new RegExp(`You have ${rules.rounds[i].candy} candy corn`));
+            assert.match(page, new RegExp(`${Math.round(rules.rounds[i].seconds)} seconds on the clock`));
+        }
+    }
+    assert.match(levelRules(room, 0, true).join(' '), /Tap a candy bowl/);
+    assert.match(controlsLine(false), /crosshair/);
+    assert.match(controlsLine(true), /Tap to throw/);
+    // Wisp's lines on each page: the chase line only when level 1 chases.
+    assert.deepEqual(levelLines(lantern.rounds[0], 0), ['intro_1', 'intro_2', 'intro_3', 'intro_5', 'intro_6']);
+    assert.deepEqual(levelLines(room.rounds[0], 0), ['intro_1', 'intro_3', 'intro_5', 'intro_6']);
+    assert.deepEqual(levelLines(room.rounds[1], 1), ['round_2', 'intro_6']);
+    assert.deepEqual(levelLines(room.rounds[2], 2), ['round_3', 'intro_4', 'intro_6']);
+    for (const i of [0, 1, 2]) {
+        assert.ok(levelLines(room.rounds[i], i).every((id) => id in DEFAULT_LINES));
+    }
 });
 
 test('a pumpkin sits on its spot: one radius out along the normal', () => {
@@ -496,7 +635,10 @@ test('no line, rule or layout talks of shooting, guns or killing, and Wisp is ne
         readFileSync(new URL('audio/lines.json', VIEWER), 'utf8'),
         readFileSync(new URL('game/rounds.json', VIEWER), 'utf8'),
         readFileSync(new URL('game/lantern-room.json', VIEWER), 'utf8'),
+        readFileSync(new URL('game/img0653-room.json', VIEWER), 'utf8'),
         ...Object.values(DEFAULT_LINES),
+        controlsLine(false), controlsLine(true),
+        ...[0, 1, 2].flatMap((i) => [...levelRules(RULES, i), ...levelRules(RULES, i, true)]),
     ];
     for (const text of texts) {
         assert.doesNotMatch(text, words);

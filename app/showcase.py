@@ -33,8 +33,10 @@ SHOWCASE = "showcase"
 XYZ = ("x", "y", "z")
 RIGHT_ANGLE = 90
 # A game Layout's fields, as docs/pumpkin-smash.md describes them.
-LAYOUT_KEYS = frozenset({"version", "scene", "note", "pumpkins", "bowls", "wisp", "bounds",
-                         "rounds"})
+LAYOUT_KEYS = frozenset({"version", "scene", "note", "radius", "start", "pumpkins", "bowls", "wisp",
+                         "bounds", "blocks", "floor", "rounds"})
+# The longest name a level of a layout's rounds may have, in characters, as the viewer keeps it.
+ROUND_NAME_CHARS = 40
 
 
 @dataclass(frozen=True)
@@ -214,17 +216,46 @@ def check_layout(text: str, wc: WebsiteConfig) -> dict[str, Any] | None:
     if "wisp" in data and not _point(data["wisp"]):
         raise CloudError("The game layout's wisp must be a point of 3 numbers.")
     bounds = data.get("bounds")
-    if bounds is not None and not (isinstance(bounds, dict) and _point(bounds.get("min"))
-                                   and _point(bounds.get("max"))
-                                   and all(a <= b for a, b in zip(bounds["min"], bounds["max"]))):
+    if bounds is not None and not _box(bounds):
         raise CloudError("The game layout's bounds must have a min and a max point, the min no "
                          "bigger than the max on each axis.")
+    blocks = data.get("blocks", [])
+    if not (isinstance(blocks, list) and len(blocks) <= wc.showcase_layout_max_spots
+            and all(_box(block) for block in blocks)):
+        raise CloudError(f"The game layout's blocks must be a list of at most "
+                         f"{wc.showcase_layout_max_spots} boxes, each a min and a max point.")
+    floor = data.get("floor")
+    if floor is not None and not (isinstance(floor, dict) and _point(floor.get("point"))
+                                  and _point(floor.get("normal")) and floor["normal"][1] > 0):
+        raise CloudError("The game layout's floor must have a point and a normal, each 3 numbers, "
+                         "the normal pointing up.")
+    if "radius" in data and not (_finite(data["radius"]) and data["radius"] > 0):
+        raise CloudError("The game layout's radius must be a number above 0.")
+    if "start" in data:
+        try:
+            check_view(data["start"])
+        except CloudError:
+            raise CloudError("The game layout's start must have a position of 3 numbers, a yaw and "
+                             f"a pitch, the pitch between -{RIGHT_ANGLE} and {RIGHT_ANGLE}.") from None
     rounds = data.get("rounds")
     if rounds is not None and not (isinstance(rounds, list) and len(rounds) <= wc.showcase_layout_max_spots
-                                   and all(isinstance(r, dict) and all(_finite(v) for v in r.values())
+                                   and all(isinstance(r, dict) and all(_round_value(k, v) for k, v in r.items())
                                            for r in rounds)):
-        raise CloudError("The game layout's rounds must be a list of objects of numbers.")
+        raise CloudError("The game layout's rounds must be a list of objects of numbers, true or "
+                         f"false, and a name of at most {ROUND_NAME_CHARS} characters.")
     return data
+
+
+def _box(value: object) -> bool:
+    return (isinstance(value, dict) and _point(value.get("min")) and _point(value.get("max"))
+            and all(a <= b for a, b in zip(value["min"], value["max"])))
+
+
+def _round_value(key: str, value: object) -> bool:
+    if key == "name":
+        return (isinstance(value, str) and 0 < len(value.strip()) <= ROUND_NAME_CHARS
+                and not _has_control(value))
+    return isinstance(value, bool) or _finite(value)
 
 
 def _check_spots(spots: object, name: str, wc: WebsiteConfig, *, normal: bool,

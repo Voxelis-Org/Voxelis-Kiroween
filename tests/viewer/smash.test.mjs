@@ -13,10 +13,11 @@ import {
 } from '../../app/viewer/smash-place.js';
 import { WEDGES, pumpkinParts, shapes, skinPoint } from '../../app/viewer/smash-meshes.js';
 import {
-    FLASH_SECONDS, GRAVITY, MAX_PARTICLES, PIECE_SECONDS, PUMPKIN_COUNT, PUMPKIN_RADIUS,
-    SPARKLES_PER_SMASH, SWEETS_PER_SMASH, THROW_SECONDS, bitAt, blankBit, blankPose, clockText,
-    createPool, createThrow, fadeOf, flashOf, flicker, launchParts, launchSweets,
-    partPose, pointAlong, quatAxis, screenRay, throwAt, throwHit, throwStart, turnVector,
+    FLASH_SECONDS, GRAVITY, LANTERN_HALF_HEIGHT, LANTERN_HALF_WIDTH, MAX_PARTICLES, PIECE_SECONDS, PUMPKIN_COUNT,
+    PUMPKIN_HALF_HEIGHT, PUMPKIN_RADIUS, SPARKLES_PER_SMASH, SWEETS_PER_SMASH, THROW_MAX_SECONDS, THROW_SECONDS,
+    bitAt, blankBit, blankPose, clockText, createPool, createThrow, fadeOf, flashOf, flicker, launchParts,
+    launchSweets, partPose, pointAlong, quatAxis, screenRay, targetShape, throwAt, throwHit, throwSeconds,
+    throwStart, turnVector,
 } from '../../app/viewer/smash-play.js';
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -82,23 +83,88 @@ test('the ray through a pixel goes back to the same pixel, and a tap on a pumpki
     assert.equal(throwHit(tap.origin, tap.direction, [pumpkin]).index, 0);
 });
 
-test('the candy corn flies from just below the view to where it was aimed in 0.2 s', () => {
+test('the candy corn leaves the crosshair and arcs up and down to where it was aimed', () => {
     const view = { position: [0, 0, 0], yaw: 0, pitch: 0, fov: 60, sceneLength: 5 };
     const start = throwStart(view);
     const spot = projectPoint(view, start, 400, 300);
-    // In front of the camera, low in the middle of the picture.
-    assert.ok(spot.depth > 0 && Math.abs(spot.x - 200) < 1e-6 && spot.y > 150 && spot.y < 300);
-    const target = [0.5, 0.2, -3];
-    const flight = createThrow(start, target);
-    assert.equal(THROW_SECONDS, 0.2);
+    // In front of the camera, right on the crosshair in the middle of the picture.
+    assert.ok(spot.depth > 0 && Math.abs(spot.x - 200) < 1e-6 && Math.abs(spot.y - 150) < 1e-6);
+    // A click elsewhere with a free mouse throws from that pixel's ray.
+    const aside = throwStart(view, screenRay(view, 300, 75, 400, 300));
+    const there = projectPoint(view, aside, 400, 300);
+    assert.ok(Math.abs(there.x - 300) < 1e-6 && Math.abs(there.y - 75) < 1e-6);
+    const target = [0, 0, -3];
+    const seconds = throwSeconds(Math.hypot(...target), view.sceneLength);
+    const flight = createThrow(start, target, seconds);
     const out = { position: [0, 0, 0], direction: [0, 0, 1], done: false };
     assert.ok(close(throwAt(flight, 0, out).position, start, 1e-12) && !out.done);
-    const middle = throwAt(flight, 0.1, out);
+    // Halfway, it's well above the straight line from the crosshair: a visible arc.
+    const middle = throwAt(flight, seconds / 2, out);
     assert.ok(Math.abs(Math.hypot(...middle.direction) - 1) < 1e-12);
-    assert.ok(close(throwAt(flight, THROW_SECONDS, out).position, target, 1e-12) && out.done);
+    assert.ok(middle.position[1] > 0.05 * Math.hypot(...target), `${middle.position[1]}`);
+    const halfway = projectPoint(view, middle.position, 400, 300);
+    assert.ok(halfway.y < 150 - 10, 'it rises above the crosshair on screen');
+    assert.ok(close(throwAt(flight, seconds, out).position, target, 1e-12) && out.done);
     // Its tip points the way it flies.
     const turn = pointAlong(out.direction, 1.3);
     assert.ok(close(turnVector(turn, [0, 0, 1]), out.direction, 1e-9));
+});
+
+test('a longer throw takes longer, within its limits', () => {
+    assert.equal(throwSeconds(0, 10), THROW_SECONDS);
+    assert.equal(throwSeconds(1000, 10), THROW_MAX_SECONDS);
+    assert.ok(throwSeconds(8, 10) > throwSeconds(4, 10));
+    assert.ok(THROW_SECONDS < THROW_MAX_SECONDS && THROW_MAX_SECONDS <= 0.6);
+});
+
+test("a throw counts only on a pumpkin's or a lantern's real shape", () => {
+    const r = 0.5;
+    const pumpkin = [targetShape('pumpkin', [0, 0, -5], r)];
+    const past = (y, x = 0) => throwHit([x, y, 0], [0, 0, -1], pumpkin);
+    // A pumpkin is a radius wide but only PUMPKIN_HALF_HEIGHT radii high, each way.
+    assert.notEqual(past(0.95 * PUMPKIN_HALF_HEIGHT * r), null);
+    assert.equal(past(1.05 * PUMPKIN_HALF_HEIGHT * r), null);
+    assert.notEqual(past(0, 0.98 * r), null);
+    assert.equal(past(0, 1.02 * r), null);
+    // A lantern of size s is LANTERN_HALF_WIDTH of it wide and LANTERN_HALF_HEIGHT high, each way.
+    const s = 1;
+    const lantern = [targetShape('lantern', [0, 0, -5], s)];
+    assert.notEqual(throwHit([0.95 * LANTERN_HALF_WIDTH * s, 0, 0], [0, 0, -1], lantern), null);
+    assert.equal(throwHit([1.05 * LANTERN_HALF_WIDTH * s, 0, 0], [0, 0, -1], lantern), null);
+    assert.notEqual(throwHit([0, 0.95 * LANTERN_HALF_HEIGHT * s, 0], [0, 0, -1], lantern), null);
+    assert.equal(throwHit([0, 1.05 * LANTERN_HALF_HEIGHT * s, 0], [0, 0, -1], lantern), null);
+    // Where the ray enters the pumpkin: its near side.
+    assert.ok(Math.abs(past(0).distance - (5 - r)) < 1e-9);
+});
+
+test("property: a throw is a hit exactly when its ray goes through the target's real shape", () => {
+    const random = seeded(77);
+    const inside = (p, t) => ((p[0] - t.centre[0]) / t.radius) ** 2 + ((p[1] - t.centre[1]) / t.height) ** 2
+        + ((p[2] - t.centre[2]) / t.radius) ** 2 <= 1;
+    for (let run = 0; run < 400; run++) {
+        const kind = random() < 0.5 ? 'pumpkin' : 'lantern';
+        const target = targetShape(kind, [random() * 4 - 2, random() * 4 - 2, -2 - random() * 6], 0.2 + random());
+        const origin = [random() - 0.5, random() - 0.5, random() - 0.5];
+        const aim = [target.centre[0] + (random() - 0.5) * 3, target.centre[1] + (random() - 0.5) * 3, target.centre[2]];
+        const length = Math.hypot(aim[0] - origin[0], aim[1] - origin[1], aim[2] - origin[2]);
+        const direction = aim.map((v, c) => (v - origin[c]) / length);
+        const hit = throwHit(origin, direction, [target]);
+        const along = (t) => origin.map((v, c) => v + direction[c] * t);
+        // Sampled finely, does the ray ever pass inside the shape?
+        let through = false;
+        for (let t = 0; t <= 20 && !through; t += 0.002) {
+            through = inside(along(t), target);
+        }
+        if (hit === null) {
+            assert.equal(through, false, `run ${run}: a miss passes through the shape`);
+        } else {
+            const entry = along(hit.distance);
+            const scaled = ((entry[0] - target.centre[0]) / target.radius) ** 2
+                + ((entry[1] - target.centre[1]) / target.height) ** 2 + ((entry[2] - target.centre[2]) / target.radius) ** 2;
+            assert.ok(Math.abs(scaled - 1) < 1e-6, `run ${run}: the hit enters on the shape's surface, at ${scaled}`);
+            assert.equal(inside(along(Math.max(0, hit.distance - 0.01)), target), false, `run ${run}: before the entry is outside`);
+        }
+    }
 });
 
 // ---- placement ----

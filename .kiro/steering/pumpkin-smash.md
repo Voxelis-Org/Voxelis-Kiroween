@@ -10,7 +10,7 @@ Use this when changing Pumpkin smash or fitting it to a scene. The how-to is [do
 
 - Wisp the ghost hosts the game and is never a target. Wisp lives on the page, not in the scene, so nothing can hit Wisp. Never add a ghost, a person or an animal as something to hit.
 - Players throw candy corn and smash pumpkins. No shooting, guns, bullets, weapons or killing, in code comments, words on screen, Wisp's lines or docs.
-- Three levels, each adding to the one before. Level 1 is the original chase: pumpkins come after you once they see you, and come back after a smash. Level 2 adds hoppers. Level 3 adds glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A catch costs a point; the score never goes below 0. A combo for smashes within 1.5 s. Limited candy corn, refilled at candy bowls. Keep level 1 simple and fun, and add complexity only in later levels.
+- Three levels, each with its rules page on the haunted paper before it. Level 1 is the original chase in the Lantern Room: pumpkins come after you once they see you, and come back after a smash; a scene's layout may make level 1 still pumpkins, as the IMG_0653 room's does. Level 2 adds hoppers. Level 3 adds glowing lanterns that take two hits and a rare golden pumpkin (+5 s, double points). A catch costs a point; the score never goes below 0. A combo for smashes within 1.5 s. Limited candy corn, refilled at candy bowls. Keep level 1 simple and fun, and add complexity only in later levels.
 - Sound only after the Play click, with a mute button: the throw, the smashes, the lanterns' glass and the catches, made in code with Web Audio. No recorded voice and no text-to-speech service: Wisp's lines are words on the paper, in plain English for listeners whose first language isn't English.
 - With reduced motion, nothing sways or floats and every rule shows at once.
 - The light is steady: no flicker and no flash. Lights fade in and out over at least half a second.
@@ -19,7 +19,7 @@ Use this when changing Pumpkin smash or fitting it to a scene. The how-to is [do
 
 ## Scene data is data
 
-- Everything about a scene is in its layout JSON (`app/viewer/game/<scene>.json`, or a showcase entry's layout): spots with surface normals, bowls, Wisp's entry point, the start, the bounds and any round changes. Never put a scene's numbers in the JavaScript.
+- Everything about a scene is in its layout JSON (`app/viewer/game/<scene>.json`, or a showcase entry's layout): spots with surface normals, bowls, Wisp's entry point, the start, the bounds, the blocks, the floor plane and any round changes. Never put a scene's numbers in the JavaScript.
 - Settings for every scene go in `app/viewer/game/rounds.json`, and the same numbers in `DEFAULT_RULES` in `smash-rules.js`: a test checks they agree.
 - Wisp's lines go in `app/viewer/audio/lines.json` and `DEFAULT_LINES` in `smash-story.js`: a test checks they agree.
 - With no layout the game must still play, placing pumpkins near the camera path.

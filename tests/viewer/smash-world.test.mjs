@@ -441,9 +441,11 @@ test('the more fired up you are, the brighter and warmer the room, and it calms 
     }
     const calm = lightingFor(0);
     const fired = lightingFor(1);
-    // Calm is a cool, dim room, though far from black; fired up is warm.
+    // Calm is a cool, dim room, though far from black; fired up is warm, and still a dusk, not a
+    // glare: the room keeps at most 60% of its colour and the light around you stays soft.
     assert.ok(calm.keep[2] > calm.keep[0] && calm.keep[0] >= 0.35);
     assert.ok(fired.keep[0] > fired.keep[2]);
+    assert.ok(fired.keep.every((k) => k <= 0.6) && fired.playerStrength <= 0.5 && fired.pumpkinGain <= 1.3);
     assert.equal(furyKick(0.95, 0.2), 1);
     assert.equal(furyKick(0.1, -0.5), 0);
     assert.ok(furyAfter(1, 5) < 0.4 && furyAfter(1, 5) > 0.3);

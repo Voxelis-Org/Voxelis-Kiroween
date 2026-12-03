@@ -261,6 +261,39 @@
   color: #6a1d00;
   text-shadow: 0 0 10px rgba(255, 170, 80, 0.55);
 }
+/* A level's rules under Wisp's lines, written out once Wisp has said them. */
+.smash-paper-rules,
+.smash-paper-how {
+  margin: 10px 0 0;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+.smash-paper-rules {
+  padding-left: 1.2em;
+  font-size: 0.95rem;
+}
+
+.smash-paper-rule {
+  margin: 3px 0;
+}
+
+.smash-paper-how {
+  font-size: 0.86rem;
+  font-style: italic;
+}
+
+.smash-paper-rules.is-inked,
+.smash-paper-how.is-inked {
+  opacity: 1;
+}
+
+/* A drag over the paper turns the room, so it never selects the paper's words. */
+.smash-story {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .smash-paper-actions {
   display: flex;
   flex-wrap: wrap;
@@ -366,6 +399,8 @@
   animation: none;
   transition: none;
 }
+.smash-story.is-still .smash-paper-rules,
+.smash-story.is-still .smash-paper-how,
 .smash-story.is-still .smash-paper-line {
   transition: none;
 }

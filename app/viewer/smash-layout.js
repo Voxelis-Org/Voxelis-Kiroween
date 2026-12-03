@@ -11,6 +11,8 @@
 //     "bowls": [{ "position": [x, y, z] }, ...],       candy bowl spots, on surfaces
 //     "wisp": [x, y, z],                               where Wisp floats in from, optional
 //     "bounds": { "min": [x, y, z], "max": [x, y, z] },   where the player may go, optional
+//     "blocks": [{ "min": [x, y, z], "max": [x, y, z] }, ...],   boxes the player can't walk into
+//     "floor": { "point": [x, y, z], "normal": [x, y, z] },   a plane the player never drops below
 //     "rounds": [{ ... }, { ... }, { ... }] }          round settings over game/rounds.json, optional
 import { placePumpkin } from './smash-place.js';
 
@@ -80,6 +82,8 @@ export function readLayout(raw) {
         bowls: readSpots(raw.bowls, false),
         wisp: point(raw.wisp),
         bounds,
+        blocks: readBlocks(raw.blocks),
+        floor: readPlane(raw.floor),
         rounds: Array.isArray(raw.rounds) ? raw.rounds : null,
     };
 }
@@ -169,4 +173,70 @@ export function inBounds(p, bounds) {
         return p;
     }
     return p.map((value, c) => Math.max(bounds.min[c], Math.min(bounds.max[c], value)));
+}
+
+// A Layout's floor: a plane { point, normal } with its normal mostly up, for a scene whose floor
+// the splat leaves thin or tilted, so the player stands on it instead of dropping through.
+// null when there's none or it's unusable.
+export function readPlane(raw) {
+    const p = point(raw?.point);
+    const n = point(raw?.normal);
+    if (p === null || n === null) {
+        return null;
+    }
+    const length = Math.hypot(n[0], n[1], n[2]);
+    if (!(length > 0) || n[1] / length < 0.5) {
+        return null;
+    }
+    return { point: p, normal: n.map((v) => v / length) };
+}
+
+// The floor plane's height under (x, z).
+export function planeHeight(plane, x, z) {
+    const [px, py, pz] = plane.point;
+    const [nx, ny, nz] = plane.normal;
+    return py - (nx * (x - px) + nz * (z - pz)) / ny;
+}
+
+// A Layout's blocks: boxes { min, max } the player can't walk into, like beds and tables, which
+// the splat alone may leave open or let the body step up onto. A bad box is left out.
+export function readBlocks(raw) {
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const blocks = [];
+    for (const item of raw.slice(0, MAX_SPOTS)) {
+        const min = point(item?.min);
+        const max = point(item?.max);
+        if (min !== null && max !== null && min.every((v, i) => v <= max[i])) {
+            blocks.push({ min, max });
+        }
+    }
+    return blocks;
+}
+
+// Whether a body of this radius and height, with its feet at feet, overlaps one of the blocks.
+export function inBlock(feet, radius, height, blocks) {
+    return blocks.some((b) => feet[0] + radius > b.min[0] && feet[0] - radius < b.max[0]
+        && feet[2] + radius > b.min[2] && feet[2] - radius < b.max[2]
+        && feet[1] + height > b.min[1] && feet[1] < b.max[1]);
+}
+
+// Where feet may go when a step takes them from before to after: after, or, when that's in a
+// block, the move along x alone or along z alone, so the body slides along the block's side, or
+// else before. A body already in a block moves freely, so it can always walk out.
+export function keepOutOfBlocks(before, after, radius, height, blocks) {
+    if (blocks.length === 0 || !inBlock(after, radius, height, blocks)
+        || inBlock(before, radius, height, blocks)) {
+        return after;
+    }
+    const alongX = [after[0], after[1], before[2]];
+    if (!inBlock(alongX, radius, height, blocks)) {
+        return alongX;
+    }
+    const alongZ = [before[0], after[1], after[2]];
+    if (!inBlock(alongZ, radius, height, blocks)) {
+        return alongZ;
+    }
+    return [before[0], after[1], before[2]];
 }

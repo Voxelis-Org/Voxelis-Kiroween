@@ -397,6 +397,45 @@ def test_stored_settings_that_no_longer_fit_fall_back_to_the_defaults() -> None:
     assert settings_of(None, wc)["fullscreen"] is True
 
 
+def test_the_repos_room_layouts_pass_the_check_as_they_are() -> None:
+    wc = website_config()
+    root = Path(__file__).resolve().parents[1] / "app" / "viewer" / "game"
+    for name in ("img0653-room.json", "lantern-room.json"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert len(text.encode("utf-8")) <= wc.showcase_layout_max_bytes, name
+        assert check_layout(text, wc) == json.loads(text), name
+
+
+@pytest.mark.parametrize(("field", "value", "words"), [
+    ("blocks", [{"min": [1, 0, 0], "max": [0, 0, 0]}], "blocks"),
+    ("blocks", [{"min": [0, 0, 0]}], "blocks"),
+    ("blocks", "beds", "blocks"),
+    ("radius", 0, "radius"),
+    ("radius", True, "radius"),
+    ("start", {"position": [0, 0], "yaw": 0, "pitch": 0}, "start"),
+    ("start", {"position": [0, 0, 0], "yaw": 0, "pitch": 95}, "start"),
+    ("rounds", [{"chase": "no"}], "rounds"),
+    ("rounds", [{"name": "x" * 41}], "rounds"),
+    ("rounds", [{"name": "two\nlines"}], "rounds"),
+    ("floor", {"point": [0, 0, 0], "normal": [1, 0, 0]}, "floor"),
+    ("floor", {"point": [0, 0], "normal": [0, 1, 0]}, "floor"),
+])
+def test_check_layout_refuses_bad_blocks_start_radius_and_rounds(field, value, words) -> None:
+    spot = {"position": [0, 0, 0], "normal": [0, 1, 0]}
+    with pytest.raises(CloudError, match=words):
+        check_layout(json.dumps({"pumpkins": [spot], field: value}), website_config())
+
+
+def test_check_layout_takes_true_or_false_and_a_name_in_rounds() -> None:
+    spot = {"position": [0, 0, 0], "normal": [0, 1, 0]}
+    rounds = [{"name": "Still pumpkins", "chase": False, "hop_seconds": 0}, {}, {"lanterns": 2}]
+    data = {"pumpkins": [spot], "rounds": rounds, "radius": 0.3,
+            "start": {"position": [1, 2, 3], "yaw": 10, "pitch": -20},
+            "blocks": [{"min": [0, 0, 0], "max": [1, 1, 1]}],
+            "floor": {"point": [0, -1, 0], "normal": [-0.1, 1, 0]}}
+    assert check_layout(json.dumps(data), website_config()) == data
+
+
 def test_check_layout_limits_its_size_and_spots() -> None:
     wc = website_config()
     assert check_layout("  ", wc) is None

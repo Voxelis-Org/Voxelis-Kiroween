@@ -10,7 +10,7 @@
 //   game/rounds.json.
 // - smash-layout.js: where things go, from the scene's Layout (game/<scene>.json or a showcase
 //   entry's), or near the filmed path with none.
-// - smash-story.js: Wisp, the paper, the voice, the countdown and the score sheet.
+// - smash-story.js: Wisp, the paper with each level's rules, the countdown and the score sheet.
 // - smash-play.js: the throw and the flying bits; smash-place.js: the walls from the splat;
 //   smash-physics.js: your body; smash-meshes.js and smash-human.js: the shapes; smash-sound.js.
 //
@@ -34,15 +34,18 @@ import {
     bodyFits, bodyFor, canSee, chaseStep, createBody, eyeOf, followCamera, mouseLook, rescueBody, stepBody, viewDepth,
 } from './smash-physics.js';
 import {
-    CANDY_SIZE, FURY_CAUGHT, FURY_SMASH, FURY_THROW, LANTERN_HIT, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
+    CANDY_SIZE, FURY_CAUGHT, FURY_SMASH, FURY_THROW, LANTERN_SIZE, MAX_PARTICLES, MISS_DISTANCE, PUMPKIN_RADIUS,
     blankBit, blankPose, bitAt, chaseSpeed, clockText, createPool, createThrow, furyAfter, furyKick,
     launchParts, launchShards, launchSweets, lightingFor, partPose, pointAlong, quatAxis, screenRay, smoothstep,
-    throwAt, throwHit, throwStart,
+    targetShape, throwAt, throwHit, throwSeconds, throwStart,
 } from './smash-play.js';
-import { DEFAULT_RULES, MAX_TARGETS, createGame, readRules } from './smash-rules.js';
-import { AUTO_BOWLS, SPARE_SPOTS, autoSpots, freeSpot, hopAt, inBounds, openestStart, readLayout, seat } from './smash-layout.js';
+import { DEFAULT_RULES, MAX_TARGETS, controlsLine, createGame, levelRules, readRules } from './smash-rules.js';
+import {
+    AUTO_BOWLS, SPARE_SPOTS, autoSpots, freeSpot, hopAt, inBounds, keepOutOfBlocks, openestStart, planeHeight,
+    readLayout, seat,
+} from './smash-layout.js';
 import { yawPitchOf } from './cameras.js';
-import { createStory } from './smash-story.js';
+import { createStory, levelLines } from './smash-story.js';
 import { createSounds } from './smash-sound.js';
 
 // The room darkens over DARK_IN seconds and comes back over DARK_OUT; during the opening it goes
@@ -50,7 +53,10 @@ import { createSounds } from './smash-sound.js';
 const DARK_IN = 1.2;
 const DARK_OUT = 0.8;
 const STORY_DARK = 0.6;
-const LIGHT_REACH = 0.3;
+const LIGHT_REACH = 0.2;
+// A burst's pieces and sweets are drawn at most this share of the view's height, so one that
+// flies at the camera never fills the screen.
+const PIECE_SHARE = 0.1;
 const LANTERN_LIGHT = 0.75;
 // The pumpkins bob by BOB radii BOB_RATE times a second, sway SWAY degrees either side, and pop up
 // over POP_IN seconds, one after another at the start of a round.
@@ -107,6 +113,9 @@ const JUMP_BUFFER = 0.15;
 const UNSTICK = 0.5;
 // The soft orange glow at the edges when a pumpkin catches you, in seconds.
 const CAUGHT_GLOW = 0.5;
+// With a Layout's floor, standing more than this share of your height above it is standing on
+// the splat's loose bits, so the body goes back down to the floor.
+const FLOOR_SLACK = 0.05;
 
 const LIGHTS = Array.from({ length: MAX_TARGETS }, (_, i) => `uSmashLight${i}`);
 const sum = (names, reach) => names.map((name) => `smashLight(${name}, center, ${reach})`).join('\n        + ');
@@ -323,8 +332,8 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     const aim = element('div', 'splat-viewer-smash-aim');
     aim.hidden = true;
     const keys = element('p', 'splat-viewer-smash-keys', touch
-        ? 'Drag to look, tap to throw candy corn, tap a candy bowl for more, pinch to move.'
-        : 'Mouse to look, click to throw candy corn, click a candy bowl for more, WASD to walk, Space to jump, G to fly (Q and E), V to see yourself, M for sound, Esc to pause.');
+        ? 'Tap to throw · drag to look · pinch to move'
+        : 'Click to throw · WASD to walk · Space to jump · Esc to pause');
     keys.hidden = true;
     const paused = element('div', 'splat-viewer-smash-paused');
     paused.hidden = true;
@@ -613,6 +622,22 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             if (scene?.bounds) {
                 body.feet = inBounds(body.feet, scene.bounds);
             }
+            if (scene?.blocks.length) {
+                body.feet = keepOutOfBlocks(before, body.feet, shape.radius, shape.height, scene.blocks);
+            }
+            // With a Layout's floor, the body walks on it: it never drops through where the splat's
+            // floor is thin, and never climbs the splat's loose bits above it, like a stair of
+            // solid cubes up a wall. The Layout's blocks are the room's real furniture.
+            if (scene?.floor && !body.flying) {
+                const ground = planeHeight(scene.floor, body.feet[0], body.feet[2]);
+                const perched = body.onGround && body.feet[1] > ground + FLOOR_SLACK * shape.height;
+                if (body.feet[1] <= ground || perched) {
+                    body.feet[1] = ground;
+                    body.vy = Math.max(0, body.vy);
+                    body.onGround = true;
+                    body.airTime = 0;
+                }
+            }
             const moved = Math.hypot(body.feet[0] - before[0], body.feet[2] - before[2]);
             stuckFor = asked > 1e-6 && moved < 0.2 * asked ? stuckFor + step : 0;
             if (free && bodyFits(grid, shape, body.feet, body.flying || shape.gravity === null)) {
@@ -868,8 +893,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             return;
         }
         const targets = slots.map((slot) => (slot.alive && slot.pose.radius > 0
-            ? { centre: slot.pose.centre, radius: slot.kind === 'lantern' ? slot.pose.radius * LANTERN_HIT * 1.4 : slot.pose.radius }
-            : null));
+            ? targetShape(slot.kind, slot.pose.centre, slot.pose.radius) : null));
         const hit = throwHit(ray.origin, ray.direction, targets, Math.min(furthest, wall));
         const candy = throws.spawn(now);
         if (hit !== null) {
@@ -884,7 +908,8 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         const distance = hit !== null ? hit.distance : Math.min(furthest, wall);
         const target = ray.origin.map((value, c) => value + ray.direction[c] * distance);
         const hand = thirdPerson && avatar.pose ? rightHand(avatar.pose) : null;
-        candy.flight = createThrow(hand ?? throwStart(view), target);
+        const from = hand ?? throwStart(view, ray);
+        candy.flight = createThrow(from, target, throwSeconds(Math.hypot(target[0] - from[0], target[1] - from[1], target[2] - from[2]), length));
         candy.roll = random() * Math.PI * 2;
         avatar.throwAt = now;
         level = furyKick(level, FURY_THROW);
@@ -1042,7 +1067,18 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         }
         setCamera();
         showButton();
-        story.open({ onStart: startGame });
+        showRules(0, startGame);
+    }
+
+    // A level's rules page on the paper, before it starts. onStart() when the player presses Start.
+    function showRules(i, onStart) {
+        story.rules({
+            title: `Level ${i + 1} of ${rules.rounds.length}: ${rules.rounds[i].name}`,
+            lines: levelLines(rules.rounds[i], i),
+            items: levelRules(rules, i, touch),
+            controls: controlsLine(touch),
+            onStart,
+        });
     }
 
     // Start: the countdown, then the rounds.
@@ -1112,9 +1148,21 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             } else if (event.type === 'round-end') {
                 clearTargets(true);
                 throws.clear();
-            } else if (event.type === 'between') {
-                // The mouse stays locked: browsers only lock it again after a click.
-                story.say(event.line, rules.between_seconds);
+            } else if (event.type === 'rules') {
+                // The next level's rules page: the mouse comes free to press Start, which locks
+                // it again, as browsers allow only after a click.
+                releaseLock();
+                keys.hidden = true;
+                aim.hidden = true;
+                showRules(event.round, () => {
+                    if (game?.next()) {
+                        hintUntil = now + HINT_SECONDS + rules.countdown_seconds;
+                        keys.hidden = false;
+                        container.focus({ preventScroll: true });
+                        requestLock();
+                        showAim();
+                    }
+                });
             } else if (event.type === 'over') {
                 gameOver(event);
             }
@@ -1219,6 +1267,14 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         });
     }
 
+    // A piece's size, shrunk when it's so near the camera that it would fill more than
+    // PIECE_SHARE of the view.
+    function nearFit(p, size) {
+        const away = Math.hypot(p[0] - view.position[0], p[1] - view.position[1], p[2] - view.position[2]);
+        const allowed = away * Math.tan((view.fov * Math.PI) / 360) * PIECE_SHARE;
+        return size > allowed ? Math.max(0, allowed) : size;
+    }
+
     function walkToBowls() {
         if (!playing()) {
             return;
@@ -1248,7 +1304,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             if (mode === 'on') {
                 showHud();
             }
-            moveBody(mode === 'on' ? step : 0);
+            moveBody(mode === 'on' && game?.state !== 'rules' ? step : 0);
             walkToBowls();
         }
         if (playing() && step > 0) {
@@ -1307,7 +1363,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
                 continue;
             }
             bitAt(bit, age, pose);
-            (bit.kind === 'stem' ? groups.stem : groups.wedge).add(pose.position, pose.size, pose.turn);
+            (bit.kind === 'stem' ? groups.stem : groups.wedge).add(pose.position, nearFit(pose.position, pose.size), pose.turn);
         }
         for (const bit of particles.items) {
             if (!bit.alive) {
@@ -1320,7 +1376,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
             }
             bitAt(bit, age, pose);
             const g = bit.kind === 'sweet' ? groups.sweet : bit.kind === 'shard' ? groups.shard : groups.sparkle;
-            g.add(pose.position, pose.size, pose.turn, bit.tint);
+            g.add(pose.position, nearFit(pose.position, pose.size), pose.turn, bit.tint);
         }
 
         if (mode === 'on' && thirdPerson && body !== null) {
