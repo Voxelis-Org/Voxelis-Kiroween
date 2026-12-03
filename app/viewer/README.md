@@ -9,6 +9,12 @@ The camera moves with the PlayCanvas engine's own camera controls, `scripts/esm/
 
 Until the splat is on screen, a loading screen shows how much of the file has arrived, as a bar, a percentage and megabytes. With no `Content-Length` from the host, it shows only the megabytes and a sliding bar. Once the download is complete, it says the splat is unpacking while the engine decodes it.
 
+## Modes
+
+The full-window stage, on a showcase entry's page and the public site's Lantern Room, has three modes in its top bar, and one runs at a time: **Explore** (look around and walk with the controls below), **Tour** (the walk-through) and **Play** (Pumpkin smash). Starting one ends the one that was on: the tour stops where it is, or the game ends and puts the room back, and the controls take the camera from wherever it was left. A tour that reaches its end, or a game left from its score sheet, is Explore again. A scene with no tour or no game has no button for it. `modes.js` holds the switch, with no engine, so the tests run it in Node.
+
+`?mode=explore`, `?mode=tour` or `?mode=play` on a showcase page opens that mode after the first click, whose words say which: "Click to explore", "Click to start the tour" or "Click to play". Anything else is Explore, and the old `?play` is Play. The public site's Lantern Room takes `?mode=` too, and `#explore`, `#tour` and `#play`. Splattr's landing page shows the featured showcase entry with two buttons, **Take the tour** (`?mode=tour`) and **Play Pumpkin smash** (`?mode=play`).
+
 ## The tour
 
 When the job has a usable `out/cameras.json` with at least two cameras, the **Tour** button walks the filmed path: the camera centres in pick order, looking where the phone looked, with no roll.
@@ -59,7 +65,8 @@ A Halloween game that runs on any scene with a tour's path, hosted by Wisp the g
 | `viewer.js` | `mountViewer(container, sources, options)`: the engine, the canvas, loading, the buttons and the input. `options.settings` is a showcase entry's settings, and the handle it returns plays the tour or the game and gives the camera's view |
 | `motion.js` | Half resolution while the camera moves: every frame's end compares the camera's world transform with the last frame's, drops the canvas to half the resting pixel ratio (1.5 at most) while it moves, and brings it back 250 ms after it stops. Drags, keys, the tour, walk mode and game rounds all count, and it's never stored |
 | `settings.js` | A showcase entry's settings from its `settings.json`, checked and clamped: the horizontal field of view, the start view, full screen, tour, haunted mode, move speed, Pumpkin smash and its layout |
-| `stage.js`, `stage-controls.js`, `stage.css` | The full-window stage for laptops: the top bar that hides after 3 seconds, "Click to explore", full screen with WebKit's fallback, F and the help. `stage-controls.js` holds its pure parts |
+| `stage.js`, `stage-controls.js`, `stage.css` | The full-window stage for laptops: the top bar with the three modes that hides after 3 seconds, "Click to explore", full screen with WebKit's fallback, F and the help. `stage-controls.js` holds its pure parts |
+| `modes.js` | The stage's three modes, one at a time, and the mode a page's `?mode=` asks for |
 | `stage-page.js` | A public showcase entry's page, `/showcase/<job id>`: reads its settings and opens the stage |
 | `wisp.svg` | Wisp, Pumpkin smash's ghost and the public site's mascot |
 | `params.js` | Which files to load, from a URL parameter or from data attributes |
@@ -111,7 +118,7 @@ The website serves these from the bundle, read into `Deps.static` like `app.js`:
 |---|---|---|
 | `GET /viewer/viewer.css`, `/viewer/smash.css` | the same names in `app/viewer/` | `text/css; charset=utf-8` |
 | `GET /viewer/embed.js` | `app/viewer/embed.js` | `text/javascript; charset=utf-8` |
-| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
+| `GET /viewer/viewer.js`, `/viewer/params.js`, `/viewer/cameras.js`, `/viewer/navigate.js`, `/viewer/controls.js`, `/viewer/tour.js`, `/viewer/haunt.js`, `/viewer/loading.js`, `/viewer/smash.js`, `/viewer/smash-play.js`, `/viewer/smash-place.js`, `/viewer/smash-meshes.js`, `/viewer/smash-sound.js`, `/viewer/smash-physics.js`, `/viewer/smash-human.js`, `/viewer/modes.js` | the same names in `app/viewer/` | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/playcanvas.min.mjs` | the engine, 2,895,086 bytes | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/camera-controls.mjs` | the engine's camera controls, 32,599 bytes as written | `text/javascript; charset=utf-8` |
 | `GET /viewer/vendor/PLAYCANVAS-LICENSE.txt` | the MIT licence of the engine and its scripts, which its terms ask us to keep with them | `text/plain; charset=utf-8` |

@@ -225,6 +225,18 @@ def test_featured_opens_the_featured_shown_entry(deps) -> None:
     assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
 
 
+def test_the_landing_page_has_the_featured_rooms_tour_and_game_as_two_buttons(deps) -> None:
+    landing = text(call(deps, "GET", "/"))
+    assert "Take the tour" not in landing                   # nothing shown yet
+    put_entry(deps, shown=True)
+    landing = text(call(deps, "GET", "/"))
+    assert "Real rooms." in landing and "Take the tour" not in landing   # shown, not featured
+    put_entry(deps, shown=True, featured=True)
+    landing = text(call(deps, "GET", "/"))
+    assert f'href="/showcase/{JOB_ID}?mode=tour">Take the tour</a>' in landing
+    assert f'href="/showcase/{JOB_ID}?mode=play">Play Pumpkin smash</a>' in landing
+
+
 def test_shown_entries_are_listed_in_their_order(deps) -> None:
     seed_job(deps, OTHER, account="judges")
     put_entry(deps, JOB_ID, shown=True, order=2, title="Second")

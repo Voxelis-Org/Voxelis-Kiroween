@@ -85,6 +85,7 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "smash-human.js", "smash.css", "smash-rules.js", "smash-layout.js", "smash-story.js",
                 "game/rounds.json", "game/lantern-room.json", "audio/lines.json",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
+                "modes.js",
                 "wisp.svg",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")
@@ -367,10 +368,12 @@ def home(ctx: Ctx) -> Response:
     if sessions.current(ctx.request, ctx.deps, ctx.now) is not None:
         return sessions.redirect("/jobs")
     try:
-        entries = [(entry.job_id, entry.title) for entry in shown_entries(ctx.deps.aws)][:3]
+        shown = shown_entries(ctx.deps.aws)
     except CloudError:
-        entries = []
-    return html_response(pages.landing_page(entries))
+        shown = []
+    entries = [(entry.job_id, entry.title) for entry in shown][:3]
+    featured = next(((entry.job_id, entry.title) for entry in shown if entry.featured), None)
+    return html_response(pages.landing_page(entries, featured=featured))
 
 
 def jobs_page(ctx: Ctx) -> Response:

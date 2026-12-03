@@ -33,18 +33,27 @@ def test_the_redirects_and_headers_are_staged() -> None:
 
 SITE = REPO_ROOT / "site"
 INDEX = (SITE / "index.html").read_text(encoding="utf-8")
-# What the landing page loads before any 3D: the page, its stylesheet and script, the logo, the
-# favicon, the poster, Wisp, and the two stylesheets demo.js links for the stage.
-FIRST_LOAD = [SITE / "index.html", SITE / "site.css", SITE / "demo.js", SITE / "assets" / "lantern-room.webp",
+# What the landing page loads before any 3D: the page, its stylesheet and script with the modes it
+# imports, the logo, the favicon, the poster, Wisp, and the two stylesheets demo.js links for the
+# stage.
+FIRST_LOAD = [SITE / "index.html", SITE / "site.css", SITE / "demo.js", VIEWER / "modes.js",
+              SITE / "assets" / "lantern-room.webp",
               REPO_ROOT / "app" / "static" / "voxelis.svg", REPO_ROOT / "app" / "static" / "favicon.ico",
               VIEWER / "wisp.svg", VIEWER / "viewer.css", VIEWER / "stage.css"]
-
-
 def test_the_landing_page_has_the_four_ways_in() -> None:
     assert 'href="#explore" data-open="explore">Explore the demo</a>' in INDEX
     assert 'href="#play" data-open="play"><span aria-hidden="true">🎃</span> Play Pumpkin smash</a>' in INDEX
     assert 'href="/showcase">See the showcase</a>' in INDEX
     assert 'href="/app">Make your own <span class="hint">sign in</span></a>' in INDEX
+
+
+def test_the_demo_opens_the_mode_the_address_asks_for() -> None:
+    demo = (SITE / "demo.js").read_text(encoding="utf-8")
+    assert "import { MODES, modeFromSearch } from '/viewer/modes.js';" in demo
+    assert "const HASH_MODES = { '#explore': 'explore', '#tour': 'tour', '#play': 'play' };" in demo
+    assert "modeFromSearch(location.search)" in demo
+    # demo.js imports nothing else before a click: the stage and the engine load only then.
+    assert demo.count("\nimport ") == 1
 
 
 def test_the_landing_page_says_what_is_procedural_and_what_is_filmed() -> None:

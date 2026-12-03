@@ -124,6 +124,8 @@ test('the help names the controls for the screen, and the tour and game when the
     assert.match(laptop, /F toggles full screen, Esc leaves it/);
     assert.match(laptop, /Space or Tour/);
     assert.match(laptop, /Pumpkin smash/);
+    assert.match(laptop, /Explore, Tour and Play are in the top bar: one runs at a time/);
+    assert.match(helpLines({ touch: false, tour: true, game: false }).join(' '), /Explore and Tour are in the top bar/);
     const phone = helpLines({ touch: true, tour: false, game: false }).join(' ');
     assert.match(phone, /pinch to zoom/);
     assert.doesNotMatch(phone, /WASD|Tour|Pumpkin/);

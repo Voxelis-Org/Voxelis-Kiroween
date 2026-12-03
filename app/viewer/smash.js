@@ -1573,6 +1573,10 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
                 open();
             }
         },
+        // Ends a game from wherever it is, as End smash does, and puts the room back.
+        stop() {
+            finish();
+        },
         destroy() {
             cleanups.forEach((cleanup) => cleanup());
             releaseLock();

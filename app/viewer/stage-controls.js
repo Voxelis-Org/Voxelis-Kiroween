@@ -79,8 +79,12 @@ export function helpLines({ touch, tour, game }) {
         : ['Drag to turn around the room. Right-drag or Shift-drag pans.',
             'Scroll, or pinch the trackpad, to zoom.', 'WASD or the arrows move, Q and E go down and up.',
             'Double-click to focus on a spot.', 'F toggles full screen, Esc leaves it. H turns haunted mode on.'];
+    if (tour || game) {
+        const names = ['Explore', ...(tour ? ['Tour'] : []), ...(game ? ['Play'] : [])];
+        lines.push(`${names.slice(0, -1).join(', ')} and ${names.at(-1)} are in the top bar: one runs at a time.`);
+    }
     if (tour) {
-        lines.push(touch ? 'Tour walks the filmed path.' : 'Space or Tour walks the filmed path.');
+        lines.push(touch ? 'Tour walks from stop to stop.' : 'Space or Tour walks from stop to stop.');
     }
     if (game) {
         lines.push('Play starts Pumpkin smash: throw candy corn at the pumpkins.');

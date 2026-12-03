@@ -198,8 +198,10 @@ _FAQ = (("How long does a tour take?",
          "They go only to the account that made the listing, and they're deleted after 90 days."))
 
 
-def landing_page(entries: Sequence[tuple[str, str]]) -> str:
-    """The signed-out home page: what Splattr does, for homes, and a few real tours."""
+def landing_page(entries: Sequence[tuple[str, str]],
+                 featured: tuple[str, str] | None = None) -> str:
+    """The signed-out home page: what Splattr does, for homes, a few real tours, and the featured
+    one's tour and game."""
     hero = ('<section class="hero"><div class="wrap hero-row"><div class="hero-copy">'
             + _eyebrow("Home tours from one phone video") +
             '<h1><span class="line">Every home,</span><span class="line">in 3D.</span></h1>'
@@ -226,7 +228,8 @@ def landing_page(entries: Sequence[tuple[str, str]]) -> str:
         tiles = "".join(_showcase_tile(job_id, title, None) for job_id, title in entries)
         real = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Real rooms.</h2>'
                 '<a class="pill-link" href="/showcase"><span class="dot" aria-hidden="true"></span>'
-                f'See the showcase</a></div><ul class="tiles">{tiles}</ul></div></section>')
+                f'See the showcase</a></div>{_featured_card(featured)}'
+                f'<ul class="tiles">{tiles}</ul></div></section>')
     faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a)}</p></details>'
                   for q, a in _FAQ)
     questions = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Questions.</h2>'
@@ -235,6 +238,19 @@ def landing_page(entries: Sequence[tuple[str, str]]) -> str:
                   signed_in=False, page="landing", heading=False, public=True,
                   head=['<meta name="description" content="Film a home on your phone and send '
                         'one link with its 3D tour, its details and a way to reach you.">'])
+
+
+def _featured_card(featured: tuple[str, str] | None) -> str:
+    """The featured room, with its tour and its game as two separate ways in."""
+    if featured is None:
+        return ""
+    job_id, title = featured
+    base = f"/showcase/{esc(job_id)}"
+    return ('<div class="featured-room panel"><div><p class="eyebrow">Featured room</p>'
+            f'<h3>{esc(title)}</h3><p class="muted">Filmed on a phone, in 3D. Take a walk through it, '
+            'stop by stop, or play Pumpkin smash in it.</p></div><div class="featured-actions">'
+            f'<a class="btn btn-primary" href="{base}?mode=tour">Take the tour</a>'
+            f'<a class="btn" href="{base}?mode=play">Play Pumpkin smash</a></div></div>')
 
 
 def _hero_art() -> str:

@@ -129,7 +129,10 @@ function loadSplat(app, url, onProgress) {
 // and any error in the container. The handle:
 //   destroy()      takes the viewer down
 //   toggleTour()   plays or pauses the tour
-//   playGame()     opens Pumpkin smash, from its opening
+//   startTour()    plays the tour, giving false when there's none or a game has the camera
+//   stopTour()     stops the tour where it is, handing the camera to the controls
+//   playGame()     opens Pumpkin smash, from its opening, giving false when there's no game
+//   stopGame()     ends Pumpkin smash and puts the room back
 //   currentView()  { position, yaw, pitch } of the camera now, or null before it loads
 //   goToView(view) puts the camera at a { position, yaw, pitch } view, like a listing's room,
 //                  stopping the tour; false before the splat loads or while a game has the camera
@@ -703,8 +706,27 @@ export function mountViewer(container, sources, options = {}) {
             app = null;
         },
         toggleTour: togglePlay,
+        startTour() {
+            if (tour === null) {
+                return false;
+            }
+            if (!tour.playing) {
+                togglePlay();
+            }
+            return tour.playing;
+        },
+        stopTour() {
+            takeOver();
+        },
         playGame() {
-            smash?.play();
+            if (smash === null) {
+                return false;
+            }
+            smash.play();
+            return true;
+        },
+        stopGame() {
+            smash?.stop();
         },
         currentView() {
             return view === null ? null : { position: [...view.position], yaw: view.yaw, pitch: view.pitch };

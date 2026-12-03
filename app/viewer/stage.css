@@ -130,6 +130,20 @@ html:has(body.page-stage), body.page-stage {
     color: #261026;
 }
 
+/* The three modes sit together, one pill split in three, the one that's on filled in. */
+.stage-modes {
+    display: flex;
+    border: 1px solid rgba(255, 174, 99, 0.35);
+    border-radius: 999px;
+    overflow: hidden;
+}
+.stage-modes .stage-button {
+    border: 0;
+    border-radius: 0;
+}
+.stage-modes .stage-button + .stage-button {
+    border-left: 1px solid rgba(255, 174, 99, 0.25);
+}
 .stage-button:disabled {
     opacity: 0.55;
     cursor: default;
