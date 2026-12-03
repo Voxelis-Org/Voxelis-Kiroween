@@ -3,7 +3,7 @@ splatpipe/cameras/colmap.py, the COLMAP runner.
 
 The command line tests build the eight runs from the real config, read by path as
 REPO_ROOT / "config.toml", because tests/conftest.py points CONFIG_PATH at a test config. They
-build them for each Preset, both Camera_Models and both values of mask_used. The Job's folders
+build them for each Preset, every Camera_Model and both values of mask_used. The Job's folders
 are given relative to tmp_path, the tests' working folder, so only Paths.of can make the paths
 absolute. The colmap_options oracle in tests/conftest.py parses each command's block in
 .kiro/skills/colmap-cli/references/options.md with its own code. Each command line holds its
@@ -33,10 +33,11 @@ always true (D20). Whole numbers often take their range's
 ends, 2147483647 among them. Decimals are TOML floats or TOML integers, and often take -0.0,
 5e-324, 1e-300, 1e300 and the largest float wherever their range holds them. The two settings of
 each cross check are put in order. It also draws mask_used and a Pick_Size from 1 × 1 to
-4000 × 4000, and camera_model takes either Camera_Model, RADIAL or RADIAL_FISHEYE (D19). Its
-oracle is colmap_options with this file's own code. Each of the eight command lines holds every
-option of its block exactly once and no other option, with --ImageReader.camera_mask_path only
-when mask_used is true and --ImageReader.camera_params only for RADIAL_FISHEYE, never for RADIAL.
+4000 × 4000, and camera_model takes any Camera_Model, OPENCV, RADIAL or RADIAL_FISHEYE (D19,
+D22). Its oracle is colmap_options with this file's own code. Each of the eight command lines
+holds every option of its block exactly once and no other option, with
+--ImageReader.camera_mask_path only when mask_used is true and --ImageReader.camera_params only
+for RADIAL_FISHEYE, never for OPENCV or RADIAL.
 Its five numbers read back as the Fisheye_Start, which the test works out itself in exact
 fractions, without fisheye_start, as f = (L / 2) / (θ / 2), width / 2, height / 2, 0 and 0: cx,
 cy, k1 and k2 bit for bit, and f within 1e-12 of it, or as infinity when f lies beyond the
@@ -69,7 +70,7 @@ installed, where colmap isn't on the PATH (Req 16.8). It calls smoke.check_optio
 Cameras_Smoke_Check's Option_Check, with the real config and the SmokeSizes of the real
 [cloud.smoke], both read by path, in tmp_path. So each of the seven colmap <command> -h runs
 through run_colmap within check_timeout_seconds, 60 s, and must list every option that the
-builders pass that command for each Preset, both Camera_Models and with and without the Mask,
+builders pass that command for each Preset, every Camera_Model and with and without the Mask,
 with no failure, so a mistyped option shows up without a whole COLMAP run (Req 16.7, 16.13,
 18.3, A16, C20).
 """
@@ -95,9 +96,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from conftest import ColmapOption  # an option of options.md, as the colmap_options oracle sorts it
+from conftest import MARKED_INVALID  # the global mapper's line for the pairs it cuts (D23)
 from splatpipe.cameras import commands, smoke
-from splatpipe.cameras.colmap import (ColmapRun, capped, colmap_env, exit_text, last_error_line,
-                                      run_colmap)
+from splatpipe.cameras.colmap import (ColmapRun, capped, colmap_env, exit_text,
+                                      first_invalid_pairs, last_error_line, run_colmap)
 from splatpipe.cameras.commands import Paths, fisheye_start, format_value
 from splatpipe.cameras.frames_input import FramesInput, Pick
 from splatpipe.cameras.settings import CamerasSettings, read_settings
@@ -108,9 +110,9 @@ from splatpipe.errors import ExpectedFailure
 REAL_CONFIG = REPO_ROOT / "config.toml"
 # The real [cameras] with its Preset tables, each value as tomllib gives it.
 REAL = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["cameras"]
-# The three Presets and the two Camera_Models, written out here rather than taken from the code.
+# The three Presets and the three Camera_Models, written out here rather than taken from the code.
 PRESET_NAMES = ("fast", "default", "quality")
-CAMERA_MODELS = ("RADIAL", "RADIAL_FISHEYE")  # D5, D19
+CAMERA_MODELS = ("OPENCV", "RADIAL", "RADIAL_FISHEYE")  # D5, D19, D22
 # The Pick_Size the command lines are built for: a landscape Pick at the Frames_Step's long edge
 # of 1600 pixels, the size of the design's Fisheye_Start example.
 PICK_WIDTH, PICK_HEIGHT = 1600, 900
@@ -505,9 +507,10 @@ OPTION_RANGES = {key: strategy for strategy, keys in OPTION_ROWS for key in keys
 # The design's table of the other settings (Req 12.10), near_overlap included.
 OWN_ROWS: tuple[tuple[st.SearchStrategy[Any], tuple[str, ...]], ...] = (
     (ABOVE_0_AT_MOST_360, ("fisheye_fov_degrees",)),
-    (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames", "min_vcpus",
-                     "min_memory_gb")),
+    (WHOLE_ABOVE_0, ("near_overlap", "far_overlap", "min_placed_frames",
+                     "group_min_shared_points", "min_vcpus", "min_memory_gb")),
     (ZERO_TO_1, ("min_placed_share", "axis_point_min_front_share")),
+    (BOOL, ("focal_second_pass",)),
     (ABOVE_0_AT_MOST_1, ("up_agreement", "axis_point_min_eigen_share")),
     (ABOVE_0_BELOW_90, ("heading_min_degrees",)),
     (DEGREES_0_TO_180, ("min_highest_ray_degrees",)),
@@ -801,6 +804,31 @@ def keyed_run(tmp_path: Path) -> ColmapRun:
     return run
 
 
+def test_the_second_pass_runs_are_the_first_passs_on_its_own_copy_and_folder(
+        tmp_path: Path) -> None:
+    """D23: the Second_Pass's Calibration and Global_Run have the first pass's command lines with
+    the Second_Pass_Copy in place of the Calibration_Copy and colmap/global_second_pass/ in place
+    of colmap/global/, their own names and Command_Logs, and the same Time_Limits."""
+    job = tmp_path / "job"
+    paths = Paths.of(job / "work" / "cameras", job / "work" / "frames", job / "out")
+    assert paths.second_pass == paths.colmap / "database_second_pass.db"
+    assert paths.second_global_models == paths.colmap / "global_second_pass"
+    cfg = real_settings("default")
+    env = colmap_env(paths.tmp, {"PATH": "/usr/bin:/bin"})
+    swapped = {str(paths.calibrated): str(paths.second_pass),
+               str(paths.global_models): str(paths.second_global_models)}
+    pairs = [(commands.view_graph_calibrator(cfg, paths, env),
+              commands.view_graph_calibrator(cfg, paths, env, second_pass=True)),
+             (commands.global_mapper(cfg, paths, env, paths.calibrated),
+              commands.global_mapper(cfg, paths, env, paths.second_pass, second_pass=True))]
+    for first, second in pairs:
+        assert second.name == f"{first.name}_second_pass"
+        assert second.log == paths.logs / f"{first.name}_second_pass.log"
+        assert second.args == tuple(swapped.get(word, word) for word in first.args)
+        assert (second.command, second.timeout_seconds, second.timeout_key) == (
+            first.command, first.timeout_seconds, first.timeout_key)
+
+
 def test_capped_gives_the_run_as_it_is_with_no_cap_deadline(tmp_path: Path) -> None:
     run = keyed_run(tmp_path)
     assert capped(run, None, CAP_DEADLINE) == run  # with no Cap_Deadline, the time is never read
@@ -1060,6 +1088,20 @@ def test_last_error_line_of_an_empty_log_is_empty(log: str) -> None:
     assert last_error_line(io.StringIO(log)) == ""
 
 
+def test_first_invalid_pairs_gives_the_count_of_the_first_marked_line_or_none() -> None:
+    """D23: the global mapper logs a MARKED_INVALID line each time its rotation averaging cuts
+    pairs, first over the whole view graph, then for each component, and the first one counts."""
+    lines = ["I20261202 22:38:17.790000  3978 global_pipeline.cc:280] Running rotation averaging",
+             MARKED_INVALID.format(count=223),
+             "I20261202 22:38:17.804414  3978 global_pipeline.cc:302] Found 1 connected "
+             "component(s) after rotation filtering",
+             MARKED_INVALID.format(count=211), MARKED_INVALID.format(count=0)]
+    assert first_invalid_pairs(lines) == 223
+    assert first_invalid_pairs(lines[2:]) == 211
+    assert first_invalid_pairs([lines[0], lines[2]]) is None
+    assert first_invalid_pairs([]) is None
+
+
 @pytest.mark.parametrize(("code", "text"), [
     pytest.param(1, "exit code 1", id="exit code 1"),
     # subprocess gives -6 for a COLMAP that SIGABRT stopped, as a crash does (D8). Signal 6 is
@@ -1093,5 +1135,5 @@ def real_smoke_sizes() -> smoke.SmokeSizes:
 def test_colmap_help_lists_every_option_the_builders_pass_each_command(tmp_path: Path) -> None:
     # The Option_Check: each of the seven colmap <command> -h runs within check_timeout_seconds,
     # 60 s, and lists every option the builders pass that command for the real config, for each
-    # Preset, both Camera_Models and with and without the Mask. Any failure raises.
+    # Preset, every Camera_Model and with and without the Mask. Any failure raises.
     smoke.check_options(load_config(REAL_CONFIG), real_smoke_sizes(), tmp_path / smoke.HELP)

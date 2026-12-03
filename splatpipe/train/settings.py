@@ -32,6 +32,7 @@ class TrainSettings:
     seed: int
     sh_degree_interval: int
     scene_extent_factor: float
+    stray_camera_factor: float  # a Camera_Centre farther than this × the median distance is a stray
     near_plane_factor: float
     start_opacity: float
     start_scale_factor: float
@@ -66,7 +67,6 @@ class TrainSettings:
     depth_weight_start: float
     depth_weight_end: float
     depth_weight_floor: float
-    depth_error_cap: float
     normal_weight: float
     normal_start_step: int
     normal_every: int
@@ -74,8 +74,15 @@ class TrainSettings:
     depth_normal_weight: float
     normal_consistency_weight: float
     depth_normal_start_fraction: float
+    normal_min_alpha: float  # normal and normal_consistency use pixels whose alpha is above this
     backproject_share: float
     backproject_max: int
+    backproject_views: int  # most Prior_Views the Back_Projected_Splats start from
+    backproject_stride: int  # every this-many-th stored pixel of a Prior, across and down
+    backproject_clearance: float  # full-size pixels a start must keep from every Observed_Point
+    backproject_neighbours: int  # nearest other Prior_Views whose Priors may agree
+    backproject_agreement: float  # how near their depths must be, a share of the Prior's
+    backproject_cube_divisions: int  # one start per cube of side Scene_Extent / this
     # The cloud-only Step_Needs, checked and kept. The step never uses them (Req 2.11).
     min_vcpus: int
     min_memory_gb: int
@@ -116,6 +123,7 @@ _SHARED: dict[str, _Kind] = {
     "seed": _WHOLE_ZERO_OR_MORE,
     "sh_degree_interval": _WHOLE_ABOVE_ZERO,
     "scene_extent_factor": _ABOVE_ZERO,
+    "stray_camera_factor": _ABOVE_ZERO,
     "near_plane_factor": _ABOVE_ZERO,
     "start_opacity": _ABOVE_ZERO_BELOW_ONE,
     "start_scale_factor": _ABOVE_ZERO,
@@ -151,7 +159,6 @@ _SHARED: dict[str, _Kind] = {
     "depth_weight_start": _ABOVE_ZERO,
     "depth_weight_end": _ABOVE_ZERO,
     "depth_weight_floor": _ZERO_OR_MORE,
-    "depth_error_cap": _ABOVE_ZERO,
     "normal_weight": _ZERO_OR_MORE,
     "normal_start_step": _WHOLE_ZERO_OR_MORE,
     "normal_every": _WHOLE_ABOVE_ZERO,
@@ -159,8 +166,15 @@ _SHARED: dict[str, _Kind] = {
     "depth_normal_weight": _ZERO_OR_MORE,
     "normal_consistency_weight": _ZERO_OR_MORE,
     "depth_normal_start_fraction": _ZERO_TO_ONE,
+    "normal_min_alpha": _ZERO_TO_ONE,
     "backproject_share": _ZERO_TO_ONE,
     "backproject_max": _WHOLE_ZERO_OR_MORE,
+    "backproject_views": _WHOLE_ABOVE_ZERO,
+    "backproject_stride": _WHOLE_ABOVE_ZERO,
+    "backproject_clearance": _ZERO_OR_MORE,
+    "backproject_neighbours": _WHOLE_ABOVE_ZERO,
+    "backproject_agreement": _ZERO_OR_MORE,
+    "backproject_cube_divisions": _WHOLE_ABOVE_ZERO,
     "min_vcpus": _WHOLE_ABOVE_ZERO,
     "min_memory_gb": _WHOLE_ABOVE_ZERO,
 }

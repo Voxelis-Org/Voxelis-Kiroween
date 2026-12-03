@@ -27,6 +27,7 @@ from splatpipe.train.schedules import (
     depth_schedule,
     erank_start,
     image_order,
+    mcmc_noise_lr,
     means_lr_schedule,
     normal_on,
     refine_iterations,
@@ -112,6 +113,35 @@ def test_the_means_lr_starts_at_its_rate_never_rises_and_ends_at_means_lr_final_
     assert rates[-1] == pytest.approx(final * start, rel=1e-9, abs=0)
 
 
+def test_mcmc_gets_the_means_lr_over_the_scene_extent_squared() -> None:
+    """Req 4.10: MCMC's position noise is covariance × lr. In the camera solve's units the
+    Means_LR is Scene_Extent times gsplat's and every covariance Scene_Extent² times, so MCMC
+    gets the Means_LR over Scene_Extent². At job 20261202-171908-75eae1's extent of about 7.7,
+    passing the Means_LR itself made the noise about 60 times too strong."""
+    extent = 7.75
+    means_lr = 0.00016 * extent  # the real means_lr at Iteration 0, times the Scene_Extent
+    assert mcmc_noise_lr(means_lr, extent) == pytest.approx(0.00016 / extent, rel=1e-15)
+    assert means_lr / mcmc_noise_lr(means_lr, extent) == pytest.approx(extent**2, rel=1e-15)
+    assert 60 < extent**2 < 61
+    # At a Scene_Extent of 1, gsplat's example's scale, the rate goes to MCMC as it is.
+    assert mcmc_noise_lr(means_lr, 1.0) == means_lr
+
+
+@settings(max_examples=100, deadline=None)
+@given(rate=st.floats(1e-12, 1.0), extent=st.floats(1e-3, 1e4),
+       factor=st.floats(1e-3, 1e3))
+def test_mcmc_noise_in_scene_units_scales_with_the_scene_like_a_position(
+        rate: float, extent: float, factor: float) -> None:
+    """Req 4.10, for every rate and extent: MCMC moves a splat by its covariance times the rate it
+    gets. For a scene made `factor` times larger, the Means_LR is `factor` times larger and the
+    covariance factor² times, and that move grows by `factor`, as a position does, so it's the
+    same share of the scene."""
+    move = (0.01 * extent) ** 2 * mcmc_noise_lr(rate * extent, extent)
+    scaled_extent = extent * factor
+    scaled = (0.01 * scaled_extent) ** 2 * mcmc_noise_lr(rate * scaled_extent, scaled_extent)
+    assert scaled == pytest.approx(move * factor, rel=1e-9)
+
+
 @pytest.mark.parametrize("preset", ["fast", "default", "quality"])
 def test_the_depth_schedule_goes_from_1_to_a_tenth_halfway_and_a_hundredth_at_the_last(
         preset: str) -> None:
@@ -164,16 +194,17 @@ ALL_TEN = ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
 
 
 @pytest.mark.parametrize(("iteration", "terms"), [
-    (0, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3000, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),  # a normal Iteration
-    (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "flatten")),
-    (3500, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the Erank_Start
-    (3504, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # a normal Iteration
-    (14999, ("l1", "ssim", "opacity_reg", "scale_reg", "erank", "flatten")),  # the last one
+    (0, ("l1", "ssim", "opacity_reg", "scale_reg")),
+    (3000, ("l1", "ssim", "opacity_reg", "scale_reg")),  # a normal Iteration
+    (3499, ("l1", "ssim", "opacity_reg", "scale_reg")),
+    (3500, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # the Erank_Start
+    (3504, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # a normal Iteration
+    (14999, ("l1", "ssim", "opacity_reg", "scale_reg", "erank")),  # the last one
 ])
-def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
+def test_a_view_with_no_prior_gets_only_the_splat_training_terms(
         iteration: int, terms: tuple[str, ...]) -> None:
-    # With a Prior_Set, a Training_Image with no Prior (Req 13.12, 13.15).
+    # With a Prior_Set, a Training_Image with no Prior gets no Prior_Term, flatten included, as
+    # in the reference run of IMG_0653 (Req 13.7, 13.12, 13.15).
     assert active_terms(iteration, real_train("default"), True, False) == terms
 
 
@@ -184,13 +215,14 @@ def test_a_view_with_no_prior_gets_only_the_splat_training_terms_and_flatten(
     (3001, ("l1", "ssim", "opacity_reg", "scale_reg", "depth", "flatten")),
     (3499, ("l1", "ssim", "opacity_reg", "scale_reg", "depth", "flatten")),  # 499 % 4 is 3
     (3500, ALL_TEN),  # the Depth_Normal_Start, and 500 % 4 is 0
+    # 501 % 4 is 1: no normal render, so no normal_consistency (Req 13.10).
     (3501, ("l1", "ssim", "opacity_reg", "scale_reg", "erank",
-            "depth", "flatten", "depth_normal", "normal_consistency")),
+            "depth", "flatten", "depth_normal")),
     (3504, ALL_TEN),
 ])
 def test_a_prior_view_gets_depth_from_0_normal_on_its_iterations_and_the_rest_from_their_start(
         iteration: int, terms: tuple[str, ...]) -> None:
-    # Req 13.6, 13.9, 13.10, 13.15.
+    # Req 13.6, 13.7, 13.9, 13.10, 13.15.
     assert active_terms(iteration, real_train("default"), True, True) == terms
 
 
@@ -201,6 +233,18 @@ def test_depth_normal_and_normal_consistency_start_at_the_depth_normal_start() -
     assert active_terms(7499, train, True, True) == (  # 4,499 % 4 is 3: no normal
         "l1", "ssim", "opacity_reg", "scale_reg", "erank", "depth", "flatten")
     assert active_terms(7500, train, True, True) == ALL_TEN  # 4,500 % 4 is 0
+    assert active_terms(7501, train, True, True) == (  # normal_consistency only with normal
+        "l1", "ssim", "opacity_reg", "scale_reg", "erank", "depth", "flatten", "depth_normal")
+
+
+def test_normal_consistency_follows_the_normal_iterations_even_when_normals_weight_is_0() -> None:
+    """Req 13.10: normal_consistency runs on the Iterations that render the normals,
+    normal_on's, from the Depth_Normal_Start, whether or not normal's own weight is 0."""
+    train = replace(real_train("default"), normal_weight=0.0)
+    on = [i for i in range(3490, 3520)
+          if "normal_consistency" in active_terms(i, train, True, True)]
+    assert on == [3500, 3504, 3508, 3512, 3516]
+    assert all("normal_consistency" not in active_terms(i, train, True, False) for i in on)
 
 
 @pytest.mark.parametrize(("setting", "terms"), [
@@ -263,7 +307,6 @@ def prior_term_settings() -> st.SearchStrategy[dict[str, int | float]]:
         "depth_weight_start": above_zero,
         "depth_weight_end": above_zero,
         "depth_weight_floor": zero_or_more,
-        "depth_error_cap": above_zero,
         "normal_weight": zero_or_more,
         "normal_start_step": st.integers(0),
         "normal_every": st.integers(1),
@@ -271,6 +314,7 @@ def prior_term_settings() -> st.SearchStrategy[dict[str, int | float]]:
         "depth_normal_weight": zero_or_more,
         "normal_consistency_weight": zero_or_more,
         "depth_normal_start_fraction": st.floats(0, 1) | st.integers(0, 1),
+        "normal_min_alpha": st.floats(0, 1) | st.integers(0, 1),
     })
 
 

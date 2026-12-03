@@ -77,9 +77,12 @@ def left_out_warning(tally: Tally) -> str:
 
 def no_fit_failure(tally: Tally, settings: DepthSettings) -> ExpectedFailure:
     """The Req 7.7 failure for a run that fitted no Frame: the Frames, how many were left out for
-    each reason, and the fit_min_points and fit_max_median_error of [depth] (D3)."""
+    each reason, and the fit_min_points, fit_max_median_error and fit_baseline_ratio of [depth]
+    (D3)."""
     return ExpectedFailure(
         f"None of the {tally.frames} frames fitted the camera solve's points, so no depth priors "
         f"were made: {tally.few_points} had fewer than {settings.fit_min_points} of the points, "
         f"{tally.flat} were flat, and {tally.poor_fit} fitted poorly, with a median depth error "
-        f"above {settings.fit_max_median_error}. The job goes on and trains without depth priors.")
+        f"above {settings.fit_max_median_error} or above {settings.fit_baseline_ratio} times "
+        f"that of one depth for the whole frame. The job goes on and trains without depth "
+        f"priors.")

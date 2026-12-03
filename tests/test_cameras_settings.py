@@ -54,6 +54,8 @@ REAL_OWN = {
     "far_overlap": 10,  # O4
     "min_placed_frames": 20,
     "min_placed_share": 0.5,
+    "focal_second_pass": True,  # D23
+    "group_min_shared_points": 30,  # D24
     "up_agreement": 0.5,
     "axis_point_min_eigen_share": 0.1,  # O3
     "axis_point_min_front_share": 0.5,  # A5
@@ -69,9 +71,12 @@ REAL_OWN = {
     "min_vcpus": 16,
     "min_memory_gb": 16,
 }
-# The near_overlap in each Preset table of the real [cameras] (Req 12.4). The test config's are
-# the same.
-NEAR_OVERLAP = {"fast": 15, "default": 15, "quality": 25}
+# The near_overlap in each Preset table of the real [cameras] (Req 12.4, D6). The test config's
+# are the same.
+NEAR_OVERLAP = {"fast": 1, "default": 1, "quality": 1}
+# The reference solve of IMG_0653 matched with one quadratic sequential run of overlap 25, which
+# pairs pick i with pick i + 2^k for k from 0 to 24 (D6).
+REFERENCE_OVERLAP = 25
 # The four settings of the Levelling, which CamerasSettings keeps in its LevelSettings.
 LEVEL_KEYS = ("up_agreement", "heading_min_degrees", "axis_point_min_eigen_share",
               "axis_point_min_front_share")
@@ -262,8 +267,9 @@ OPTION_ROWS: tuple[tuple[Kind, tuple[str, ...]], ...] = (
     )),
     (ZERO_BELOW_1, ("undistortion_roi_min_x", "undistortion_roi_min_y")),
     (ABOVE_0_AT_MOST_1, ("undistortion_roi_max_x", "undistortion_roi_max_y")),
-    # OPENCV, the first draft's Camera_Model, is now an unknown name (D19).
-    (names("RADIAL", "RADIAL_FISHEYE", unknown="OPENCV"), ("camera_model",)),
+    # OPENCV is back since D22, as the reference solve's camera, but OPENCV_FISHEYE, the first
+    # draft's other Camera_Model, is still an unknown name (D19).
+    (names("OPENCV", "RADIAL", "RADIAL_FISHEYE", unknown="OPENCV_FISHEYE"), ("camera_model",)),
     (names("l1_root", "l2", unknown="l1"), ("feature_extractor_descriptor_normalization",)),
     (names("UNIFORM", "INLIER_MATCH_COUNT", unknown="INLIER_COUNT"),
      ("global_mapper_ra_reweighting",)),
@@ -277,6 +283,8 @@ OWN_RANGES = {
     "far_overlap": WHOLE_ABOVE_0,
     "min_placed_frames": WHOLE_ABOVE_0,
     "min_placed_share": ZERO_TO_1,
+    "focal_second_pass": BOOL,
+    "group_min_shared_points": WHOLE_ABOVE_0,
     "up_agreement": ABOVE_0_AT_MOST_1,
     "axis_point_min_eigen_share": ABOVE_0_AT_MOST_1,
     "axis_point_min_front_share": ZERO_TO_1,
@@ -389,7 +397,7 @@ def test_the_real_cameras_section_has_exactly_the_expected_keys_and_near_overlap
     assert set(OPTION_RANGES) == set(option_names(colmap_options))
     assert sum(len(keys) for _, keys in OPTION_ROWS) == len(OPTION_RANGES) == 173
     assert set(shared) == set(OPTION_RANGES) | set(REAL_OWN)  # Req 12.1 to 12.3
-    assert len(shared) == 191
+    assert len(shared) == 193
     assert set(RANGES) == set(shared) | {"near_overlap"}  # so the checks below cover every key
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed({"near_overlap": value}) for preset, value in NEAR_OVERLAP.items()}  # 12.4
@@ -412,11 +420,34 @@ def test_each_real_option_key_holds_its_value_in_options_md_with_its_kinds_type(
 def test_the_real_cameras_section_holds_the_designs_values_for_the_other_settings() -> None:
     shared = real_shared()
     assert typed({key: shared[key] for key in REAL_OWN}) == typed(REAL_OWN)  # O1 to O4, Req 12.3
-    assert typed({"camera_model": shared["camera_model"]}) == typed({"camera_model": "RADIAL"})
+    assert typed({"camera_model": shared["camera_model"]}) == typed({"camera_model": "OPENCV"})
     assert shared["far_overlap"] >= 9  # so the Far_Match_Run reaches 256 picks ahead (Req 4.4)
     assert shared["global_mapper_multiple_models"] is True  # Req 12.5
     assert shared["mapper_multiple_models"] is True
     assert shared["undistortion_blank_pixels"] == 0  # Req 8.6
+
+
+def match_pairs(picks: int, overlap: int, *, quadratic: bool) -> set[tuple[int, int]]:
+    """The pairs (i, j) of `picks` Picks that one sequential_matcher run makes, as COLMAP 4.2.1's
+    pairing gives them: i with i + 1 to i + overlap, or with i + 2^k for k from 0 to overlap − 1
+    when `quadratic`, each only when that Pick exists."""
+    steps = [2**k for k in range(overlap)] if quadratic else list(range(1, overlap + 1))
+    return {(i, i + step) for i in range(picks) for step in steps if i + step < picks}
+
+
+@pytest.mark.parametrize("preset", PRESET_NAMES)
+def test_the_real_match_runs_together_make_exactly_the_reference_solves_pairs(preset: str) -> None:
+    """D6: near_overlap 1 and the Far_Match_Run's far_overlap together pair each Pick with the
+    Picks 1, 2, 4, 8 ... ahead, exactly the pairs of the reference solve's one quadratic run of
+    overlap 25: 1 to 128 ahead for its 200 Picks, and up to 256 ahead for 400."""
+    real = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["cameras"]
+    near, far = real[preset]["near_overlap"], real["far_overlap"]
+    for picks in (2, 3, 17, 200, 257, 400):
+        ours = (match_pairs(picks, near, quadratic=False)
+                | match_pairs(picks, far, quadratic=True))
+        assert ours == match_pairs(picks, REFERENCE_OVERLAP, quadratic=True), picks
+    farthest = max(j - i for i, j in match_pairs(200, far, quadratic=True))
+    assert farthest == 128
 
 
 @pytest.mark.parametrize(("key", "option"), list(TRUE_ONLY_KEYS.items()))
@@ -570,8 +601,9 @@ def test_read_settings_on_the_test_config_gives_the_presets_near_overlap_and_eve
                                           axis_point_min_front_share=0.5)
     assert cameras.min_highest_ray_degrees == 40.0
     assert (cameras.camera_model, cameras.fisheye_fov_degrees, cameras.far_overlap,
-            cameras.min_placed_frames, cameras.min_placed_share, cameras.min_vcpus,
-            cameras.min_memory_gb) == ("RADIAL", 120.0, 10, 1, 0.5, 16, 16)
+            cameras.min_placed_frames, cameras.min_placed_share, cameras.focal_second_pass,
+            cameras.group_min_shared_points, cameras.min_vcpus, cameras.min_memory_gb) == (
+        "OPENCV", 120.0, 10, 1, 0.5, False, 1, 16, 16)
 
 
 # What set_cameras can change: a Shared_Setting, which every Preset reads, or near_overlap for

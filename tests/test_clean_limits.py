@@ -143,6 +143,8 @@ NUMBERS = {
     "max_removed_fraction": FRACTION,
     "faint_min_paint_share": Range("a number from 0 up to but not including 1",
                                    outside=(-0.1, 1), ends=(0,)),
+    "sog_min_opacity": Range("a number from 0 up to but not including 1", outside=(-0.1, 1),
+                             ends=(0,)),
     "extent_trim_percent": Range("a number from 0 up to but not including 50",
                                  outside=(-0.1, 50), ends=(0,)),
     "isolation_ratio": ABOVE_0,

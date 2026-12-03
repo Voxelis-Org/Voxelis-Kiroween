@@ -32,14 +32,15 @@ PRESET_NAMES = ("fast", "default", "quality")
 PRESET_KEYS = ("steps", "max_splats", "min_gpu_memory_gb")
 
 # The 15 Shared_Settings that the depth-priors spec adds to [train], with the values of its
-# Req 14.1 and in that criterion's order, each an int or a float as it writes it.
+# Req 14.1 and in that criterion's order, each an int or a float as it writes it. It added 15,
+# depth_error_cap went when the depth loss lost its cap (Req 13.5), and normal_min_alpha came
+# with the reference run's alpha rule for the two terms that use the Normal_Render (Req 13.4).
 NEW_SHARED = {
     "plain_gradient": 0.02,
     "depth_gradient_falloff": 10,
     "depth_weight_start": 1.0,
     "depth_weight_end": 0.01,
     "depth_weight_floor": 0.1,
-    "depth_error_cap": 1.0,
     "normal_weight": 0.05,
     "normal_start_step": 3000,
     "normal_every": 4,
@@ -47,17 +48,29 @@ NEW_SHARED = {
     "depth_normal_weight": 0.05,
     "normal_consistency_weight": 0.015,
     "depth_normal_start_fraction": 0.23333333333333334,
+    "normal_min_alpha": 0.5,
     "backproject_share": 0.3333333333333333,
     "backproject_max": 500000,
 }
-# The 50 Shared_Settings of the real [train] with the values of Req 9.2 and the depth-priors
-# spec's Req 14.1, each an int or a float as those criteria write it.
+# The 6 Shared_Settings of the Back_Projected_Splats' choice, which match the reference run of
+# IMG_0653 (depth-priors spec, Req 12.1, 12.2, 14.1), right after backproject_max.
+BACKPROJECT_SHARED = {
+    "backproject_views": 96,
+    "backproject_stride": 4,
+    "backproject_clearance": 20,
+    "backproject_neighbours": 2,
+    "backproject_agreement": 0.03,
+    "backproject_cube_divisions": 1000,
+}
+# The 57 Shared_Settings of the real [train] with the values of Req 9.2, stray_camera_factor
+# (Req 3.6) and the depth-priors spec's Req 14.1, each an int or a float as those criteria write it.
 REAL_SHARED = {
     "long_edge": 1600,
     "mask_threshold": 128,
     "seed": 42,
     "sh_degree_interval": 1000,
     "scene_extent_factor": 1.1,
+    "stray_camera_factor": 5,
     "near_plane_factor": 0.03,
     "start_opacity": 0.5,
     "start_scale_factor": 0.1,
@@ -87,13 +100,14 @@ REAL_SHARED = {
     "save_margin_minutes": 5,
     "gpu_memory_slack": 0.9,
     **NEW_SHARED,
+    **BACKPROJECT_SHARED,
     "min_vcpus": 4,
     "min_memory_gb": 32,
 }
 # The Preset_Settings in each Preset table of the real [train] (Req 9.3).
 REAL_PRESETS = {
     "fast": {"steps": 7000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
-    "default": {"steps": 15000, "max_splats": 2000000, "min_gpu_memory_gb": 24},
+    "default": {"steps": 15000, "max_splats": 1000000, "min_gpu_memory_gb": 24},
     "quality": {"steps": 30000, "max_splats": 3000000, "min_gpu_memory_gb": 48},
 }
 # The test config's Preset_Settings in each Preset table, as tests/conftest.py writes them.
@@ -123,6 +137,7 @@ KINDS = {
     "seed": WHOLE_0_OR_MORE,
     "sh_degree_interval": WHOLE_ABOVE_0,
     "scene_extent_factor": ABOVE_0,
+    "stray_camera_factor": ABOVE_0,
     "near_plane_factor": ABOVE_0,
     "start_opacity": ABOVE_0_BELOW_1,
     "start_scale_factor": ABOVE_0,
@@ -156,7 +171,6 @@ KINDS = {
     "depth_weight_start": ABOVE_0,
     "depth_weight_end": ABOVE_0,
     "depth_weight_floor": ZERO_OR_MORE,
-    "depth_error_cap": ABOVE_0,
     "normal_weight": ZERO_OR_MORE,
     "normal_start_step": WHOLE_0_OR_MORE,
     "normal_every": WHOLE_ABOVE_0,
@@ -164,8 +178,15 @@ KINDS = {
     "depth_normal_weight": ZERO_OR_MORE,
     "normal_consistency_weight": ZERO_OR_MORE,
     "depth_normal_start_fraction": ZERO_TO_1,
+    "normal_min_alpha": ZERO_TO_1,
     "backproject_share": ZERO_TO_1,
     "backproject_max": WHOLE_0_OR_MORE,
+    "backproject_views": WHOLE_ABOVE_0,
+    "backproject_stride": WHOLE_ABOVE_0,
+    "backproject_clearance": ZERO_OR_MORE,
+    "backproject_neighbours": WHOLE_ABOVE_0,
+    "backproject_agreement": ZERO_OR_MORE,
+    "backproject_cube_divisions": WHOLE_ABOVE_0,
     "min_vcpus": WHOLE_ABOVE_0,
     "min_memory_gb": WHOLE_ABOVE_0,
     "steps": WHOLE_ABOVE_0,
@@ -221,13 +242,13 @@ def refusal(settings: StepSettings) -> str:
 
 # The real config.toml
 
-def test_the_real_train_section_has_exactly_the_50_shared_settings_and_the_preset_tables() -> None:
+def test_the_real_train_section_has_exactly_the_57_shared_settings_and_the_preset_tables() -> None:
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
     tables = {key: value for key, value in section.items() if isinstance(value, dict)}
     shared = {key: value for key, value in section.items() if key not in tables}
     # No shared key is in a Preset table and no Preset key is in [train], so each key is in one
     # place (Req 9.4).
-    assert len(shared) == 50
+    assert len(shared) == 57
     assert typed(shared) == typed(REAL_SHARED)  # Req 9.2, and the depth-priors spec's Req 14.1
     assert {name: typed(table) for name, table in tables.items()} == {
         preset: typed(table) for preset, table in REAL_PRESETS.items()}  # Req 9.1, 9.3
@@ -235,19 +256,22 @@ def test_the_real_train_section_has_exactly_the_50_shared_settings_and_the_prese
 
 def test_the_real_train_section_has_the_15_new_settings_at_their_values_in_their_place() -> None:
     """The depth-priors spec's Req 14.1: the 15 new keys at that criterion's values, written in
-    its order right after gpu_memory_slack and right before min_vcpus."""
+    its order right after gpu_memory_slack, then the 6 keys of the Back_Projected_Splats' choice
+    (Req 12.1, 12.2), right before min_vcpus."""
     section = tomllib.loads(REAL_CONFIG.read_text(encoding="utf-8"))["train"]
-    assert len(NEW_SHARED) == 15
+    assert len(NEW_SHARED) == 15 and len(BACKPROJECT_SHARED) == 6
     assert typed({key: section[key] for key in NEW_SHARED}) == typed(NEW_SHARED)
+    assert typed({key: section[key] for key in BACKPROJECT_SHARED}) == typed(BACKPROJECT_SHARED)
     keys = list(section)
     after = keys.index("gpu_memory_slack") + 1
-    assert keys[after:after + len(NEW_SHARED) + 1] == [*NEW_SHARED, "min_vcpus"]
+    assert keys[after:after + len(NEW_SHARED) + len(BACKPROJECT_SHARED) + 1] == [
+        *NEW_SHARED, *BACKPROJECT_SHARED, "min_vcpus"]
 
 
 @pytest.mark.parametrize("preset", PRESET_NAMES)
-def test_the_real_train_section_loads_exactly_the_53_keys_for_each_preset(preset: str) -> None:
+def test_the_real_train_section_loads_exactly_the_60_keys_for_each_preset(preset: str) -> None:
     settings = load_config(REAL_CONFIG).step_settings("train", preset)
-    assert len(settings) == 53
+    assert len(settings) == 60
     assert typed(settings) == typed({**REAL_SHARED, **REAL_PRESETS[preset]})
     assert asdict(read(settings)) == settings  # and the real values pass the step's checks
 
@@ -315,7 +339,8 @@ EDGE_VALUES = [
 # The new keys' values at the ends of their ranges, which pass (the depth-priors spec's Req 14.2):
 # 0 for each of the four Prior_Term weights, which turns its term off, for depth_gradient_falloff,
 # depth_weight_floor and normal_start_step, and for backproject_max, which turns the
-# Back_Projected_Splats off; and both ends of the two fractions.
+# Back_Projected_Splats off; both ends of the two fractions; and both ends of normal_min_alpha,
+# where 1 leaves every pixel out of the two terms that use the Normal_Render.
 NEW_EDGE_VALUES = [
     ("normal_weight", 0),
     ("flatten_reg", 0),
@@ -329,6 +354,12 @@ NEW_EDGE_VALUES = [
     ("depth_normal_start_fraction", 1),
     ("backproject_share", 0),
     ("backproject_share", 1),
+    ("normal_min_alpha", 0),
+    ("normal_min_alpha", 1),
+    # 0 for the clearance, which keeps a start off no Observed_Point but the one it sits on, and
+    # for the agreement, which asks for the same depth exactly (Req 12.1, 12.2).
+    ("backproject_clearance", 0),
+    ("backproject_agreement", 0),
 ]
 
 

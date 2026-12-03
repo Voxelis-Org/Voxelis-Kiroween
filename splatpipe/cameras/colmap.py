@@ -65,6 +65,11 @@ _GLOG_PREFIX = re.compile(r"[IWEF](?:[0-9]{8}|[0-9]{4}) [0-9]{2}:[0-9]{2}:[0-9]{
                           r"(?:0x[0-9a-fA-F]+|[0-9]+) [^\s:]+:[0-9]+\] ?")
 
 
+# The global mapper's line for the image pairs its rotation averaging cuts, after glog's prefix,
+# like "Marked 223 image pairs as invalid with relative rotation error > 10 degrees" (D23).
+_MARKED_INVALID = re.compile(r"Marked ([0-9]+) image pairs as invalid")
+
+
 @dataclass(frozen=True)
 class ColmapRun:
     """One COLMAP_Command, as commands.py builds it and run_colmap runs it."""
@@ -167,6 +172,17 @@ def last_error_line(lines: Iterable[str]) -> str:
     text = last.strip()
     prefix = _GLOG_PREFIX.match(text)
     return text[prefix.end():].strip() if prefix else text
+
+
+def first_invalid_pairs(lines: Iterable[str]) -> int | None:
+    """N of the first "Marked N image pairs as invalid" line in a Command_Log's `lines`, the
+    pairs that the global mapper's first rotation averaging cut, or None when no line says so
+    (D23)."""
+    for line in lines:
+        found = _MARKED_INVALID.search(line)
+        if found:
+            return int(found.group(1))
+    return None
 
 
 def exit_text(code: int) -> str:

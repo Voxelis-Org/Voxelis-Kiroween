@@ -73,8 +73,7 @@ REAL_SHARED = {
     "clean_ply": "clean.ply",
     "clean_sog": "clean.sog",
     "min_seen_frames": 2,
-    # 0 turns the faint filter off: at 0.005 it removed a faint white wall in a real job.
-    "min_opacity": 0.0,
+    "min_opacity": 0.005,  # as in the reference run of IMG_0653
     "faint_cube_divisions": 128,
     "faint_min_per_cube": 8,
     "faint_min_paint_share": 0.10,
@@ -87,6 +86,8 @@ REAL_SHARED = {
     "max_source_splats": 8_000_000,
     "max_workers": 4,
     "splat_transform_timeout_seconds": 3600,
+    # The viewer copy leaves out the Gaussians below 5% opacity; the clean splat keeps them.
+    "sog_min_opacity": 0.05,
 }
 # Each Preset's table: the two Preset_Settings of Req 6.3, with the values Req 6.4 gives them.
 # No Preset keeps higher bands in the Viewer_Copy, because splat-transform's SH compression under

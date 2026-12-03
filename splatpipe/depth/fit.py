@@ -20,21 +20,25 @@ the Test_Suite tests each rule on tiny made-up data on a laptop (Req 5.10).
   the pixel, both float64, in the order of the image's Observed_Points.
 - spread: the Spread, mean(|x − μ(x)|) with numpy's median μ, and the median.
 - depth_fit (Req 5.2–5.9, 6.1): the two-pass Depth_Fit of the design's steps 1 to 8, in float64,
-  with N = fit_min_points, r = fit_miss_ratio and E = fit_max_median_error:
+  with N = fit_min_points, r = fit_miss_ratio, E = fit_max_median_error, b = fit_baseline_error
+  and q = fit_baseline_ratio, as the reference run of IMG_0653 fitted its frames:
     1. fewer than N Fit_Points: "few_points";
     2. the first fit: a Spread of the MoGe_Values of 0 is "flat", and otherwise the scale is
        Spread(t) / Spread(m) and the offset μ(t) − scale × μ(m);
     3. each point's Miss, |scale × m + offset − t|, and the points whose Miss is at most r × the
        median Miss are kept;
-    4. fewer than N kept: "few_points", and a Spread of the kept MoGe_Values of 0: "flat";
+    4. fewer than N kept: the first fit stays the Frame's, and every Fit_Point counts as kept;
+       otherwise a Spread of the kept MoGe_Values of 0 is "flat";
     5. the second fit, on the kept points with the same formulas, and a scale of 0: "flat";
     6. over every Fit_Point, the dropped ones included, p = scale × m + offset and the
-       Relative_Depth_Error |t / p − 1|, which is |1 / p − z| / z, or infinity where p isn't
-       above 0;
-    7. a median Relative_Depth_Error above E: "poor_fit", and otherwise "fitted";
+       Relative_Depth_Error |t / p − 1|, which is |1 / p − z| / z, or NO_DEPTH_ERROR, 1.0, where
+       p isn't above 0;
+    7. "poor_fit" when the median Relative_Depth_Error is above E, or above q × the
+       Constant_Guess_Error when that is b or more, and otherwise "fitted";
     8. a Fitted_Frame's Metres_Per_Unit, μ(t / m) over the kept points, MoGe's depth / z.
-  numpy's median sorts infinities last, so a median that lands on or beside one is infinite and
-  fails step 7.
+- relative_depth_errors, constant_guess_error and good_fit (Req 5.8, 5.9): steps 6 and 7. The
+  Constant_Guess_Error is the median Relative_Depth_Error of one depth for the whole Frame, the
+  Targets' median: μ(|t / μ(t) − 1|).
 - prior_arrays (Req 5.11, 7.1): a Fitted_Frame's Prior. The Fitted_Inverse_Depth, scale ×
   (1 / MoGe's depth) + offset, is worked out in float64 at the Geometry_Pixels and rounded to
   float32. A pixel keeps its prior only where it's a Geometry_Pixel, the float32 value is finite
@@ -70,6 +74,10 @@ FITTED = "fitted"
 FEW_POINTS = "few_points"
 FLAT = "flat"
 POOR_FIT = "poor_fit"
+# Fixed_Constant: the Relative_Depth_Error of a Fit_Point whose fitted inverse depth isn't above
+# 0, so whose fitted depth is at infinity or behind the camera, as the reference run of IMG_0653
+# counted it (Req 5.8). It's an error of 100%.
+NO_DEPTH_ERROR = 1.0
 
 
 @dataclass(frozen=True)
@@ -86,8 +94,8 @@ class FitOutcome:
 
     kind: str  # FITTED, FEW_POINTS, FLAT or POOR_FIT
     fit_points: int  # the first fit's points
-    kept_points: int  # the second fit's points, 0 when there was no second fit
-    scale: float | None  # the second fit's
+    kept_points: int  # the kept fit's: the second fit's, or every Fit_Point when the first stayed
+    scale: float | None  # the kept fit's
     offset: float | None
     median_error: float | None  # the median Relative_Depth_Error over every Fit_Point
     metres_per_unit: float | None  # the Frame's Metres_Per_Unit
@@ -142,8 +150,10 @@ def depth_fit(targets: np.ndarray, moge_values: np.ndarray,
               settings: DepthSettings) -> FitOutcome:
     """The two-pass Depth_Fit of one Frame's Fit_Points, in float64 (Req 5.2–5.9, 6.1).
 
-    `targets` are the Fit_Points' 1 / z and `moge_values` their 1 / MoGe's depth. The median
-    Relative_Depth_Error is over every Fit_Point, the ones the second fit dropped included.
+    `targets` are the Fit_Points' 1 / z and `moge_values` their 1 / MoGe's depth. When the Miss
+    rule leaves too few points for a second fit, the first fit stays the Frame's, as in the
+    reference run of IMG_0653. The median Relative_Depth_Error is over every Fit_Point, the ones
+    the second fit dropped included.
     """
     t = np.asarray(targets, dtype=np.float64)
     m = np.asarray(moge_values, dtype=np.float64)
@@ -155,20 +165,51 @@ def depth_fit(targets: np.ndarray, moge_values: np.ndarray,
         return _left_out(FLAT, count)
     misses = np.abs(first[0] * m + first[1] - t)  # step 3
     kept = misses <= settings.fit_miss_ratio * np.median(misses)
+    if np.count_nonzero(kept) < settings.fit_min_points:  # step 4: the first fit stays
+        kept, fit = np.ones_like(kept), first
+    else:
+        fit = _affine(t[kept], m[kept])
+        if fit is None:
+            return _left_out(FLAT, count)
+    scale, offset = fit  # step 5
     kept_count = int(np.count_nonzero(kept))
-    if kept_count < settings.fit_min_points:  # step 4
-        return _left_out(FEW_POINTS, count)
-    second = _affine(t[kept], m[kept])
-    if second is None:
-        return _left_out(FLAT, count)
-    scale, offset = second  # step 5
     if scale == 0:
         return _left_out(FLAT, count, kept_count)
-    median_error = _median_error(t, m, scale, offset)  # step 6
-    if median_error > settings.fit_max_median_error:  # step 7
+    median_error = float(np.median(relative_depth_errors(t, m, scale, offset)))  # step 6
+    if not good_fit(median_error, constant_guess_error(t), settings):  # step 7
         return _left_out(POOR_FIT, count, kept_count)
     metres_per_unit = float(np.median(t[kept] / m[kept]))  # step 8
     return FitOutcome(FITTED, count, kept_count, scale, offset, median_error, metres_per_unit)
+
+
+def relative_depth_errors(targets: np.ndarray, moge_values: np.ndarray,
+                          scale: float, offset: float) -> np.ndarray:
+    """Each Fit_Point's Relative_Depth_Error, in float64: |t / p − 1| with p = scale × m + offset,
+    or NO_DEPTH_ERROR where p isn't above 0 (Req 5.8). p is made safe as 1 there before the
+    division, so no division by 0 happens."""
+    fitted = scale * np.asarray(moge_values, dtype=np.float64) + offset
+    in_front = fitted > 0
+    errors = np.abs(np.asarray(targets, dtype=np.float64) / np.where(in_front, fitted, 1.0) - 1.0)
+    return np.where(in_front, errors, NO_DEPTH_ERROR)
+
+
+def constant_guess_error(targets: np.ndarray) -> float:
+    """The Constant_Guess_Error of a Frame's Fit_Points: the median Relative_Depth_Error of one
+    depth for the whole Frame, the Targets' median μ(t), so μ(|t / μ(t) − 1|) (Req 5.9). Every
+    Target is 1 / z with z above 0, so μ(t) is above 0."""
+    t = np.asarray(targets, dtype=np.float64)
+    return float(np.median(np.abs(t / np.median(t) - 1.0)))
+
+
+def good_fit(median_error: float, guess_error: float, settings: DepthSettings) -> bool:
+    """Whether a fit whose median Relative_Depth_Error is `median_error` makes a Fitted_Frame
+    (Req 5.9): that error is at most fit_max_median_error, and at most fit_baseline_ratio × the
+    Constant_Guess_Error `guess_error` whenever that is fit_baseline_error or more, so a fit must
+    beat one depth for the whole Frame, as in the reference run of IMG_0653."""
+    if median_error > settings.fit_max_median_error:
+        return False
+    return (guess_error < settings.fit_baseline_error
+            or median_error <= settings.fit_baseline_ratio * guess_error)
 
 
 def prior_arrays(output: MoGeOutput, outcome: FitOutcome) -> Prior:
@@ -210,16 +251,6 @@ def _affine(targets: np.ndarray, moge_values: np.ndarray) -> tuple[float, float]
     target_spread, target_median = spread(targets)
     scale = target_spread / moge_spread
     return scale, target_median - scale * moge_median
-
-
-def _median_error(targets: np.ndarray, moge_values: np.ndarray,
-                  scale: float, offset: float) -> float:
-    """The median Relative_Depth_Error over every Fit_Point: |t / p − 1| with p = scale × m +
-    offset, or infinity where p isn't above 0 (Req 5.8)."""
-    fitted = scale * moge_values + offset
-    in_front = fitted > 0
-    errors = np.where(in_front, np.abs(targets / np.where(in_front, fitted, 1.0) - 1.0), np.inf)
-    return float(np.median(errors))
 
 
 def _left_out(kind: str, fit_count: int, kept_count: int = 0) -> FitOutcome:

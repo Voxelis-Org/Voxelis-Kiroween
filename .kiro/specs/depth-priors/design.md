@@ -26,15 +26,15 @@ The code keeps the three layers the splat-training design set up:
 | Per-frame timings (Req 9.2, 9.3) | `StepContext.add_timing` replaces a timing, so `report.Timings` keeps the running sum of `infer`, `fit` and `write` and calls `add_timing` with the new sum each time a frame's block ends. A failed report then holds the sums up to the last block that ended, which is what the step had worked out. `load_model` is one block, timed with `step.timed`. |
 | The fit's inputs (Req 5) | `depth_fit` takes the Targets, 1 / z, and the MoGe_Values, 1 / MoGe's depth, as float64 arrays, the quantities Requirement 5 fits. The Relative_Depth_Error, \|1 / p − z\| / z with p = scale × MoGe_Value + offset, is worked out as \|t / p − 1\| with t the Target, which is the same number with one division fewer. The Metres_Per_Unit of a Fit_Point, MoGe's depth / z, is t / m with m its MoGe_Value. |
 | A MoGe normal that isn't finite | MoGe's `normal` should be finite wherever its `mask` is true. The Depth_Step also leaves out of a Prior any pixel whose normal isn't finite, besides Req 5.11's rule, so every Prior_File it writes passes the Train_Step's finite check (Req 10.4). The test is on the float32 values written, so a fitted inverse depth that rounds to 0 or overflows in float32 gets no prior either. |
-| Scaling a Prior up (Req 10.6, 10.7) | Our own taps, not `F.interpolate`, so the CPU and the GPU use one tested rule. `upscale_taps(stored, target)` gives, per axis, integer index maps `i0`, `i1` and the float32 weight `w1` of `i1`, worked out in integers from the pixel centres (below). `upscale` and `prior_pixel_mask` are written with indexing and arithmetic only, so they take numpy arrays on the CPU and torch tensors on the GPU. The back-projection runs them in numpy and the Trainer in torch. |
-| The Depth_Weight's rule on the GPU (Req 11.7) | `prior_views.depth_weight(rate, gradient, settings, xp=np)` uses only `xp.exp`, `xp.where` and operators, which numpy and torch both have with the same meaning here. The Trainer calls the same function with `xp=torch` on the view's gradient tensor, so the rule the property tests check is the code the Trainer runs. The Brightness_Gradient itself is worked out once per Prior_View on the CPU, with OpenCV and numpy, and goes to the GPU as float32. |
+| Scaling a Prior up (Req 10.6, 10.7) | Our own index maps, not `F.interpolate`, so the CPU and the GPU use one tested rule. `prior_taps` gives, per axis, the stored pixel under each training pixel's centre, worked out in integers from the pixel centres (below), and `upscale` samples nearest-neighbour, as the reference run of IMG_0653 did. `upscale` and `prior_pixel_mask` are written with indexing only, so they take numpy arrays on the CPU and torch tensors on the GPU. The Test_Suite runs them in numpy and the Trainer in torch. Until December 2026 `upscale` was bilinear, from per-axis taps `i0`, `i1` and `w1`. |
+| The Depth_Weight's rule on the GPU (Req 11.7) | `prior_views.edge_weight(edges, settings, xp=np)` and `prior_views.depth_weight(rate, weight, settings, xp=np)` use only `xp.exp`, `xp.where` and operators, which numpy and torch both have with the same meaning here. The Trainer calls the same function with `xp=torch` on the view's gradient tensor, so the rule the property tests check is the code the Trainer runs. The Brightness_Gradient itself is worked out once per Prior_View on the CPU, with OpenCV and numpy, and goes to the GPU as float32. |
 | Memory of the per-view inputs | Each Prior_View's Prior stays at the Prior_Size on the GPU, 17 bytes a pixel: about 2.5 MB at 512 × 288 and 1.0 GB for 400 views (D1). Its Brightness_Gradient is float32 at the Training_Size: 5.8 MB at 1600 × 900 and 2.3 GB for 400 views. With the splat-training design's 2.3 GB of images and masks, that's about 5.6 GB of views on the 24 GB GPU, before the splats. The Plain_Pixel test and the weight are worked out from the gradient each Iteration, which costs a few elementwise operations on one image. |
 | The Loss_Table (Req 13.1, 13.13) | `_TERMS` keeps exactly the splat-training spec's five rows. A second table, `_PRIOR_TERMS`, holds the five Prior_Terms, and the Trainer's table for a run is `_TERMS` with no Prior_Set and `_TERMS + _PRIOR_TERMS` with one. Each row stays `(name, weight setting, function)`. The `depth` row's weight setting is `None`, meaning 1, because its Depth_Weight is inside the term (Req 13.5). Every term function now takes one `_Inputs` record, the Iteration's inputs, in place of the six arguments it took, because the Prior_Terms need the Rendered_Depth and the scaled-up Prior too. The five old terms compute what they computed before. |
 | Which terms an Iteration works out (Req 13.14, 13.15) | `schedules.active_terms(i, settings, has_priors, view_has_prior)`, a pure function that gives the names in Loss_Table order. The Trainer works out exactly those terms and counts every other row as 0. The rule for the five old terms moves into it unchanged from `_loss`. |
 | Safe arithmetic in the Prior_Terms | Every division and every unit-length step works on a value first made safe with `torch.where` (a Rendered_Depth of 0 replaced by 1, a prior inverse depth outside the Prior_Pixels replaced by 1, and in every unit-length step a squared length of 0 replaced by 1 before its square root, so the vector stays 0 there and no small number has to be hard-coded), and the masks pick with `torch.where`, never by multiplying. So no pixel left out of a term can put a NaN into the loss or its gradient. |
 | A mean over no pixels | Each Prior_Term is a sum over its pixels divided by `max(count, 1)`, with the count kept as a tensor so the CPU doesn't wait for it. A Prior_View whose Prior_Pixels are all masked, for instance, adds 0. |
 | The Depth_Normal's sign (Req 13.8) | The cross product is turned so its dot product with the pixel's ray, ((x + 0.5 − cx) / fx, (y + 0.5 − cy) / fy, 1), isn't above 0. That's the same as facing the camera for any point on the ray in front of it, and it needs no depth at the centre pixel, which Req 13.8 doesn't ask for. |
-| The draw of the Back_Projected_Splats (Req 12.2) | One generator of its own, `np.random.default_rng(seed)`, separate from the one `choose_points` makes with the same seed. The Candidate_Pixels of every Prior_View, in view order and then in row-major pixel order, are numbered 0 to C − 1. `generator.choice(C, B, replace=False)` draws B = min(Back_Project_Budget, C) of the numbers, which are sorted and mapped back to (view, pixel). numpy's `choice` without replacement doesn't build a permutation of C when B is small next to C. |
+| The draw of the Back_Projected_Splats (Req 12.2) | One generator of its own, `np.random.default_rng(seed)`, separate from the one `choose_points` makes with the same seed. The thinned Candidate_Points of the chosen Prior_Views, in name order and then in row-major pixel order, are numbered 0 to C − 1. `generator.choice(C, B, replace=False)` draws B = min(Back_Project_Budget, C) of the numbers, which are sorted, so the drawn points keep their order. numpy's `choice` without replacement doesn't build a permutation of C when B is small next to C. |
 | The Model_Reader's point ids (Req 2.4–2.6, A1) | Each keypoint block is read as one numpy structured array (`<f8`, `<f8`, `<i8`) and only its point id column is kept. `points3D.bin`'s point id, which the reader skipped before, is now kept as `uint64`. `read_model` keeps, per image, the distinct non-negative keypoint ids that are ids of points, in the order of their first keypoint. A duplicate point id, which COLMAP never writes, maps to its first point. Nothing new is refused. |
 | The Depth_Smoke_Check's flow (Req 16) | `splatpipe/depth/smoke.py` holds the Prior_Smoke_Scene and `run_smoke_depth(config, sizes, scratch, depth_gpu, gpu)`, so the Test_Suite runs the whole check on the CPU with both stand-ins. `cloud/smoke_runner.py`'s `_check_depth` only builds the sizes from `[cloud.smoke]` and calls `load_depth_gpu()` and `load_gpu()` inside the function. |
 | The packages on the image (D4, O3) | MoGe's code and utils3d_moge from their pinned commits with `--no-deps`, then huggingface-hub 1.26.0 and the 13 packages of D4's list at the versions MoGe's `uv.lock` gives, with `--no-deps`, then an import check that fails the build. hf-xet, which huggingface-hub declares, stays off (D4). The pins, why hf-xet can stay off, and the check against torch 2.7.1, wheel 0.48.0 and gsplat 1.5.3 are under "The machine image". |
@@ -96,8 +96,8 @@ flowchart TD
 | `splatpipe/depth/gpu.py` | The Depth_GPU_Module: `probe()`, `import_moge()`, `load_model()`, `infer()`, `release()` and `peak_memory_bytes()`. | stdlib, numpy, torch at its top; huggingface_hub and moge inside `import_moge` and `load_model`; `splatpipe.depth.gpu_api` |
 | `splatpipe/depth/smoke.py` | `DepthSmokeSizes`, `check_moge_output()`, `prior_smoke_scene()` and `run_smoke_depth()`. | stdlib, numpy, `splatpipe` |
 | `splatpipe/train/priors.py` (new) | The Prior_Format: its Fixed_Constants, `Prior`, `PriorEntry`, `PriorIndex`, `PriorSet`, `BrokenPriors`, `prior_path()`, `write_prior()`, `write_index()`, `load_prior()`, `load_index()`, `check_prior()` and `read_prior_set()`. | stdlib, numpy, `splatpipe.jsonio`, `splatpipe.train.colmap` for types |
-| `splatpipe/train/prior_views.py` (new) | Pure: `brightness()`, `brightness_gradient()`, `plain_pixels()`, `depth_weight()`, `PriorTaps`, `upscale_taps()`, `nearest_rows()`, `upscale()`, `prior_pixel_mask()`, `ViewPrior` and `view_prior()`. | stdlib, numpy, cv2, `splatpipe.train.priors` and `splatpipe.train.settings` for types |
-| `splatpipe/train/backproject.py` (new) | Pure: `back_project_budget()`, `landed_pixels()`, `candidate_pixels()`, `draw_candidates()`, `world_points()`, `StartPoints` and `start_points()`. | stdlib, numpy, `splatpipe.train.*` CPU modules |
+| `splatpipe/train/prior_views.py` (new) | Pure: `brightness()`, `brightness_gradient()`, `plain_pixels()`, `depth_weight()`, `PriorTaps`, `prior_taps()`, `upscale()`, `prior_pixel_mask()`, `ViewPrior` and `view_prior()`. | stdlib, numpy, cv2, `splatpipe.train.priors` and `splatpipe.train.settings` for types |
+| `splatpipe/train/backproject.py` (new) | Pure: `back_project_budget()`, `spread_views()`, `grid_axis()`, `seen_points()`, `near_points()`, `world_points()`, `depth_agrees()`, `nearest_views()`, `thinned()`, `draw_candidates()`, `StartPoints` and `start_points()`. | stdlib, numpy, `splatpipe.train.*` CPU modules |
 | `splatpipe/train/colmap.py` | The Model_Reader gains the point ids and the Observed_Points. | as before |
 | `splatpipe/train/schedules.py` | Gains `SPLAT_TERMS`, `PRIOR_TERMS`, `TERM_WEIGHTS`, `depth_schedule()`, `depth_normal_start()`, `normal_on()` and `active_terms()`. | stdlib, numpy, `splatpipe.train.settings` for types |
 | `splatpipe/train/settings.py`, `scene.py`, `files.py`, `smoke.py`, `__init__.py`, `gpu_api.py` | The changes under "Changes to the Train_Step". | as before |
@@ -147,12 +147,14 @@ class DepthSettings:
     fit_min_points: int
     fit_miss_ratio: float
     fit_max_median_error: float
+    fit_baseline_error: float  # since December 2026
+    fit_baseline_ratio: float
     min_gpu_memory_gb: int  # the cloud-only Step_Need, checked and kept, never used (Req 3.4, 8.5)
 
 def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> DepthSettings
 ```
 
-Built like `splatpipe/train/settings.py`, with its own small table of kinds so it imports nothing private from the Train_Step: each key is read with `settings[key]`, so a missing key raises the Step_Runner's own message (Req 8.6), and its value is checked with `type()` exactly, so a bool is never a number. The kinds (Req 8.3): `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` `true` or `false` (`type(value) is bool`); `moge_weights` a `str` of one or more characters; `fit_miss_ratio` and `fit_max_median_error` numbers above 0, kept as floats. A refusal reads "The setting `<key>` in [depth] is `<value>`, but it must be `<kind>`. Change it to `<kind>`.", with the value shown as TOML writes it. Every key is a Shared_Setting, so its table is always `[depth]`.
+Built like `splatpipe/train/settings.py`, with its own small table of kinds so it imports nothing private from the Train_Step: each key is read with `settings[key]`, so a missing key raises the Step_Runner's own message (Req 8.6), and its value is checked with `type()` exactly, so a bool is never a number. The kinds (Req 8.3): `long_edge`, `fit_min_points` and `min_gpu_memory_gb` whole numbers above 0; `resolution_level` a whole number from 0 to 9; `use_fp16` `true` or `false` (`type(value) is bool`); `moge_weights` a `str` of one or more characters; `fit_miss_ratio`, `fit_max_median_error` and `fit_baseline_ratio` numbers above 0 and `fit_baseline_error` a number of 0 or more, all kept as floats. A refusal reads "The setting `<key>` in [depth] is `<value>`, but it must be `<kind>`. Change it to `<kind>`.", with the value shown as TOML writes it. Every key is a Shared_Setting, so its table is always `[depth]`.
 
 ### `splatpipe/depth/fit.py` (pure)
 
@@ -173,13 +175,17 @@ def spread(values: np.ndarray) -> tuple[float, float]  # (Spread, median)
 class FitOutcome:
     kind: str  # "fitted", "few_points", "flat" or "poor_fit"
     fit_points: int  # the first fit's points
-    kept_points: int  # the second fit's points, 0 when there was no second fit
-    scale: float | None  # the second fit's, for "fitted"
+    kept_points: int  # the kept fit's: the second fit's, or every Fit_Point when the first stayed
+    scale: float | None  # the kept fit's, for "fitted"
     offset: float | None
     median_error: float | None
     metres_per_unit: float | None
 
 def depth_fit(targets: np.ndarray, moge_values: np.ndarray, settings: DepthSettings) -> FitOutcome
+def relative_depth_errors(targets: np.ndarray, moge_values: np.ndarray,
+                          scale: float, offset: float) -> np.ndarray
+def constant_guess_error(targets: np.ndarray) -> float
+def good_fit(median_error: float, guess_error: float, settings: DepthSettings) -> bool
 def prior_arrays(output: MoGeOutput, outcome: FitOutcome) -> Prior
 def job_metres_per_unit(entries: Sequence[PriorEntry]) -> float
 ```
@@ -201,16 +207,16 @@ Each point left is a Fit_Point, with Target t = 1 / z and MoGe_Value m = 1 / MoG
 
 **Spread**: with numpy's median μ(x), Spread(x) = mean(|x − μ(x)|).
 
-**The Depth_Fit** (Req 5.2–5.9). With n Fit_Points, N = `fit_min_points` (10), r = `fit_miss_ratio` (3) and E = `fit_max_median_error` (0.15):
+**The Depth_Fit** (Req 5.2–5.9), as the reference run of IMG_0653 fitted its frames. With n Fit_Points, N = `fit_min_points` (10), r = `fit_miss_ratio` (3), E = `fit_max_median_error` (0.15), b = `fit_baseline_error` (0.05) and q = `fit_baseline_ratio` (0.5):
 
 1. n < N: `"few_points"` (Req 5.2).
 2. First fit. Spread(m) = 0: `"flat"` (Req 5.3). Otherwise s₁ = Spread(t) / Spread(m) and o₁ = μ(t) − s₁ · μ(m) (Req 5.4).
 3. Misses: dᵢ = |s₁ · mᵢ + o₁ − tᵢ|. Keep the points with dᵢ ≤ r · μ(d) (Req 5.5).
-4. Fewer than N kept: `"few_points"`. Spread of the kept m is 0: `"flat"` (Req 5.6).
-5. Second fit on the kept points with the same formulas: s₂ and o₂. s₂ = 0: `"flat"` (Req 5.7). s₂ is a ratio of Spreads, so it's never below 0.
-6. Over **every** Fit_Point, the kept and the dropped (Req 5.8): pᵢ = s₂ · mᵢ + o₂, and the Relative_Depth_Error eᵢ = |tᵢ / pᵢ − 1| when pᵢ > 0, else infinity. This equals |1 / pᵢ − zᵢ| / zᵢ with zᵢ = 1 / tᵢ.
-7. μ(e) > E: `"poor_fit"`. Otherwise `"fitted"`, with scale s₂, offset o₂ and `median_error` μ(e) (Req 5.9). numpy's median of an array holding infinities sorts them last, and a median that lands on or between infinities is infinite, so it fails the check.
-8. A Fitted_Frame's Metres_Per_Unit is μ(tᵢ / mᵢ) over the kept points, the median of MoGe's depth / z (Req 6.1).
+4. Fewer than N kept: the first fit stays, s₂ = s₁ and o₂ = o₁, and every Fit_Point counts as kept (Req 5.6). Until December 2026 that was `"few_points"`. Otherwise a Spread of the kept m of 0 is `"flat"` (Req 5.6).
+5. Otherwise the second fit on the kept points with the same formulas: s₂ and o₂. s₂ = 0: `"flat"` (Req 5.7). s₂ is a ratio of Spreads, so it's never below 0. When the first fit stays, s₁ is above 0: a Spread(t) of 0 would make every Miss 0 and keep every point.
+6. Over **every** Fit_Point, the kept and the dropped (Req 5.8), `relative_depth_errors`: pᵢ = s₂ · mᵢ + o₂, and the Relative_Depth_Error eᵢ = |tᵢ / pᵢ − 1| when pᵢ > 0, else `NO_DEPTH_ERROR`, 1.0, a Fixed_Constant, as the reference run counted it (infinity until December 2026). This equals |1 / pᵢ − zᵢ| / zᵢ with zᵢ = 1 / tᵢ.
+7. `good_fit` (Req 5.9): with the Constant_Guess_Error g = μ(|tᵢ / μ(t) − 1|) from `constant_guess_error`, μ(e) > E, or g ≥ b and μ(e) > q · g: `"poor_fit"`. Otherwise `"fitted"`, with scale s₂, offset o₂ and `median_error` μ(e). Every tᵢ is above 0, so μ(t) is too.
+8. A Fitted_Frame's Metres_Per_Unit is μ(tᵢ / mᵢ) over the kept points, every Fit_Point when the first fit stayed, the median of MoGe's depth / z (Req 6.1).
 
 Every step works in float64. The "at least half are kept" argument of the requirements' note holds for numpy's median of either parity: with n even, μ(d) is the mean of the two middle misses, so at least n / 2 misses are at most μ(d), and r ≥ 1 keeps all of them.
 
@@ -258,7 +264,7 @@ def no_fit_failure(tally: Tally, settings: DepthSettings) -> ExpectedFailure
 The step adds the tally as `fitted_images`, `few_points_images`, `flat_images` and `poor_fit_images`. The two texts:
 
 - Req 7.9: "Depth priors were made for `<fitted>` of `<frames>` frames. Of the others, `<few>` had too few of the camera solve's points, `<flat>` were flat and `<poor>` fitted poorly, so they train without a depth prior."
-- Req 7.7 (D3): "None of the `<frames>` frames fitted the camera solve's points, so no depth priors were made: `<few>` had fewer than `<fit_min_points>` of the points, `<flat>` were flat, and `<poor>` fitted poorly, with a median depth error above `<fit_max_median_error>`. The job goes on and trains without depth priors."
+- Req 7.7 (D3): "None of the `<frames>` frames fitted the camera solve's points, so no depth priors were made: `<few>` had fewer than `<fit_min_points>` of the points, `<flat>` were flat, and `<poor>` fitted poorly, with a median depth error above `<fit_max_median_error>` or above `<fit_baseline_ratio>` times that of one depth for the whole frame. The job goes on and trains without depth priors."
 
 ### `splatpipe/depth/gpu_api.py` (the Depth_GPU_Module's interface, on the CPU)
 
@@ -331,7 +337,7 @@ def run_smoke_depth(config: Config, sizes: DepthSmokeSizes, scratch: Path,
 3. **Training with the Priors** (Req 16.5). `train.smoke.smoke_settings(config, sizes.train, normal_start_step=sizes.normal_start)`, so the check trains with the Train_Smoke_Check's settings except the Normal_Start. Then the step's own `build_scene` with the Prior_Set, `start_points`, `nearest_distances` over every Start_Splat, `start_splats`, `gpu.train(scene, start, settings, None)`, the Exposure_Bake, the PLY_Writer with every splat, dropping none, and the PLY_Check.
 4. It passes only when MoGe's part passed, the Trainer ran every Planned_Iteration, at least one Back_Projected_Splat started and the PLY_Check passed (Req 16.8). The log line: "MoGe-2 found geometry at `<g>` of `<p²>` pixels; trained `<n>` iterations with depth priors, from `<b>` back-projected and `<s>` sparse splats, to `<k>` splats, and the PLY check passed". Any failure raises with its own message (Req 16.9).
 
-With the real Config and the `[cloud.smoke]` numbers, the run's Prior_Terms come on as Req 16.7 needs. Every image has a Prior, so every Iteration is on a Prior_View. The Depth_Normal_Start is round(0.23333333333333334 × 30) = 7, so `depth_normal` and `normal_consistency` run on Iterations 7 to 29. The Normal_Start is `depth_normal_start_step` = 8 with `normal_every` = 4, so `normal` runs on 8, 12, …, 28. `depth` and `flatten` run on all 30. The Back_Project_Budget is min(⌊0.3333333333333333 × 400⌋, 500,000) = 133, and the Candidate_Pixels number about 31 × 64 per image (31 × 32 in image 0, whose left half is masked), about 6,900 in all, so 133 Back_Projected_Splats start. The 200 Sparse_Points all fit in the 267 places left, so the run starts from 333 splats, and MCMC's one refine, at Iteration 20, grows them to 349.
+With the real Config and the `[cloud.smoke]` numbers, the run's Prior_Terms come on as Req 16.7 needs. Every image has a Prior, so every Iteration is on a Prior_View. The Depth_Normal_Start is round(0.23333333333333334 × 30) = 7, so `depth_normal` runs on Iterations 7 to 29. The Normal_Start is `depth_normal_start_step` = 8 with `normal_every` = 4, so `normal` runs on 8, 12, …, 28, and `normal_consistency`, which runs on `normal`'s Iterations from the Depth_Normal_Start, on the same six. `depth` and `flatten` run on all 30. The Back_Project_Budget is min(⌊0.3333333333333333 × 400⌋, 500,000) = 133, and the Candidate_Pixels number about 31 × 64 per image (31 × 32 in image 0, whose left half is masked), about 6,900 in all, so 133 Back_Projected_Splats start. The 200 Sparse_Points all fit in the 267 places left, so the run starts from 333 splats, and MCMC's one refine, at Iteration 20, grows them to 349.
 
 `cloud/smoke_runner.py` imports `DepthSmokeSizes` and `run_smoke_depth` from `splatpipe.depth.smoke` and `load_depth_gpu` from `splatpipe.depth.gpu_api` at the top, and none of those imports a GPU package. `_check_depth(context)` builds the sizes from `context.cloud_config.smoke_checks` and calls `run_smoke_depth(context.config, sizes, context.scratch, load_depth_gpu(), load_gpu())`, looking both loaders up in its own module when it runs, so a test can patch each with a stand-in (Req 16.10). `SMOKE_CHECKS` gains `SmokeCheck("depth", _check_depth)` after `moge-weights` and before `training` (Req 16.1). The check has no time limit of its own, like the training check. On the Machine_Image that runs Jobs today, which has no MoGe code, `import_moge` raises `MissingPackage("moge")`, so the check fails with the Req 3.2 message until the user runs the next Image_Build (Req 16.11, A19).
 
@@ -428,16 +434,15 @@ def read_prior_set(folder: Path, model: SparseModel) -> PriorSet | None
 def brightness(pixels: np.ndarray) -> np.ndarray            # (H, W) float64 from (H, W, 3) uint8 RGB
 def brightness_gradient(grey: np.ndarray) -> np.ndarray     # (H, W) float32
 def plain_pixels(gradient, settings: TrainSettings)         # gradient < plain_gradient, numpy or torch
-def depth_weight(rate: float, gradient, settings: TrainSettings, xp=np)
+def brightness_edges(grey: np.ndarray) -> np.ndarray        # (H, W) float32
+def edge_weight(edges, settings: TrainSettings, xp=np)
+def depth_weight(rate: float, weight, settings: TrainSettings, xp=np)
 
 @dataclass(frozen=True)
 class PriorTaps:  # the scale-up from the Prior_Size to the Training_Size, one axis each
-    rows: tuple[np.ndarray, np.ndarray, np.ndarray]     # i0, i1 int64 (H,), w1 float32 (H,)
-    columns: tuple[np.ndarray, np.ndarray, np.ndarray]  # i0, i1 int64 (W,), w1 float32 (W,)
-    nearest_rows: np.ndarray     # (H,) int64
+    nearest_rows: np.ndarray     # (H,) int64, the stored row under each training row's centre
     nearest_columns: np.ndarray  # (W,) int64
 
-def upscale_taps(stored: int, target: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]
 def prior_taps(prior_width: int, prior_height: int, width: int, height: int) -> PriorTaps
 def upscale(stored, taps: PriorTaps)                 # (H, W) or (H, W, 3), numpy or torch
 def prior_pixel_mask(mask, keep, taps: PriorTaps)    # (H, W) bool, numpy or torch
@@ -446,6 +451,7 @@ def prior_pixel_mask(mask, keep, taps: PriorTaps)    # (H, W) bool, numpy or tor
 class ViewPrior:
     prior: Prior              # at the Prior_Size, as read
     gradient: np.ndarray      # (H, W) float32, the Brightness_Gradient at the Training_Size
+    edges: np.ndarray         # (H, W) float32, the Brightness_Edges, |across| + |down|
 
 def view_prior(pixels: np.ndarray, prior: Prior) -> ViewPrior
 ```
@@ -457,29 +463,21 @@ def view_prior(pixels: np.ndarray, prior: Prior) -> ViewPrior
 **The Depth_Weight** (Req 11.5, D2). With the Iteration's Depth_Schedule value `rate`, the falloff a = `depth_gradient_falloff` and the floor f = `depth_weight_floor`:
 
 ```python
-def depth_weight(rate, gradient, settings, xp=np):
-    product = rate * xp.exp(-settings.depth_gradient_falloff * gradient)
-    lifted = plain_pixels(gradient, settings) & (product < settings.depth_weight_floor)
-    return xp.where(lifted, settings.depth_weight_floor, product)
+def edge_weight(edges, settings, xp=np):
+    return xp.exp(-settings.depth_gradient_falloff * edges)
+
+def depth_weight(rate, weight, settings, xp=np):
+    floored = settings.depth_weight_floor * weight
+    return weight * xp.where(floored > rate, floored, rate)
 ```
 
-So a Plain_Pixel's weight is max(rate · e^(−a·g), f) and every other pixel's is rate · e^(−a·g). With `xp=torch` the arguments are a float and a tensor, and `torch.where` takes the floor as a Python scalar.
+So every pixel's weight is w · max(f · w, rate), with w = e^(−a · (|across| + |down|)) its Edge_Weight from `brightness_edges`, as the reference run of IMG_0653 weighed its depth loss. There's no Plain_Pixel test. With `xp=torch` the arguments are a float and a tensor, and `torch.where` takes the rate as a Python scalar. Until December 2026 a Plain_Pixel's weight was max(rate · e^(−a·g), f) and every other pixel's rate · e^(−a·g), with g the Brightness_Gradient.
 
-**The taps** (Req 10.6). Pixel centres are aligned: training pixel X, whose centre is at (X + 0.5) · (camera size / T) camera pixels, sits at the stored coordinate src = (X + 0.5) · S / T − 0.5, for S stored and T target pixels. `upscale_taps` works it out in integers, with q = (2X + 1) · S − T over a denominator of 2T:
+**The taps** (Req 10.6). Pixel centres are aligned: training pixel X, whose centre is at (X + 0.5) · (camera size / T) camera pixels, sits over the stored pixel `(2X + 1) · S // (2T)`, for S stored and T target pixels, worked out in integers. That's the one under the training pixel's centre, as `scene.keep_mask` takes it (`nearest_rows` and `nearest_columns`). Until December 2026 `PriorTaps` also held each axis's bilinear taps from `upscale_taps`: i0, i1 and the weight w1 of i1.
 
-- q ≤ 0: i0 = 0 and w1 = 0, the clamp at the first pixel;
-- otherwise i0 = q // (2T) and w1 = (q mod 2T) / (2T), as float32;
-- i1 = min(i0 + 1, S − 1), and w1 = 0 where i1 = i0, at the last pixel.
+**`upscale`** gathers the stored pixel under each training pixel's centre with broadcast index arrays, `stored[nearest_rows[:, None], nearest_columns[None, :]]`, which keeps a channel axis, so no two stored pixels blend, as the reference run of IMG_0653 scaled its priors up. numpy and torch both index and broadcast this way. For `normal`, the Trainer then sets each scaled-up normal to unit length, n / ‖n‖, with the safe unit-length step of the decisions table, so a normal of length 0 stays 0 (Req 10.6).
 
-The nearest stored pixel is `(2X + 1) · S // (2T)`, the one under the training pixel's centre, as `scene.keep_mask` takes it (`nearest_rows`).
-
-**`upscale`** gathers the four taps with broadcast index arrays, `stored[r0[:, None], c0[None, :]]` and its three siblings, and blends them: top = a·(1 − wc) + b·wc, bottom = c·(1 − wc) + d·wc, value = top·(1 − wr) + bottom·wr, with the weights shaped to broadcast over a channel axis. numpy and torch both index and broadcast this way. For `normal`, the Trainer then sets each scaled-up normal to unit length, n / ‖n‖, with the safe unit-length step of the decisions table, so a blend of length 0 stays 0 (Req 10.6).
-
-**`prior_pixel_mask`** (Req 10.7). A tap draws on its stored pixel when its weight is above 0. The weight of i0 is 1 − w1, which is always above 0, and i1's is w1. So a training pixel is a Prior_Pixel when it isn't a Masked_Pixel (`keep`, or every pixel when the view has no Mask_File) and
-
-mask[r0, c0] ∧ (wc = 0 ∨ mask[r0, c1]) ∧ (wr = 0 ∨ mask[r1, c0]) ∧ (wr = 0 ∨ wc = 0 ∨ mask[r1, c1]) ∧ mask[nearest_r, nearest_c].
-
-The nearest pixel is always one of the taps with a weight above 0: with frac(src) below ½ it's i0, otherwise i1, whose weight is then at least ½, and at the clamped edges it's i0. So the last term never changes the result, and it stays because Req 10.7 names it. Where a stored pixel without a Prior has weight 0, as when a training pixel's centre falls exactly on a stored centre, it doesn't count, so a pixel whose sample uses only Prior pixels is kept. Each training pixel whose bilinear sample does use a stored pixel with no Prior is left out, so the 0s outside MoGe's mask never blend into the depth at the mask's edge (A13).
+**`prior_pixel_mask`** (Req 10.7). A training pixel is a Prior_Pixel when it isn't a Masked_Pixel (`keep`, or every pixel when the view has no Mask_File) and `upscale(mask)` is true there. So its depth and normal are always one stored pixel's own, and the 0s outside MoGe's mask never reach the depth at the mask's edge (A13). Until December 2026, with the bilinear scale-up, a training pixel whose sample drew on a stored pixel with no Prior was left out as well.
 
 **`view_prior`** gives the Prior as read and the gradient of the view's pixels. `scene.build_scene` calls it for each Prior_View.
 
@@ -487,12 +485,18 @@ The nearest pixel is always one of the taps with a weight above 0: with frac(src
 
 ```python
 def back_project_budget(settings: TrainSettings) -> int
-def landed_pixels(points: np.ndarray, view: TrainingView, width: int, height: int) -> np.ndarray
-def candidate_pixels(view: TrainingView, points: np.ndarray, taps: PriorTaps,
-                     settings: TrainSettings, width: int, height: int) -> np.ndarray
-def draw_candidates(counts: Sequence[int], budget: int, seed: int) -> np.ndarray
-def world_points(columns: np.ndarray, rows: np.ndarray, inverse_depth: np.ndarray,
+def spread_views(count: int, most: int) -> np.ndarray
+def grid_axis(stored: int, stride: int) -> np.ndarray
+def seen_points(points: np.ndarray, world_to_camera: np.ndarray,
+                camera: Camera) -> tuple[np.ndarray, np.ndarray]
+def near_points(us: np.ndarray, vs: np.ndarray, grid: Grid, clearance: float) -> np.ndarray
+def world_points(us: np.ndarray, vs: np.ndarray, inverse_depth: np.ndarray,
                  intrinsics: np.ndarray, world_to_camera: np.ndarray) -> np.ndarray
+def depth_agrees(points: np.ndarray, view: TrainingView, width: int, height: int,
+                 agreement: float) -> np.ndarray
+def nearest_views(centres: np.ndarray, neighbours: int) -> np.ndarray
+def thinned(points: np.ndarray, side: float) -> np.ndarray
+def draw_candidates(counts: Sequence[int], budget: int, seed: int) -> np.ndarray
 
 @dataclass(frozen=True)
 class StartPoints:
@@ -505,11 +509,16 @@ def start_points(model: SparseModel, scene: Scene, settings: TrainSettings) -> S
 ```
 
 - **`back_project_budget`** (A7): min(⌊`backproject_share` × `max_splats`⌋, `backproject_max`), with `math.floor`: 333,333 for `fast` (1,000,000 splats) and 500,000 for `default` and `quality`.
-- **`landed_pixels`** (Req 12.1, O5): an (H, W) bool array, true at each training pixel an Observed_Point of that Frame lands on. With the view's scaled K and world-to-camera matrix, a point lands when its camera-space z is above 0 and (⌊u⌋, ⌊v⌋), with u = fx·x / z + cx and v = fy·y / z + cy, is inside the Training_Size. Each point rules out only that one pixel.
-- **`candidate_pixels`** (Req 12.1): `prior_pixel_mask(...) & plain_pixels(view.prior.gradient, settings) & ~landed_pixels(...)`.
-- **`draw_candidates`** (Req 12.2): with C = Σ counts and B = min(budget, C), `np.sort(np.random.default_rng(seed).choice(C, B, replace=False))`, B distinct numbers with an equal chance for each Candidate_Pixel. B = 0 draws nothing and touches no generator state that anything else reads.
-- **`world_points`** (Req 12.3): for training pixel (x, y), z = 1 / ι with ι the scaled-up `inverse_depth` there as float64, the camera point c = ((x + 0.5 − cx) / fx · z, (y + 0.5 − cy) / fy · z, z), and the world point Rᵀ(c − t), with R and t from the view's world-to-camera matrix and K the view's scaled intrinsics. Every step is float64.
-- **`start_points`** (Req 12.2–12.8): with no Prior_Set, exactly `choose_points(model.points, model.colours, max_splats, seed)`, so the Start_Splats are the splat-training spec's (Req 12.8). With one: the Candidate_Pixels of each Prior_View in scene order and their counts; `draw_candidates`; the chosen pixels mapped back to (view, flat index) through the cumulative counts and `np.flatnonzero`, then `world_points` and each pixel's 8-bit RGB colour (Req 12.4); then `choose_points(model.points, model.colours, max_splats − B, seed)` for the Sparse_Points (Req 12.6). The points go Sparse_Points first, then the Back_Projected_Splats in view and pixel order. The candidate masks of every view are kept from the count to the mapping, 1.4 MB a view at 1600 × 900 and 0.6 GB for 400, so each is worked out once.
+- **`spread_views`** (Req 12.1): every place below `count` when `count` ≤ `most`, else `(2k + 1) · count // (2 · most)` for k from 0 to most − 1, the view under the centre of each equal part, in integers. Each part is at least one view wide, so the places are distinct.
+- **`grid_axis`** (Req 12.1): `np.arange(0, stored, stride)`, every stride-th stored pixel from 0.
+- **`seen_points`** (Req 12.1, O5): a view's Observed_Points in front of its camera, projected through the Shared_Camera at its full size, u = fx·x / z + cx and v = fy·y / z + cy.
+- **`near_points`** (Req 12.1): the grid pixels within `backproject_clearance` of a projected point. Grid pixel (k, l) is at ((k · stride + 0.5) · W / w, (l · stride + 0.5) · H / h). For each point, the grid columns and rows that may lie within the clearance are found from its position, one more each side so rounding can't drop one, at most ⌊2 · clearance / (scale · stride)⌋ + 3 each way, and the exact squared distance decides. Points more than the clearance outside the image are left out first, so every index fits an int64, and the work grows with the points, about 16 checks a point at the real numbers, not with points × grid.
+- **`world_points`** (Req 12.3): for an image position (u, v) at the Training_Size, a stored pixel's centre, z = 1 / ι with ι the stored `inverse_depth` there as float64, the camera point c = ((u − cx) / fx · z, (v − cy) / fy · z, z), and the world point Rᵀ(c − t), with R and t from the view's world-to-camera matrix and K the view's scaled intrinsics. Every step is float64.
+- **`depth_agrees`** (Req 12.2): each point into the neighbour's camera, z above 0, projected through its scaled K to (u, v) at the Training_Size, onto stored pixel (⌊u · w / T⌋, ⌊v · h / T'⌋) inside the Prior with a Prior there, and |z − d| ≤ agreement × d with d = 1 / that stored `inverse_depth`, in float64.
+- **`nearest_views`** (Req 12.2): the distances between the Prior_Views' Camera_Centres, each to itself set to infinity, then a stable argsort, so ties go to the earlier view in name order.
+- **`thinned`** (Req 12.2): `np.unique` of ⌊p / side⌋ per axis, clipped to ±2⁶² and taken as int64, with `return_index`, so the first point of each cube, sorted back into order.
+- **`draw_candidates`** (Req 12.2): with C = Σ counts and B = min(budget, C), `np.sort(np.random.default_rng(seed).choice(C, B, replace=False))`, B distinct numbers with an equal chance for each thinned Candidate_Point. B = 0 draws nothing and touches no generator state that anything else reads.
+- **`start_points`** (Req 12.1–12.8): with no Prior_Set, exactly `choose_points(model.points, model.colours, max_splats, seed)`, so the Start_Splats are the splat-training spec's (Req 12.8). With one: the Prior_Views in name order, `spread_views` of them, and each chosen view's Candidate_Pixels on its grid, those with a Prior whose training pixel under the centre, ((2x + 1) · T // (2w), (2y + 1) · T' // (2h)), is kept and plain and that `near_points` leaves; their `world_points` and that training pixel's 8-bit RGB colour (Req 12.4); kept where `depth_agrees` for one of the view's `nearest_views`; then `thinned` with the side Scene_Extent / `backproject_cube_divisions`, `draw_candidates` over what's left, and `choose_points(model.points, model.colours, max_splats − B, seed)` for the Sparse_Points (Req 12.6). The points go Sparse_Points first, then the Back_Projected_Splats in view and pixel order. At the real numbers that's at most 96 × 128 × 72 = 884,736 grid pixels before the tests, about 70 MB of float64 points, worked out once. The reference run of IMG_0653 chose its starts this way; until December 2026 every plain Prior_Pixel at the Training_Size that no Observed_Point landed on was a Candidate_Pixel.
 
 The Back_Projected_Splats then go through the same `nearest_distances` and `start_splats` as the Sparse_Points, together, so they take their size from the same 3-nearest-neighbour rule and the same opacity, identity rotation and zero `f_rest` (Req 12.4, 12.5).
 
@@ -536,14 +545,15 @@ def active_terms(iteration: int, settings: TrainSettings, has_priors: bool,
   - only with `has_priors`:
     - `depth` when `view_has_prior`;
     - `normal` when `view_has_prior`, `normal_weight` isn't 0 and `normal_on(i, normal_start_step, normal_every)`;
-    - `flatten` when `flatten_reg` isn't 0, on every Iteration (A6);
-    - `depth_normal` and `normal_consistency` when `view_has_prior`, their weight isn't 0 and the Iteration is at or after the Depth_Normal_Start.
+    - `flatten` when `view_has_prior` and `flatten_reg` isn't 0 (A6);
+    - `depth_normal` when `view_has_prior`, its weight isn't 0 and the Iteration is at or after the Depth_Normal_Start;
+    - `normal_consistency` when `view_has_prior`, its weight isn't 0, the Iteration is at or after the Depth_Normal_Start and `normal_on(i, normal_start_step, normal_every)`, whatever `normal_weight` is.
 
-  So a Training_Image with no Prior gets only the five splat-training terms and `flatten` (Req 13.12), and with no Prior_Set the function is the splat-training rule (Req 13.13, 13.18).
+  So a Training_Image with no Prior gets only the five splat-training terms (Req 13.12), and with no Prior_Set the function is the splat-training rule (Req 13.13, 13.18).
 
 ### Changes to the Train_Step's other modules
 
-- **`settings.py`** (Req 14.1, 14.2): `TrainSettings` gains the 15 keys, after `gpu_memory_slack` and before `min_vcpus`, with the kinds of Req 14.2 from the existing kind table: `_ABOVE_ZERO` for `plain_gradient`, `depth_weight_start`, `depth_weight_end` and `depth_error_cap`; `_ZERO_OR_MORE` for `depth_gradient_falloff`, `depth_weight_floor` and the four weights; `_WHOLE_ZERO_OR_MORE` for `normal_start_step` and `backproject_max`; `_WHOLE_ABOVE_ZERO` for `normal_every`; `_ZERO_TO_ONE` for `depth_normal_start_fraction` and `backproject_share`. That makes 50 Shared_Settings and 3 Preset_Settings.
+- **`settings.py`** (Req 14.1, 14.2): `TrainSettings` gains the 15 keys, after `gpu_memory_slack` and before `min_vcpus`, with the kinds of Req 14.2 from the existing kind table: `_ABOVE_ZERO` for `plain_gradient`, `depth_weight_start`, `depth_weight_end` and `depth_error_cap`, which went in December 2026 with the depth loss's cap; `_ZERO_OR_MORE` for `depth_gradient_falloff`, `depth_weight_floor` and the four weights; `_WHOLE_ZERO_OR_MORE` for `normal_start_step` and `backproject_max`; `_WHOLE_ABOVE_ZERO` for `normal_every`; `_ZERO_TO_ONE` for `depth_normal_start_fraction` and `backproject_share`. That made 50 Shared_Settings and 3 Preset_Settings. `stray_camera_factor` (splat-training spec, Req 3.6) and, after `backproject_max`, the six keys of the Back_Projected_Splats' choice, `_WHOLE_ABOVE_ZERO` for `backproject_views`, `backproject_stride`, `backproject_neighbours` and `backproject_cube_divisions` and `_ZERO_OR_MORE` for `backproject_clearance` and `backproject_agreement`, make 57, and 56 without `depth_error_cap`, and `normal_min_alpha`, `_ZERO_TO_ONE`, right after `depth_normal_start_fraction`, makes 57 again (Req 12.1, 12.2, 13.4, 13.5, 14.2).
 - **`scene.py`** (Req 10.8): `TrainingView` gains `prior: ViewPrior | None = None`, the view's Prior in its View_Record, `None` for an empty prior. `Scene` gains `taps: PriorTaps | None = None`, `None` with no Prior_Set. `build_scene(model, pixels, width, height, settings, priors=None)` calls `view_prior` for each image named in the Prior_Set and `prior_taps(prior_width, prior_height, width, height)` once.
 - **`files.py`**: `_training_image` and `_scaled_down` become public, `read_training_image` and `scaled_down`, so the Depth_Step decodes frames with the same code and the same Expected_Failures (Req 2.7). Their behaviour doesn't change.
 - **`smoke.py`**: `smoke_settings(config, sizes, **overrides)` takes extra `[train]` values to replace, for the Depth_Smoke_Check's `normal_start_step`. `smoke_scene` passes the Model_Reader's new fields. The training check's own run is unchanged.
@@ -580,7 +590,7 @@ class _ViewPrior:  # one Prior_View's prior on the GPU (D1)
     inverse_depth: torch.Tensor  # [h, w] float32, at the Prior_Size
     normal: torch.Tensor         # [h, w, 3] float32
     mask: torch.Tensor           # [h, w] bool
-    gradient: torch.Tensor       # [H, W] float32, the Brightness_Gradient
+    edges: torch.Tensor          # [H, W] float32, the Brightness_Edges; the gradient stays on the CPU
 
 # _View gains:   prior: _ViewPrior | None
 # _Training gains:
@@ -596,9 +606,11 @@ class _PriorInputs:  # one Prior_View's inputs to the Prior_Terms at one Iterati
     inverse_depth: torch.Tensor       # [H, W] the scaled-up prior, 1 outside the Prior_Pixels
     normal: torch.Tensor              # [H, W, 3] the scaled-up prior normal, unit length
     pixels: torch.Tensor              # [H, W] bool, the Prior_Pixels
+    edge: torch.Tensor                # [H, W] the Edge_Weight w
     weights: torch.Tensor             # [H, W] the Depth_Weight
     rendered: torch.Tensor | None     # [H, W, 3] the Normal_Render, unit length
     rendered_ok: torch.Tensor | None  # [H, W] bool, the Normal_Render's length above 0
+    opaque: torch.Tensor | None       # [H, W] bool, the render's alpha above normal_min_alpha
     surface: torch.Tensor | None      # [H, W, 3] the Depth_Normal
     surface_ok: torch.Tensor | None   # [H, W] bool, a Depth_Normal there
 
@@ -620,7 +632,7 @@ class _Inputs:  # one Iteration's inputs to every Loss_Term
 ```python
 on = active_terms(i, settings, run.has_priors, view.prior is not None)
 rgb, depth, info = _render(run, i, view, with_depth=view.prior is not None)
-corrected = rgb @ fix[:, :3].T + fix[:, 3]
+corrected = (rgb @ fix[:, :3].T + fix[:, 3]).clamp(0, 1)
 prior = None if view.prior is None else _prior_inputs(run, i, view, depth, on)
 terms, loss = _loss(run.table, _Inputs(corrected, target, view, run.params, settings, extent, prior), on)
 ```
@@ -628,24 +640,24 @@ terms, loss = _loss(run.table, _Inputs(corrected, target, view, run.params, sett
 The order after the loss stays the splat-training spec's: `backward` when the loss has a gradient, `_check_finite` with every term of `run.table` and the total (Req 13.16), every optimiser's step, the Means_LR of the next Iteration and the strategy's `step_post_backward`.
 
 - **`_render`** calls `rasterization()` as before, with `render_mode="RGB+ED"` when `with_depth` and `"RGB"` otherwise (Req 13.2, 13.12, 13.13). In `"RGB+ED"` it splits `colors[0]` into the RGB, `[..., :3]`, and the expected depth, `[..., 3]`. gsplat's expected depth is the accumulated depth divided by the alpha, clamped below at 1e-10, so a pixel no splat covers has a depth of 0.
-- **`_prior_inputs`** works out, on the GPU, with the CPU module's functions and `xp=torch`: the scaled-up `inverse_depth` and `normal` with `upscale`, the normal set to unit length; the Prior_Pixels with `prior_pixel_mask` and the view's keep mask; the weights with `depth_weight(run.depth_rates[i], view.prior.gradient, settings, torch)`; the Normal_Render only when `normal` or `normal_consistency` is in `on`; the Depth_Normal only when `depth_normal` or `normal_consistency` is in `on` (Req 13.10).
+- **`_prior_inputs`** works out, on the GPU, with the CPU module's functions and `xp=torch`: the scaled-up `inverse_depth` and `normal` with `upscale`, the normal set to unit length; the Prior_Pixels with `prior_pixel_mask` and the view's keep mask; the Edge_Weight with `edge_weight(view.prior.edges, settings, torch)` and the weights with `depth_weight(run.depth_rates[i], edge, settings, torch)`; the Normal_Render and `opaque` only when `normal` or `normal_consistency` is in `on`; the Depth_Normal only when `depth_normal` or `normal_consistency` is in `on` (Req 13.10).
 - **`_splat_normals(params, viewmat)`** (Req 13.3): the quaternions to unit length, then the rotation matrices by the same formula as `scene.world_to_camera`, w first; the column of each splat's smallest scale, picked with `argmin` over the log scales and `gather`, the shortest axis in the world frame; turned into the camera frame with the view's world-to-camera rotation; and multiplied by −1 where its dot product with the splat's centre in the camera frame, R·mean + t, is above 0.
-- **`_normal_render(run, view)`** (Req 13.4): a second `rasterization()` with the same means, quaternions, scales and opacities, the Splat_Normals as `colors` of shape [N, 3], `sh_degree=None`, the same `viewmats`, `Ks`, size and Near_Plane, `packed=False`, `rasterize_mode="classic"` and `render_mode="RGB"`. With `sh_degree=None` gsplat uses the colours as given, with no +0.5 and no clamp (gsplat-training skill), so negative components survive. The render is set to unit length where its length is above 0, and `rendered_ok` marks those pixels.
+- **`_normal_render(run, view)`** (Req 13.4): a second `rasterization()` with the same means, quaternions, scales and opacities, the Splat_Normals as `colors` of shape [N, 3], `sh_degree=None`, the same `viewmats`, `Ks`, size and Near_Plane, `packed=False`, `rasterize_mode="classic"` and `render_mode="RGB"`. With `sh_degree=None` gsplat uses the colours as given, with no +0.5 and no clamp (gsplat-training skill), so negative components survive. The render is set to unit length where its length is above 0, and `rendered_ok` marks those pixels. `opaque` marks the pixels whose alpha, `alphas[0, ..., 0]`, is above `normal_min_alpha`. The alpha depends only on the splats and the camera, so it's the colour render's alpha too (Req 13.4).
 - **`_depth_normals(depth, rays)`** (Req 13.8): the points P = depth · ray at every pixel; on the interior pixels the central differences dx = (P[y, x+1] − P[y, x−1]) / 2 and dy = (P[y+1, x] − P[y−1, x]) / 2; n = dx × dy, turned so n · ray ≤ 0, then set to unit length. `surface_ok` is true on the interior pixels whose four neighbours have a Rendered_Depth above 0 and whose n has a length above 0, and false on the border.
 
-**The Prior_Terms.** Each mean is over its pixels P with `torch.where(P, value, 0).sum() / P.sum().clamp_min(1)`. With ι the scaled-up inverse depth, z the Rendered_Depth, w the Depth_Weight, c = `depth_error_cap` (1), n_p the prior normal, n_r the Normal_Render and n_d the Depth_Normal, all in the view's camera frame:
+**The Prior_Terms.** Each mean is over its pixels P with `torch.where(P, value, 0).sum() / P.sum().clamp_min(1)`, but for `depth`, whose sum is over Σ_P w with a total of 0 made safe as 1. With ι the scaled-up inverse depth, z the Rendered_Depth, D the Depth_Weight, w the Edge_Weight, n_p the prior normal, n_r the Normal_Render and n_d the Depth_Normal, all in the view's camera frame:
 
 | Name | Weight setting | Value | Pixels | Req |
 |---|---|---|---|---|
-| `depth` | none (1) | w · min(\|1/z − ι\| / ι, c), with the error c where z ≤ 0 | Prior_Pixels | 13.5 |
-| `normal` | `normal_weight` (0.05) | 1 − n_r · n_p | Prior_Pixels ∧ `rendered_ok` | 13.6 |
-| `flatten` | `flatten_reg` (1.0) | mean over splats of min(exp(log scales)) / Scene_Extent | every splat | 13.7 |
-| `depth_normal` | `depth_normal_weight` (0.05) | 1 − n_d · n_p | Prior_Pixels ∧ `surface_ok` | 13.9 |
-| `normal_consistency` | `normal_consistency_weight` (0.015) | 1 − n_r · n_d | Prior_Pixels ∧ `surface_ok` ∧ `rendered_ok` | 13.10 |
+| `depth` | none (1) | Σ D · \|1/z − ι\| / Σ w, with 1/z as 0 where z ≤ 0 | Prior_Pixels | 13.5 |
+| `normal` | `normal_weight` (0.05) | 1 − n_r · n_p | Prior_Pixels ∧ `rendered_ok` ∧ `opaque` | 13.6 |
+| `flatten` | `flatten_reg` (1.0) | mean over splats of min(exp(log scales)) / Scene_Extent | every splat, on a Prior_View | 13.7 |
+| `depth_normal` | `depth_normal_weight` (0.05) | w · (1 − n_d · n_p) | Prior_Pixels ∧ `surface_ok` | 13.9 |
+| `normal_consistency` | `normal_consistency_weight` (0.015) | w · (1 − n_r · n_d) | Prior_Pixels ∧ `surface_ok` ∧ `rendered_ok` ∧ `opaque` | 13.10 |
 
-Req 13.4's rule, that a pixel where the Normal_Render's length is 0 is left out, applies to the two terms that use the Normal_Render. The `depth` and `depth_normal` terms don't use it, and it isn't made on every Iteration they run, so leaving those pixels out of them would change their pixels from one Iteration to the next. Such a pixel has no splat over it, so its Rendered_Depth is 0 and the `depth` term counts it at the cap. That's a constant, so it adds no gradient: what puts splats there is the colour loss, the Back_Projected_Splats and MCMC's relocation.
+Req 13.4's rule, that a pixel where the Normal_Render's length is 0 or the render's alpha isn't above `normal_min_alpha` is left out, applies to the two terms that use the Normal_Render. The `depth` and `depth_normal` terms don't use it, and it isn't made on every Iteration they run, so leaving those pixels out of them would change their pixels from one Iteration to the next. Such a pixel has no splat over it, so its Rendered_Depth is 0 and the `depth` term counts its error as ι. That's a constant, so it adds no gradient: what puts splats there is the colour loss, the Back_Projected_Splats and MCMC's relocation.
 
-In the `depth` term, z is first made safe as `torch.where(z > 0, z, 1)` and ι is 1 outside the Prior_Pixels, so no division can give an infinity; the `min` with c means a splat right in front of the camera adds at most c and no gradient beyond it (Req 13.5). The Depth_Weight is inside the term, so the term goes into the loss as it is. Every normal is in the view's camera frame: MoGe gives its normals there (and the Prior_Format keeps them there), the Splat_Normals are turned into it, and the Depth_Normals are built from camera-frame points. All three face the camera, so a wall square to the camera has a normal near (0, 0, −1) in each.
+In the `depth` term, z is first made safe as `torch.where(z > 0, z, 1)` and ι is 1 outside the Prior_Pixels, so no division can give an infinity. The error has no cap and no division by ι, as the reference run's (Req 13.5). The Depth_Weight is inside the term, so the term goes into the loss as it is. Every normal is in the view's camera frame: MoGe gives its normals there (and the Prior_Format keeps them there), the Splat_Normals are turned into it, and the Depth_Normals are built from camera-frame points. All three face the camera, so a wall square to the camera has a normal near (0, 0, −1) in each.
 
 **The tables.**
 
@@ -678,7 +690,7 @@ Every dataclass is frozen, unless the table says otherwise, and holds numpy arra
 
 | Dataclass | Module | Holds | Made by | Read by |
 |---|---|---|---|---|
-| `DepthSettings` | `depth/settings.py` | The 8 checked `[depth]` settings. | `read_settings` | every depth function |
+| `DepthSettings` | `depth/settings.py` | The 10 checked `[depth]` settings. | `read_settings` | every depth function |
 | `MoGeOutput` | `depth/gpu_api.py` | One Frame's `depth` (h, w) float32, `normal` (h, w, 3) float32 and `mask` (h, w) bool. | `infer`, the stand-in | `fit_points`, `prior_arrays`, `check_moge_output` |
 | `FitPoints` | `depth/fit.py` | One Frame's Targets and MoGe_Values, (n,) float64 each. | `fit_points` | `depth_fit` |
 | `FitOutcome` | `depth/fit.py` | The kind, the two point counts, and for a Fitted_Frame the scale, offset, median error and Metres_Per_Unit. | `depth_fit` | the step, `prior_arrays` |
@@ -688,7 +700,7 @@ Every dataclass is frozen, unless the table says otherwise, and holds numpy arra
 | `Prior` | `train/priors.py` | One Prior's three arrays at the Prior_Size. | `prior_arrays`, `load_prior` | `write_prior`, `check_prior`, `view_prior` |
 | `PriorEntry`, `PriorIndex` | `train/priors.py` | The Prior_Index's fields. | the Depth_Step, `load_index` | `write_index`, `read_prior_set` |
 | `PriorSet` | `train/priors.py` | The checked index and the Priors by name. | `read_prior_set` | `build_scene` |
-| `PriorTaps` | `train/prior_views.py` | The two axes' taps and nearest maps from the Prior_Size to the Training_Size. | `prior_taps` | `upscale`, `prior_pixel_mask`, the Trainer |
+| `PriorTaps` | `train/prior_views.py` | The two axes' nearest maps from the Prior_Size to the Training_Size. | `prior_taps` | `upscale`, `prior_pixel_mask`, the Trainer |
 | `ViewPrior` | `train/prior_views.py` | One Prior_View's `Prior` and its Brightness_Gradient (H, W) float32. | `view_prior` | `TrainingView`, the back-projection, the Trainer |
 | `StartPoints` | `train/backproject.py` | The points and colours the Start_Splats start from, and how many of each kind. | `start_points` | the step, `run_smoke_depth` |
 | `TrainingView`, `Scene` | `train/scene.py` | As before, plus `prior` and `taps`. | `build_scene` | the Trainer |
@@ -747,7 +759,7 @@ Stored pixel (x, y) is centred at ((x + 0.5) × W / w, (y + 0.5) × H / h) in th
 | `name` | The image's name in `images.bin`. Its Prior_File's path is derived from it, and the index names no path (Req 7.4). |
 | `quaternion`, `translation` | The image's Image_Pose, (w, x, y, z) and (x, y, z), exactly as `images.bin` gives them, before any normalising. |
 | `scale`, `offset` | The second fit's scale and offset. |
-| `fit_points`, `kept_points` | The first and the second fit's points. |
+| `fit_points`, `kept_points` | The first fit's points and the kept fit's: the second fit's, or every Fit_Point when the first stayed. |
 | `median_error` | The median Relative_Depth_Error, over every Fit_Point. |
 | `metres_per_unit` | This Frame's Metres_Per_Unit. |
 
@@ -774,7 +786,7 @@ The Metres_Per_Unit and the fits' numbers aren't whole, so they go in the Prior_
 
 ### The Train_Report's changes (`out/reports/train.json`)
 
-Its `settings` holds the 50 Shared_Settings of `[train]` and the Preset's three, with or without a Prior_Set (A14). With a Prior_Set it also holds `counts.prior_images`, the Prior_Views, and `counts.backprojected_splats`, and `counts.start_splats` counts the Back_Projected_Splats too (Req 14.4). It can hold the Req 10.3 warning and the Req 12.7 warning in place of Req 3.11's (Req 14.5). Reading the Prior_Set and setting up the Back_Projected_Splats count in `timings.load` (Req 14.6). With no `work/depth/depth.json` the counts, timings and warnings are exactly the splat-training spec's (Req 14.3).
+Its `settings` holds the 57 Shared_Settings of `[train]` and the Preset's three, with or without a Prior_Set (A14). With a Prior_Set it also holds `counts.prior_images`, the Prior_Views, and `counts.backprojected_splats`, and `counts.start_splats` counts the Back_Projected_Splats too (Req 14.4). It can hold the Req 10.3 warning and the Req 12.7 warning in place of Req 3.11's (Req 14.5). Reading the Prior_Set and setting up the Back_Projected_Splats count in `timings.load` (Req 14.6). With no `work/depth/depth.json` the counts, timings and warnings are exactly the splat-training spec's (Req 14.3).
 
 ### The `[depth]` section of `config.toml`
 
@@ -796,6 +808,10 @@ fit_min_points = 10
 fit_miss_ratio = 3
 # A frame gets no depth prior when its median relative depth error is above this.
 fit_max_median_error = 0.15
+# When one depth for the whole frame has a median relative depth error of this or more, the fit must beat it, as in the reference run of IMG_0653.
+fit_baseline_error = 0.05
+# Then a frame gets a depth prior only when its median error is at most this times that one depth's.
+fit_baseline_ratio = 0.5
 # Least GPU memory the job's machine needs for this step, in GB. The step never checks it.
 min_gpu_memory_gb = 16
 
@@ -826,8 +842,6 @@ depth_weight_start = 1.0
 depth_weight_end = 0.01
 # Lowest weight of the depth loss on a plain pixel.
 depth_weight_floor = 0.1
-# Largest relative inverse depth error one pixel adds to the depth loss.
-depth_error_cap = 1.0
 # Weight of the loss between the splats' rendered normals and the priors' normals. 0 turns it off.
 normal_weight = 0.05
 # Iteration at which that normal loss starts.
@@ -846,6 +860,18 @@ depth_normal_start_fraction = 0.23333333333333334
 backproject_share = 0.3333333333333333
 # Most splats that may start from the depth priors. 0 turns that off.
 backproject_max = 500000
+# Most prior views those splats start from, spread evenly over the video, as the reference run of IMG_0653 started them.
+backproject_views = 96
+# They start from every this-many-th pixel of a prior, across and down.
+backproject_stride = 4
+# Each must lie farther than this many pixels, at the camera's full size, from every camera-solve point its view sees.
+backproject_clearance = 20
+# Each must agree with the prior of one of this many nearest other prior views, by camera centre.
+backproject_neighbours = 2
+# It agrees when its depth in that view is within this share of that view's prior depth there.
+backproject_agreement = 0.03
+# They're thinned to one per cube of side scene_extent / this, before the budget.
+backproject_cube_divisions = 1000
 ```
 
 ### The `[cloud.smoke]` key (A5)
@@ -1060,9 +1086,9 @@ None of them fails the Train_Step. A missing `work/depth/depth.json` means no pr
 | O2: `plain_gradient` | Open, for the review | The design keeps 0.02 on A12's gradient, about 5 grey levels per pixel, untested on real footage, and its comment in `config.toml` says so. |
 | O3: the exact pins | Settled | The pins above come from MoGe's `uv.lock`, D4's list is the whole tree but for hf-xet, which D4 leaves off, and none conflicts with torch 2.7.1, wheel 0.48.0 or gsplat 1.5.3. |
 | O4: the consistency term's cost | Open, kept as asked | From the Depth_Normal_Start on, each Prior_View Iteration renders twice. The design gives no number, because nothing is timed on a GPU before the user's smoke test and first Job. The smoke test log gives the check's seconds, and a Job's `timings.train` shows the cost. |
-| O5: one pixel per point | Open, for the review | `landed_pixels` rules out only the one training pixel each Observed_Point lands on. Widening it to a block is a change to that one function and its tests. |
+| O5: one pixel per point | Settled in December 2026 | `near_points` rules out every grid pixel within `backproject_clearance`, 20 full-size pixels, of each Observed_Point, as the reference run of IMG_0653 did. Until then each Observed_Point ruled out only the one training pixel it landed on. |
 
-Req 13.4 says that a pixel where the Normal_Render's length is 0 is left out of the `normal` and `normal_consistency` terms, the two that use the Normal_Render, and not out of `depth` and `depth_normal` (under "Changes to the Trainer").
+Req 13.4 says that a pixel where the Normal_Render's length is 0, or where the render's alpha isn't above `normal_min_alpha`, is left out of the `normal` and `normal_consistency` terms, the two that use the Normal_Render, and not out of `depth` and `depth_normal` (under "Changes to the Trainer").
 
 Req 5.12 and 5.13 state two choices of Properties 2 and 3 below:
 
@@ -1131,11 +1157,11 @@ Strategy: 1 to 4 entries; names of 1 to 12 characters from lowercase ASCII lette
 
 **Validates: Requirements 7.12, 7.1, 7.3**
 
-### Property 5: The Depth_Weight never falls below the floor on a Plain_Pixel, and is the plain product elsewhere
+### Property 5: The Depth_Weight is w × max(depth_weight_floor × w, r) on every pixel
 
-*For any* Planned_Iterations of 1 or more, any Iteration from 0 to Planned_Iterations, any `depth_weight_start` and `depth_weight_end` above 0, any `depth_weight_floor` and `depth_gradient_falloff` of 0 or more, any `plain_gradient` above 0 and any Brightness_Gradients of 0 or more, `depth_weight` with the Iteration's Depth_Schedule value r gives every Plain_Pixel a weight of at least `depth_weight_floor`, equal to max(r × exp(−falloff × g), floor), and every other pixel a weight equal to r × exp(−falloff × g), within floating-point rounding.
+*For any* Planned_Iterations of 1 or more, any Iteration from 0 to Planned_Iterations, any `depth_weight_start` and `depth_weight_end` above 0, any `depth_weight_floor` of 0 or more, any `plain_gradient` above 0 and any Edge_Weights w from 0 to 1, `depth_weight` with the Iteration's Depth_Schedule value r gives every pixel w × max(floor × w, r), so at least floor × w² and at least r × w, whatever `plain_gradient` is.
 
-Strategy: Planned_Iterations from 1 to 40,000 and an Iteration up to it, with 0 and the last drawn often; the start and end from 10⁻⁶ to 10³; the floor from 0 to 10; the falloff from 0 to 10³, 0 included; `plain_gradient` from 10⁻⁶ to 1; 1 to 50 gradients from 0 to 10, with 0, `plain_gradient` itself and its float neighbours planted, drawn as float64 arrays and as float32 arrays. The floor is compared as the weight's dtype holds it: exactly for float64, and as the nearest float32 for float32, the Trainer's type. The products are compared with `np.isclose(rtol=1e-12)` against the test's own r × exp(−falloff × g).
+Strategy: Planned_Iterations from 1 to 40,000 and an Iteration up to it, with 0 and the last drawn often; the start and end from 10⁻⁶ to 10³; the floor from 0 to 10; `plain_gradient` from 10⁻⁶ to 1; 1 to 50 weights from 0 to 1, with 0 and 1 planted, drawn as float64 arrays and as float32 arrays, the Trainer's type. The test works out the product in the weights' dtype, with each Python value cast to it first, and compares exactly.
 
 **Validates: Requirements 11.8, 11.9, 11.5**
 
@@ -1171,17 +1197,17 @@ All tests run with `uv run pytest` on the CPU, with no GPU, no network and no AW
 | File | What it tests |
 |---|---|
 | `tests/test_depth_settings.py` | The real config, read by path, has `[depth]` with exactly the 8 Shared_Settings and values of Req 8.2 and three empty Preset tables, for each Preset (8.1, 8.2, 18.10). `moge_weights` equals `cloud.image.MOGE_WEIGHTS` (8.4). Each key with a value outside its kind, a bool where a number belongs and a number where `use_fp16` belongs, gives a message naming the key, `[depth]` and the kind (8.3). A missing key gives the Step_Runner's message (8.6). `set_depth` changes one key for one test (8.8). With the real Config and Step_List, `step_needs_over` gives 24, 24 and 48 GB for the three Presets and every type on each Fallback_List still fits (8.5, 18.10). |
-| `tests/test_depth_fit.py` | Properties 2 and 3. `field_of_view(1920, 960)` is 90°. `geometry_pixels` leaves out a false mask, an infinite depth and a depth of 0 (4.7). `fit_points` on the plane scene keeps the points in front, inside the Frame and on a Geometry_Pixel, and leaves out one behind the camera, one outside the image, one on a pixel with no geometry, one whose keypoint id was −1 and one whose id names no point (5.1, A1). `depth_fit` gives `"few_points"` for 9 points, `"flat"` for equal MoGe_Values in the first and in the second fit, and `"poor_fit"` when the dropped points alone push the median error over (5.2, 5.3, 5.6, 5.8); a hand-made set whose median error is exactly 0.15 fits and one just above doesn't (5.9). `prior_arrays` gives 0s and `mask` false at a negative fitted value, at one that rounds to 0 or overflows in float32, and at a non-finite normal (5.11). The Metres_Per_Unit of the plane scene is the one chosen, per Frame and for the job (6.1, 6.2). |
+| `tests/test_depth_fit.py` | Properties 2 and 3. `field_of_view(1920, 960)` is 90°. `geometry_pixels` leaves out a false mask, an infinite depth and a depth of 0 (4.7). `fit_points` on the plane scene keeps the points in front, inside the Frame and on a Geometry_Pixel, and leaves out one behind the camera, one outside the image, one on a pixel with no geometry, one whose keypoint id was −1 and one whose id names no point (5.1, A1). `depth_fit` gives `"few_points"` for 9 points, keeps the first fit when a second would have 9, gives `"flat"` for equal MoGe_Values in the first and in the second fit, and `"poor_fit"` when the dropped points alone push the median error over (5.2, 5.3, 5.6, 5.8); with the Constant_Guess check off, a hand-made set whose median error is exactly 0.15 fits and one just above doesn't, and with the real settings that set is poor, because 0.15 is above half its Constant_Guess_Error of 6 / 23 (5.9). `relative_depth_errors` counts a fitted depth of 0 or less as 1.0, `constant_guess_error` is the median error of the Targets' median, and `good_fit` holds at 0.15 and at exactly half a guess of 0.05 and fails just above each (5.8, 5.9). `prior_arrays` gives 0s and `mask` false at a negative fitted value, at one that rounds to 0 or overflows in float32, and at a non-finite normal (5.11). The Metres_Per_Unit of the plane scene is the one chosen, per Frame and for the job (6.1, 6.2). |
 | `tests/test_depth_files.py` | `check_inputs` refuses each of the four missing paths in turn, reading nothing (2.2). `read_frame` scales a JPEG of a known BGR colour down with `INTER_AREA` to the Prior_Size and gives RGB, and keeps a camera smaller than 512 at its size; it refuses a missing file, junk bytes and a JPEG one pixel wider with the Train_Step's messages (2.7, 4.1, 4.2). `write_prior_file` and `write_prior_index` turn ENOSPC into the Req 7.10 message, and the index write leaves no `depth.json` or `depth.json.tmp` (7.6, 7.10). |
 | `tests/test_depth_gpu_api.py` | `load_depth_gpu` turns a missing `torch` into the Req 3.2 failure, lets another missing name through, and asks for `DEPTH_GPU_MODULE` (3.2). `check_machine` refuses no CUDA, then a missing weights file with no `import_moge` call, then `MissingPackage("utils3d")` naming it, in that order, and checks no memory (3.2–3.5). `load_moge` and `run_moge` turn `WrongCheckpoint` and `DepthOutOfMemory` into their messages, naming the frame (3.11, 3.13), and `run_moge` passes `resolution_level` and `use_fp16` from the settings (4.4). |
 | `tests/test_depth_step.py` | With `FakeDepthGpu` and the plane scene, through `splatpipe.depth.run` (18.4–18.7): a done run leaves one `.npz` per Frame and `depth.json`, whose fields and Metres_Per_Unit are the plane's, read back by `read_prior_set` against the model; the report holds the counts and four timings and the 8 settings (7.1–7.4, 9.1, 9.2, 9.4, 9.6). The order of Req 1.4 from the stand-in's call log, and from pairs of faults: a bad setting with no `work/cameras/` gives the setting's message, no `work/cameras/` gives the camera solve message with no stand-in call, a refusing probe with a corrupt `points3D.bin` gives the GPU message, and the model is read only after `load_model` (1.4, 3.1). Every Expected_Failure that needs no GPU, each naming what its requirement says, with `expected: true` and no "Traceback" (1.7, 18.7). `OfflineModeOff` gives `expected: false` with its message in `technical` (3.8). One Frame whose mask leaves too few Fit_Points gives the Req 7.9 warning with the counts (7.9, 9.5). No Frame fitting fails with the Req 7.7 message and leaves `work/depth/` empty (7.7, D3). `DepthOutOfMemory` on the third Frame fails with its name, leaves no index, and the report holds the counts and timings of the first two (3.13, 7.8, 9.3). `release` is called once after a done run, a no-fit run, an out-of-memory run and a failed load, and never before `load_model` (3.14). The frames go to `infer` in `images.bin`'s order, a junk file in `images/` and a `masks/` folder are never opened (2.1, 2.8, 4.5). A second run after a junk file is put in `work/depth/` leaves no junk (1.11). Listing the Job_Folder before and after a done run shows only `work/depth/` files and `out/reports/depth.json` new (1.9, 18.6). `__main__.main` prints `depth: done` and gives 0, or prints the Readable_Error and gives 1 (1.1, 1.2). `run_job` with both stand-ins and the plane scene gives `done`; with the depth stand-in refusing, `done with warnings`, with the depth step's entry `failed` and its message (1.5, 1.6). |
 | `tests/test_depth_smoke.py` | `check_moge_output` passes a good output and refuses a wrong shape, a wrong dtype, a NaN normal and a depth of 0 where the mask is true, each with its message (16.3). `prior_smoke_scene` passes the Train_Step's own prior checks on the CPU, and its images have plain lower halves (16.4). With the real Config and `[cloud.smoke]`, `active_terms` turns every Prior_Term on at least once in the 30 Iterations, and `start_points` starts 133 Back_Projected_Splats and all 200 Sparse_Points (16.7, 18.11). `run_smoke_depth` with both stand-ins writes and checks `train.ply` and gives the log line, and fails with a readable message when MoGe's output is wrong, the stand-in runs fewer Iterations or no Back_Projected_Splat starts (16.8, 16.9). |
 | `tests/test_train_colmap.py` | Property 1, and every refusal of the splat-training spec still refused exactly, with keypoints of −1 and of unknown ids refused nowhere (2.5). A keypoint id of 2⁵³ + 1 next to a point id of 2⁵³ is no observation. `observed_rows` maps ids to rows, a duplicate id to its first row. |
 | `tests/test_train_priors.py` | Property 4. `read_prior_set` gives `None` with no `depth.json` (10.2) and with Prior_Files but no index. Each check of Req 10.4 refused with `BrokenPriors` naming the file and what failed: JSON that won't parse, `format` 2 and `true`, each camera value changed, a size of 0, no priors, an unknown name, a repeated name, a changed quaternion value and translation value, a missing `.npz`, a file with a fourth array, an array of another shape or dtype, a NaN, a 0 `inverse_depth` under a true mask and a non-zero one under a false mask. An `.npz` holding an object array is refused by `np.load` with `allow_pickle=False` (7.5). The index names no path (7.4). |
-| `tests/test_train_prior_views.py` | Property 5. `brightness` of known colours against `cv2.cvtColor` (11.1). `brightness_gradient` of a ramp, a step and a 1 × 1 image, with the border repeated (11.2). `plain_pixels` at the cutoff itself is false and just below true (11.3). `upscale_taps` from 2 to 4, 3 to 7 and 4 to 4 against an oracle with `Fraction`s, and the clamps at both ends (10.6). `upscale` of a constant gives the constant and of a ramp the ramp's values at the centres. `prior_pixel_mask` at a mask's edge leaves out each pixel whose sample uses a false pixel with a weight above 0 and keeps one whose weight there is 0, and leaves out every Masked_Pixel (10.7). |
-| `tests/test_train_backproject.py` | Property 6. `back_project_budget` gives 333,333, 500,000 and 500,000 for the real Presets, and 0 with `backproject_max` 0 (A7). `landed_pixels` marks a point's pixel and ignores a point behind the camera and one outside the image (12.1, O5). `candidate_pixels` leaves out textured, non-Prior and landed pixels (12.1). `draw_candidates` gives the same draw for the same seed, distinct numbers, and every candidate when there are fewer than the budget (12.2). `start_points` with no Prior_Set equals `choose_points` (12.8); with one it gives the colours of the drawn pixels, Sparse_Points first, and at most `max_splats` − B Sparse_Points (12.4, 12.6). |
-| `tests/test_train_schedules.py` | Property 7. `depth_schedule` gives 1.0 at Iteration 0 and 0.01 at the last for each real Preset, and 0.1 halfway (11.4, 11.6). `depth_normal_start` gives 1,633, 3,500 and 7,000 (13.11). `normal_on` at 2,999, 3,000, 3,003 and 3,004 (13.6). `active_terms` with a Prior_Set: a view with no Prior gets the five terms and `flatten` (13.12); a Prior_View gets `depth` from 0, `normal` on its Iterations, and the two Depth_Normal terms from the Depth_Normal_Start; each weight of 0 turns its term off (13.9, 13.10, 13.14). |
-| `tests/test_train_settings.py` | The real config's `[train]` has exactly the 50 Shared_Settings and 3 Preset_Settings, the 15 new ones at Req 14.1's values (14.1, 18.10). Each new key's kinds refused with the message (14.2). |
+| `tests/test_train_prior_views.py` | Property 5. `brightness` of known colours against `cv2.cvtColor` (11.1). `brightness_gradient` of a ramp, a step and a 1 × 1 image, with the border repeated (11.2). `plain_pixels` at the cutoff itself is false and just below true (11.3). `brightness_edges` of a ramp is |across| + |down|, half at the border, and `edge_weight` is 1 on a plain pixel and exp(−falloff × edges) elsewhere; with the real settings the Depth_Weight is w at Iteration 0 and keeps 0.1 on a plain pixel at the last (11.5). `prior_taps` from 2 to 4, 3 to 7 and 4 to 4 against an oracle with `Fraction`s (10.6). `upscale` of a constant gives the constant, of a ramp the stored value under each centre and of a step no value in between. `prior_pixel_mask` at a mask's edge leaves out exactly the pixels whose centre is over a false stored pixel, and leaves out every Masked_Pixel (10.7). |
+| `tests/test_train_backproject.py` | Property 6. `back_project_budget` gives 333,333 for `fast` and `default` and 500,000 for `quality`, and 0 with `backproject_max` 0 (A7), and the real choice keys are 96, 4, 20, 2, 0.03 and 1000. `spread_views` keeps every view up to the most and else the one under each part's centre, and a property: distinct, increasing, the right count, each view holding its part's centre and every gap ⌊n / most⌋ or ⌈n / most⌉ (12.1, 12.11). `grid_axis` from 0. `seen_points` projects at the full size and leaves out a point behind the camera. `near_points` on a hand-built grid, and a property: exactly the brute-force distance to every point, points on grid pixels and far outside the image included (12.1, 12.11). `depth_agrees` within 3 % and not past it, behind the camera, outside the image or on a pixel with no Prior. `nearest_views` with a tie and one view. `thinned` by hand and a property: the first point of each cube, one per cube (12.2, 12.11). `draw_candidates` gives the same draw for the same seed, distinct numbers, and every candidate when there are fewer than the budget (12.2). `start_points` with no Prior_Set equals `choose_points` (12.8); with one, on a plane seen by three Prior_Views and one view with none, listed out of name order, it gives the 18 Candidate_Points listed by hand, each at its stored pixel's centre and depth with the colour of the training pixel under it, Sparse_Points first and at most `max_splats` − B of them, and the budget's ordered subset; `backproject_views` 2 skips the middle view; a larger clearance, a stride of 2 and a coarse cube each leave out what they should; and one Prior_View alone starts none (12.1–12.6). |
+| `tests/test_train_schedules.py` | Property 7. `depth_schedule` gives 1.0 at Iteration 0 and 0.01 at the last for each real Preset, and 0.1 halfway (11.4, 11.6). `depth_normal_start` gives 1,633, 3,500 and 7,000 (13.11). `normal_on` at 2,999, 3,000, 3,003 and 3,004 (13.6). `active_terms` with a Prior_Set: a view with no Prior gets only the five terms (13.12); a Prior_View gets `depth` and `flatten` from 0, `normal` on its Iterations, `depth_normal` from the Depth_Normal_Start and `normal_consistency` on `normal`'s Iterations from there; each weight of 0 turns its term off (13.9, 13.10, 13.14). |
+| `tests/test_train_settings.py` | The real config's `[train]` has exactly the 57 Shared_Settings and 3 Preset_Settings, the 15 new ones left at Req 14.1's values and the six of the Back_Projected_Splats' choice after them (14.1, 18.10). Each new key's kinds refused with the message (14.2). |
 | `tests/test_train_step.py` | With `FakeGpu` (18.5): a run with a Prior_Set from the plane scene gives the Trainer a Scene whose Prior_Views hold their Priors and gradients and whose taps match the Prior_Size, Start_Splats with the Back_Projected_Splats after the Sparse_Points, and the counts `prior_images` and `backprojected_splats` (10.1, 10.8, 12.5, 14.4). A broken `depth.json` and a Prior_File for an earlier camera solve, a changed pose, each give the Req 10.3 warning and a Scene with no priors (10.3, A9). A run with no `work/depth/` gives exactly the splat-training counts, timings and warnings, with the 53 settings (10.2, 14.3). More Sparse_Points than the budget leaves gives the Req 12.7 warning (12.7). |
 | `tests/test_frames_step.py` | The real Step_List run of Req 18.12, with the Frames_Step's stand-in tools (1.10, 18.12). |
 | `tests/test_train_gpu_api.py` | `non_finite_message` with the ten terms and the total (13.16). |

@@ -83,12 +83,16 @@ class OptionKey:
 class CamerasSettings:
     """The checked settings of [cameras] and its Preset table, each value as Config gave it."""
 
-    camera_model: str  # the Camera_Model, "RADIAL" or "RADIAL_FISHEYE", also in options (D19)
+    # the Camera_Model, "OPENCV", "RADIAL" or "RADIAL_FISHEYE", also in options (D19, D22)
+    camera_model: str
     fisheye_fov_degrees: float  # the field of view the Fisheye_Start works from (O2)
     near_overlap: int  # the Preset_Setting, from [cameras.<preset>], for the Near_Match_Run
     far_overlap: int  # --SequentialMatching.overlap of the Far_Match_Run (O4)
     min_placed_frames: int  # the Placed_Check's fewest Placed_Frames (D9)
     min_placed_share: float  # the Placed_Check's smallest share of the Picks (D9)
+    focal_second_pass: bool  # whether the Second_Pass runs after a Global_Run that passed (D23)
+    # the fewest points two Placed_Frames share to be joined in a Largest_Group (D24)
+    group_min_shared_points: int
     level: LevelSettings  # up_agreement, heading_min_degrees, the two axis point shares
     min_highest_ray_degrees: float  # the minimum upward coverage before a warning
     timeouts: Mapping[str, float]  # each COLMAP command's Time_Limit in seconds, by command
@@ -159,7 +163,8 @@ _FEATURE_EXTRACTOR = (
      _names("l1_root", "l2")),
     # The one Option_Key whose key breaks the naming rule, and whose value isn't options.md's
     # (Req 12.2, 12.3).
-    ("camera_model", "--ImageReader.camera_model", _names("RADIAL", "RADIAL_FISHEYE")),
+    ("camera_model", "--ImageReader.camera_model",
+     _names("OPENCV", "RADIAL", "RADIAL_FISHEYE")),
     ("image_reader_existing_camera_id", "--ImageReader.existing_camera_id",
      _WHOLE_MINUS_ONE_OR_ABOVE_ZERO),
     ("image_reader_default_focal_length_factor", "--ImageReader.default_focal_length_factor",
@@ -405,6 +410,8 @@ _SHARED: dict[str, Range] = {
     "far_overlap": _WHOLE_ABOVE_ZERO,
     "min_placed_frames": _WHOLE_ABOVE_ZERO,
     "min_placed_share": _ZERO_TO_ONE,
+    "focal_second_pass": _BOOL,
+    "group_min_shared_points": _WHOLE_ABOVE_ZERO,
     "up_agreement": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_eigen_share": _ABOVE_ZERO_TO_ONE,
     "axis_point_min_front_share": _ZERO_TO_ONE,
@@ -459,6 +466,8 @@ def read_settings(settings: Mapping[str, Any], section: str, preset: str) -> Cam
         far_overlap=values["far_overlap"],
         min_placed_frames=values["min_placed_frames"],
         min_placed_share=values["min_placed_share"],
+        focal_second_pass=values["focal_second_pass"],
+        group_min_shared_points=values["group_min_shared_points"],
         level=_level(values),
         min_highest_ray_degrees=values["min_highest_ray_degrees"],
         timeouts={command: values[key] for command, key in TIMEOUT_KEYS.items()},

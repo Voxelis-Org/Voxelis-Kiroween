@@ -135,6 +135,7 @@ class TrainSettings:
     seed: int
     sh_degree_interval: int
     scene_extent_factor: float
+    stray_camera_factor: float
     near_plane_factor: float
     start_opacity: float
     start_scale_factor: float
@@ -179,7 +180,7 @@ It's built like the Frames_Step's: a `_Kind` per kind of value, a dict of every 
 | whole number above 0 | `long_edge`, `sh_degree_interval`, `start_scale_neighbours`, `neighbour_chunk_pairs`, `refine_every`, `min_vcpus`, `min_memory_gb`, `steps`, `max_splats`, `min_gpu_memory_gb` |
 | whole number of 0 or more | `seed`, `refine_start_step`, `refine_stop_step` |
 | whole number from 1 to 255 | `mask_threshold` |
-| number above 0 | `scene_extent_factor`, `near_plane_factor`, `start_scale_factor`, `means_lr`, `scales_lr`, `quats_lr`, `opacities_lr`, `sh_dc_lr`, `sh_rest_lr`, `adam_eps`, `exposure_lr`, `erank_epsilon` |
+| number above 0 | `scene_extent_factor`, `stray_camera_factor`, `near_plane_factor`, `start_scale_factor`, `means_lr`, `scales_lr`, `quats_lr`, `opacities_lr`, `sh_dc_lr`, `sh_rest_lr`, `adam_eps`, `exposure_lr`, `erank_epsilon` |
 | number of 0 or more | `l1_weight`, `ssim_weight`, `opacity_reg`, `scale_reg`, `erank_reg`, `clean_reserve_minutes`, `save_margin_minutes` |
 | number above 0 and below 1 | `start_opacity` |
 | number above 0 and at most 1 | `means_lr_final`, `gpu_memory_slack` |
@@ -273,7 +274,8 @@ def training_size(width: int, height: int, long_edge: int) -> tuple[int, int]
 def scaled_intrinsics(camera: Camera, width: int, height: int) -> np.ndarray
 def world_to_camera(quaternion: np.ndarray, translation: np.ndarray) -> np.ndarray
 def camera_centres(world_to_cameras: np.ndarray) -> np.ndarray
-def scene_extent(centres: np.ndarray, factor: float) -> float
+def scene_extent(centres: np.ndarray, factor: float, stray_factor: float) -> float
+def kept_centres(centres: np.ndarray, stray_factor: float) -> np.ndarray
 def median_scene_depth(world_to_cameras: np.ndarray, points: np.ndarray) -> float
 def keep_mask(grey: np.ndarray, width: int, height: int, threshold: int) -> np.ndarray
 def build_scene(model: SparseModel, pixels: Sequence[ImagePixels], width: int, height: int,
@@ -283,7 +285,7 @@ def build_scene(model: SparseModel, pixels: Sequence[ImagePixels], width: int, h
 - **`training_size`** (Req 3.1) gives `(width, height)` when the longer edge is at most `long_edge`. Otherwise each edge becomes `max(1, (2·v·long_edge + L) // (2·L))` for its length v and the longer length L, which is v × `long_edge` / L rounded half up in integers, so the longer edge is exactly `long_edge`.
 - **`scaled_intrinsics`** (Req 3.3) is `[[fx·sx, 0, cx·sx], [0, fy·sy, cy·sy], [0, 0, 1]]` with sx = w / camera width and sy = h / camera height.
 - **`world_to_camera`** (Req 3.5) divides the quaternion by its largest absolute value, then scales it to length 1, and builds R from it with the standard formula for (w, x, y, z), as COLMAP does, then `[[R, t], [0, 0, 0, 1]]`.
-- **`camera_centres`** gives −Rᵀt for each matrix, and **`scene_extent`** (Req 3.6, 3.7) `factor × max ‖centre − mean‖`, refusing a largest distance of 0 with the Req 3.7 message.
+- **`camera_centres`** gives −Rᵀt for each matrix, and **`scene_extent`** (Req 3.6, 3.7) `factor × max ‖centre − mean‖` over the centres that `kept_centres` keeps, refusing a largest distance of 0 with the Req 3.7 message. **`kept_centres`** takes each centre's distance d from the Median_Centre, `numpy.median` of each axis. When the median m of the d is above 0, it keeps the centres with d ≤ `stray_factor` × m. It keeps every centre when m is 0 or when that would keep none.
 - **`median_scene_depth`** (Req 3.8, 3.9) loops over the cameras, one at a time so no `(V, P)` array is made: z = (R p + t)_z for every point, the median of the z above 0, and the median over the cameras that had any. With none, it refuses with the Req 3.9 message. Both medians are `numpy.median`.
 - **`keep_mask`** (Req 3.4) scales the grey Mask_File with the integer index maps of the decisions table, then gives `scaled >= threshold`. A Masked_Pixel is `False`.
 - **`build_scene`** makes each `TrainingView` from the model's image and its `ImagePixels`, with one shared `scaled_intrinsics` copy per view, then the extent, the median depth and `near_plane = near_plane_factor × median_depth` (Req 3.8, 3.10).
@@ -519,13 +521,13 @@ It imports `torch`, `gsplat` for `__version__`, `from gsplat import MCMCStrategy
 8. **The loop.** `erank_from = erank_start(settings.steps, settings.erank_start_fraction)`, and for `i, index in zip(range(settings.steps), image_order(V, settings.seed))` (Req 4.11):
    1. `if should_stop(utc_now(), stop): break`, before anything else, so no Iteration starts at or after the Stop_Time (Req 7.6). The rates and the Erank_Start stay planned from `settings.steps` (Req 7.10).
    2. **Render.** `rasterization(means=params["means"], quats=params["quats"], scales=torch.exp(params["scales"]), opacities=torch.sigmoid(params["opacities"]), colors=torch.cat([params["sh0"], params["shN"]], 1), viewmats=view.viewmat, Ks=view.intrinsics, width=scene.width, height=scene.height, near_plane=scene.near_plane, sh_degree=sh_degree(i, settings.sh_degree_interval), packed=False, rasterize_mode="classic")`, with no `backgrounds`, so an empty pixel is black (Req 4.1). The render is `colors[0]`, `[H, W, 3]`, and `info` is kept for the strategy.
-   3. **Exposure.** `fix = exposure[view.index]`, and `corrected = render @ fix[:, :3].T + fix[:, 3]`, A·c + b at every pixel (Req 6.2).
+   3. **Exposure.** `fix = exposure[view.index]`, and `corrected = (render @ fix[:, :3].T + fix[:, 3]).clamp(0, 1)`, A·c + b at every pixel, clamped to 0–1 (Req 6.2).
    4. **Loss.** `target = view.pixels.float() / 255`. Each row of `_TERMS`, a table of (name, weight setting, function), gives one Loss_Term: `l1`, `ssim`, `opacity_reg`, `scale_reg` and `erank`. A term whose weight is 0, or `erank` before `erank_from`, isn't worked out and counts as 0, so a term that's off can't make the loss non-finite (Req 5.7, 9.7). `loss = Σ weight × term` (Req 5.1). A depth prior adds a row (Req 5.10).
    5. `loss.backward()`. When every weight is 0 the loss has no gradient, so the call is skipped and the optimisers step with no gradients, which leaves the splats as they are. gsplat's example calls `strategy.step_pre_backward()` before the loss, and MCMC's is the base class's, which does nothing, so the Trainer leaves it out.
    6. **Finite check.** `values = torch.stack([*terms.values(), loss]).tolist()`, and when `values[-1]` isn't finite, `raise NonFiniteLoss(non_finite_message(i, ...))` (Req 4.16, A7).
    7. **Optimiser steps.** `step()` then `zero_grad(set_to_none=True)` on each of the six optimisers and the exposure optimiser.
    8. **Means_LR.** `optimizers["means"].param_groups[0]["lr"] = rates[i + 1]`.
-   9. **Strategy.** `strategy.step_post_backward(params=params, optimizers=optimizers, state=state, step=i, info=info, lr=rates[i + 1])`, the rate just set, as gsplat's example passes `schedulers[0].get_last_lr()[0]` (Req 4.10).
+   9. **Strategy.** `strategy.step_post_backward(params=params, optimizers=optimizers, state=state, step=i, info=info, lr=mcmc_noise_lr(rates[i + 1], scene.extent))`, the rate just set over the Scene_Extent squared, where gsplat's example passes `schedulers[0].get_last_lr()[0]` in its normalised world (Req 4.10). `schedules.mcmc_noise_lr(means_lr, extent)` is `means_lr / extent**2`: MCMC's noise is the covariance times `lr`, and in the camera solve's units the Means_LR is Scene_Extent times larger and the covariances Scene_Extent² larger than in gsplat's normalised world, so the rate itself made the noise Scene_Extent² too strong.
 9. **Back to the CPU.** The parameters, read through `params[...]` because the strategy swaps them, become a float32 `Splats` (`sh0` reshaped to `[N, 3]`), the exposure a `(V, 3, 4)` array, and the result holds `steps_run` and `sh_degree(steps_run − 1, ...)`, or 0 when none ran.
 
 The whole of `train`, the upload included, sits in one `try` that turns `torch.cuda.OutOfMemoryError` into `GpuOutOfMemory(i)`, with i the Iteration being run, or `None` before the first one (Req 2.12).
@@ -537,8 +539,8 @@ The five term functions, each a few lines, take the Iteration's corrected render
 | `l1` | `diff = (corrected − target).abs()`, its mean over all pixels and channels, or with a mask, `(diff × keep[..., None]).sum() / (3 × keep_count)`, the mean over the kept pixels' 3 channels. |
 | `ssim` | Both images as `[1, 3, H, W]`, each multiplied by the keep mask when there is one, so a Masked_Pixel is 0 in both. `ssim_map = FusedSSIMMap.apply(C1, C2, img1.contiguous(), img2.contiguous(), "same", True)` with `C1 = 0.01 ** 2` and `C2 = 0.03 ** 2`, the constants `fused_ssim` passes. The term is 1 − the map's mean over the kept pixels and the 3 channels, worked out like `l1`'s. Only `img1`, the render, gets a gradient. |
 | `opacity_reg` | `torch.sigmoid(params["opacities"]).mean()`. |
-| `scale_reg` | `(torch.exp(params["scales"]) / extent).mean()`, each scale divided by the Scene_Extent (D7). |
-| `erank` | `log_q = torch.log_softmax(2 × params["scales"], -1)`, `erank = exp(−(log_q.exp() × log_q).sum(-1))`, then the mean over splats of `clamp(−log(erank − 1 + erank_epsilon), min=0) + exp(params["scales"]).min(-1).values / extent` (D3, D7). The entropy is 0 or more, so `erank − 1 + erank_epsilon` is at least `erank_epsilon` and its log is finite. Written fresh from D3's formula. |
+| `scale_reg` | `torch.exp(params["scales"]).mean()`, in the camera solve's own units, as gsplat's example and the reference run of IMG_0653 take it. Until December 2026 each scale was divided by the Scene_Extent (D7). |
+| `erank` | `log_q = torch.log_softmax(2 × params["scales"], -1)`, `erank = exp(−(log_q.exp() × log_q).sum(-1))`, then the mean over splats of `clamp(−log(erank − 1 + erank_epsilon), min=0)` (D3, D7), with no smallest-scale part since December 2026. The entropy is 0 or more, so `erank − 1 + erank_epsilon` is at least `erank_epsilon` and its log is finite. Written fresh from D3's formula. |
 
 An Iteration on one 1600 × 900 image holds the uint8 image, its float32 copy and the render, about 39 MB, on top of the splats, MCMC's state and the 2.3 GB of uploaded views.
 
@@ -740,6 +742,8 @@ seed = 42
 sh_degree_interval = 1000
 # The scene's size is this times the cameras' largest distance from their mean position.
 scene_extent_factor = 1.1
+# A camera farther from the cameras' median position than this times their median distance from it is a stray, left out of the scene's size.
+stray_camera_factor = 5
 # The renderer leaves out splats nearer a camera than this times the points' median depth.
 near_plane_factor = 0.03
 # Opacity every splat starts at, above 0 and below 1.
@@ -812,8 +816,8 @@ min_gpu_memory_gb = 24
 [train.default]
 # Iterations the step trains for.
 steps = 15000
-# Most splats the step trains, MCMC's cap.
-max_splats = 2000000
+# Most splats the step trains, MCMC's cap. 1M drew as well as 2M, faster (see requirements 9.3).
+max_splats = 1000000
 # Least GPU memory the job's machine needs for this step, in GB. The step checks it.
 min_gpu_memory_gb = 24
 
@@ -1052,10 +1056,10 @@ All tests run with `uv run pytest` on the CPU, with no GPU, no network and no AW
 | File | What it tests |
 |---|---|
 | `tests/test_train_settings.py` | The real config, read by path, has `[train]` with exactly the 35 Shared_Settings and values of Req 9.2 and the three Preset tables of Req 9.3, each key in one place (9.1–9.4, 14.9). `read_settings` keeps whole numbers as ints and others as floats. Every key with a value outside its kind, and a bool, gives a message naming the key, its table and what it must be (9.7). `max_splats` of 3 with 3 neighbours names both settings (9.8). A missing key gives the Step_Runner's message (9.6). `set_train` changes one shared key and one Preset's key for one test (9.15). With the real Config and the real Step_List, `select_candidates` keeps every type on each Preset's Fallback_List, using the Start_Command's own `step_needs_over` (9.9, 14.9). |
-| `tests/test_train_schedules.py` | Properties 3 and 4. `sh_degree` at 0, 999, 1,000, 3,000 and 10⁶ (4.6). `refine_stop` gives 6,300, 13,500 and 25,000 and `erank_start` 1,633, 3,500 and 7,000 for the real Presets (4.8, 5.7). `refine_iterations` for the A11 numbers is `[20]` (12.6). `image_order` gives each pass as a permutation of every index, passes that differ, and the same order again for the same seed (4.11). |
+| `tests/test_train_schedules.py` | Properties 3 and 4. `sh_degree` at 0, 999, 1,000, 3,000 and 10⁶ (4.6). `mcmc_noise_lr` is the Means_LR over the Scene_Extent squared, and a property: for any rate, extent and factor, a covariance in scene units times it grows by the factor when the scene does, as a position does (4.10). `refine_stop` gives 6,300, 13,500 and 25,000 and `erank_start` 1,633, 3,500 and 7,000 for the real Presets (4.8, 5.7). `refine_iterations` for the A11 numbers is `[20]` (12.6). `image_order` gives each pass as a permutation of every index, passes that differ, and the same order again for the same seed (4.11). |
 | `tests/test_train_deadline.py` | `read_cap_deadline` gives `None` when the variable isn't set (7.2), reads `2026-11-21T14:25:30Z` and `2026-11-21T14:25:30.123456+00:00` as the same instant give or take the microseconds, and turns `+05:30` into UTC (7.4). An empty value, `"soon"` and `2026-11-21T14:25:30` with no offset are refused with the variable, the value and the example (7.3). `stop_time` is 15 minutes before 14:25:30 with the real numbers (7.5). `should_stop` is false a microsecond before the Stop_Time, true at it and after it, and false with no Stop_Time (7.6, 7.11). `CAP_DEADLINE_ENV` equals `cloud.runner.CAP_DEADLINE_ENV` and `cloud.userdata.CAP_DEADLINE_ENV`. |
 | `tests/test_train_colmap.py` | Property 1. Each refusal of Req 1.7 to 1.11, with its file and what it names: 0 and 2 cameras, model ids 0 and 4, a file cut short inside each kind of record, one trailing byte, a count of 2⁶⁰ that returns at once, a name with no NUL, width 0, fx of −1, a NaN translation, an all-zero quaternion, no image, an image of camera 2, two images named `a.jpg`, and the names `x/y.jpg`, `a\b.jpg`, `c:.jpg`, `.jpg`, `a.JPG` and bytes that aren't UTF-8. `rigs.bin` and `frames.bin` holding junk change nothing (1.6). |
-| `tests/test_train_scene.py` | `training_size`: 3840 × 2160 gives 1600 × 900, 2001 × 1125 gives 1600 × 900, portrait 2160 × 3840 gives 900 × 1600, and 1600 × 900 and 64 × 48 stay (3.1). `scaled_intrinsics` at half size (3.3). `keep_mask` scales 4 × 4 to 2 × 2 and 3 × 3 to 2 × 2 at the pixel centres, checked against an oracle with `Fraction`s, and 127 is masked while 128 is kept (3.4). `world_to_camera` for the identity and for a turn about y, and the same matrix for a quaternion times 1e-300 and times 1e300; `camera_centres` gives −Rᵀt (3.5). `scene_extent` is 1.1 for four cameras on the unit circle and refuses identical cameras (3.6, 3.7). `median_scene_depth` leaves out a camera that faces away from every point, takes numpy's median, and refuses when no camera has a point in front (3.8, 3.9). `build_scene` gives one view per image in file order with the Near_Plane (3.10, 5.10). |
+| `tests/test_train_scene.py` | `training_size`: 3840 × 2160 gives 1600 × 900, 2001 × 1125 gives 1600 × 900, portrait 2160 × 3840 gives 900 × 1600, and 1600 × 900 and 64 × 48 stay (3.1). `scaled_intrinsics` at half size (3.3). `keep_mask` scales 4 × 4 to 2 × 2 and 3 × 3 to 2 × 2 at the pixel centres, checked against an oracle with `Fraction`s, and 127 is masked while 128 is kept (3.4). `world_to_camera` for the identity and for a turn about y, and the same matrix for a quaternion times 1e-300 and times 1e300; `camera_centres` gives −Rᵀt (3.5). `scene_extent` is 1.1 for four cameras on the unit circle, and also with a fifth 189 away, which `kept_centres` leaves out. A centre at exactly 5 × the median distance is kept, every centre is kept when the median distance is 0 or when none would be left, and identical cameras are refused (3.6, 3.7). A property: one stray camera on the x axis 1,000 or more from a cluster gives the same Scene_Extent however far it sits (3.6). `median_scene_depth` leaves out a camera that faces away from every point, takes numpy's median, and refuses when no camera has a point in front (3.8, 3.9). `build_scene` gives one view per image in file order with the Near_Plane (3.10, 5.10). |
 | `tests/test_train_splats.py` | Properties 2 and 5. `choose_points` gives every point when they fit and, for 10 points with a budget of 4, the same 4 in file order for the same seed (3.11). `need_points` refuses 3 points with 3 neighbours and passes 4 (1.18). `log_start_distances` refuses an all-zero array (3.15). `start_splats` for one splat gives the colour, the zero `sh_rest`, the logit of 0.5, the identity rotation and the log scale worked out by hand (3.12). `mean_exposure` of two fixes is their element-wise mean (6.4). `drop_non_finite` (8.9, 14.1, D6): splats with no non-finite value all come back unchanged, with a count of 0; one NaN in one field, tried in each of the 59 fields in turn, drops that splat alone; +inf and −inf drop theirs; when every splat holds a non-finite value, 0 are kept and the count is all of them; the splats kept stay in their order; and a baked float64 value too big for float32 drops its splat. |
 | `tests/test_train_ply.py` | Properties 6 to 9. `splat_header(1)` is 1,472 bytes and `splat_header(3_000_000)` 1,478, with the exact lines of Req 8.3. A file's size is the header's plus 236 per splat. `check_ply` refuses a file of 0 splats, a `comment` line, a second element, `property double x`, two fields swapped, a size one byte short or long, and gives the counts per field for several NaNs (8.7). `write_ply` with a patched `Path.open` that raises ENOSPC names the file and the reason (8.10). A baked value too big for float32 becomes an infinity the check reports. |
 | `tests/test_train_files.py` | `check_inputs` refuses each of the four missing paths in turn and reads nothing (1.2). `read_views` on the default scene: RGB order from a JPEG of a known BGR colour, an image larger than `long_edge` scaled with `INTER_AREA`, a keep mask only for the image with a mask, junk files in `images/` and `masks/` never opened (1.12–1.17, 3.2). Each refusal: a missing image file, junk bytes as a JPEG, a JPEG one pixel wider, a mask of another size, a mask that masks every pixel (1.12, 1.13, 1.16). `move_into_out` and `write_record` turn an `OSError` into the Req 8.10 failure. `train_record` passes `check_json_value` with and without a deadline (10.7). |
