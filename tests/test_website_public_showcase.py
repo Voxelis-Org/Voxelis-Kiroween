@@ -188,6 +188,16 @@ def test_the_viewer_files_and_wisps_lines_are_public_only_beside_a_shown_entry(d
     assert module["statusCode"] == 200 and module["headers"]["Cache-Control"] == "public, max-age=3600"
     lines = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/lines.json")
     assert lines["statusCode"] == 200 and lines["headers"]["Content-Type"] == "application/json"
+    # The game's three sound effects and their licence are served beside a shown entry.
+    from app.handler import load_static
+    from tests.website_helpers import REPO_ROOT
+    bundle = load_static(REPO_ROOT)
+    for name in ("laser-3.wav", "explode-3.wav", "collect-3.wav", "SFX-LICENSE.txt"):
+        deps.static[f"/viewer/audio/{name}"] = bundle[f"/viewer/audio/{name}"]
+        answer = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/{name}")
+        assert answer["statusCode"] == 200, name
+    wav = call(deps, "GET", f"/showcase/{JOB_ID}/viewer/audio/laser-3.wav")
+    assert wav["headers"]["Content-Type"] == "audio/wav"
     # There's no voice: no clip is served, even one put in the bundle.
     deps.static["/viewer/audio/intro_1.mp3"] = b"ID3" + b"\x00" * 2000
     for bad in ("audio/../handler.py", "audio/intro_1.mp3", "audio/missing.mp3", "README.md",

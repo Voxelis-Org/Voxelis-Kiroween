@@ -107,10 +107,13 @@ def test_the_landing_page_has_no_inline_script_or_style_and_respects_reduced_mot
     assert 'name="viewport" content="width=device-width, initial-scale=1' in INDEX
 
 
-def test_the_game_data_and_wisps_lines_are_staged_with_no_voice_clips() -> None:
+def test_the_game_data_wisps_lines_and_sound_effects_are_staged_with_no_voice_clips() -> None:
     assert 'cp app/viewer/game/*.json "$out/viewer/game/"' in STAGE
-    assert 'cp app/viewer/audio/lines.json "$out/viewer/audio/"' in STAGE
+    assert ('cp app/viewer/audio/lines.json app/viewer/audio/*.wav app/viewer/audio/SFX-LICENSE.txt '
+            '"$out/viewer/audio/"') in STAGE
     assert '.mp3' not in STAGE and not list((VIEWER / "audio").glob("*.mp3"))
+    assert sorted(path.name for path in (VIEWER / "audio").glob("*.wav")) == [
+        "collect-3.wav", "explode-3.wav", "laser-3.wav"]
     demo = (SITE / "demo.js").read_text(encoding="utf-8")
     assert "'/viewer/game/lantern-room.json'" in demo and (VIEWER / "game" / "lantern-room.json").is_file()
 

@@ -688,7 +688,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
         slot.hop = { from: [...slot.home], start: now };
         slot.spot = next;
         slot.home = seat(spots[next], sizeOf(slot.kind));
-        sounds.throwSound();
+        sounds.hopSound();
     }
 
     // Where a slot's target is this frame, written into slot.pose: bobbing, swaying, hopping,
@@ -847,7 +847,7 @@ export function createPumpkinSmash({ app, container, canvas, view, place, path, 
     function grabBowl(index) {
         const amount = game.grabBowl(index);
         if (amount > 0) {
-            sounds.smashSound();
+            sounds.collectSound();
             launchSweets(bowlCentre(bowls[index]), bowlSize * 0.4, random, now, (at) => particles.spawn(at), 6, 10);
             showPop(`+${amount} candy corn`, true);
         }

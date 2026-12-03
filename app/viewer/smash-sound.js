@@ -1,22 +1,47 @@
-// Pumpkin smash's sounds, made with Web Audio in code and no audio files: a soft whoosh when a
-// candy corn is thrown, a squelchy splat with a few sparkly pings when a pumpkin bursts, a tinkle
-// of glass when a lantern breaks, and a bonk when a pumpkin catches you.
+// Pumpkin smash's sounds: three 8-bit sound files from Marcos Mendes's 8bit-SFX-Library (MIT,
+// audio/SFX-LICENSE.txt), unmodified, played through Web Audio. laser-3.wav is a candy corn's
+// throw, and quieter and higher a pumpkin's hop. explode-3.wav is a pumpkin bursting, higher a
+// lantern's glass and lower a catch. collect-3.wav is a candy bowl's refill.
 //
-// The audio context starts on the first sound, which always comes from a tap, a click or a key, so
-// browsers that only allow sound after the visitor does something let it play. Muting turns the
-// main volume down to nothing; it isn't saved.
+// The files load once, on the first wake(), the Play click, so a page loads none of them before a
+// game. A sound asked for before its file has arrived is skipped. The audio context starts on the
+// first sound, which always comes from a tap, a click or a key, so browsers that only allow sound
+// after the visitor does something let it play. Muting turns the main volume down to nothing; it
+// isn't saved.
 
 const VOLUME = 0.6;
-const NOISE_SECONDS = 0.5;
-// The pings' notes, in hertz: a G, a C and an E two octaves up, for a cheerful sparkle.
-const PINGS = [1568, 2093, 2637];
+// The files, in audio/ beside this module, each named in full so the website's file list can be
+// checked against them.
+export const SOUND_FILES = Object.freeze({
+    laser: new URL('./audio/laser-3.wav', import.meta.url).href,
+    explode: new URL('./audio/explode-3.wav', import.meta.url).href,
+    collect: new URL('./audio/collect-3.wav', import.meta.url).href,
+});
+// Each sound: its file, how fast it plays (1 is as recorded, 2 an octave up) and how loud.
+export const SOUNDS = Object.freeze({
+    throw: Object.freeze({ file: 'laser', rate: 1, gain: 0.5 }),
+    hop: Object.freeze({ file: 'laser', rate: 1.5, gain: 0.2 }),
+    smash: Object.freeze({ file: 'explode', rate: 1, gain: 0.8 }),
+    lantern: Object.freeze({ file: 'explode', rate: 1.6, gain: 0.6 }),
+    caught: Object.freeze({ file: 'explode', rate: 0.6, gain: 0.6 }),
+    collect: Object.freeze({ file: 'collect', rate: 1, gain: 0.6 }),
+});
 
-export function createSounds() {
-    const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
+// options, for the tests: Context, the AudioContext class, fetchFile(url), which gives the file's
+// bytes as an ArrayBuffer, and files, SOUND_FILES's addresses.
+export function createSounds({ Context = globalThis.AudioContext ?? globalThis.webkitAudioContext,
+    fetchFile = (url) => fetch(url).then((answer) => (answer.ok ? answer.arrayBuffer() : Promise.reject(new Error(`${answer.status}`)))),
+    files = SOUND_FILES } = {}) {
     let context = null;
     let main = null;
-    let noise = null;
     let muted = false;
+    const buffers = {};
+
+    // decodeAudioData's callback form, which older Safari needs.
+    const decode = (bytes) => new Promise((resolve, reject) => {
+        const promise = context.decodeAudioData(bytes, resolve, reject);
+        promise?.then?.(resolve, reject);
+    });
 
     const ready = () => {
         if (!Context) {
@@ -27,11 +52,10 @@ export function createSounds() {
             main = context.createGain();
             main.gain.value = muted ? 0 : VOLUME;
             main.connect(context.destination);
-            // Half a second of white noise, made once and played through filters.
-            noise = context.createBuffer(1, Math.ceil(context.sampleRate * NOISE_SECONDS), context.sampleRate);
-            const samples = noise.getChannelData(0);
-            for (let i = 0; i < samples.length; i++) {
-                samples[i] = Math.random() * 2 - 1;
+            for (const [key, url] of Object.entries(files)) {
+                fetchFile(url).then(decode).then((buffer) => {
+                    buffers[key] = buffer;
+                }, (error) => console.warn(`smash: the sound ${url.split('/').pop()} didn't load: ${error}`));
             }
         }
         if (context.state === 'suspended') {
@@ -40,37 +64,22 @@ export function createSounds() {
         return true;
     };
 
-    // A gain that rises to peak at start and dies away over seconds, into the main volume.
-    const envelope = (start, peak, seconds) => {
-        const gain = context.createGain();
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(peak, start + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
-        gain.connect(main);
-        return gain;
-    };
-
-    const noiseBurst = (start, seconds, type, from, to, q, peak) => {
+    const play = (name) => {
+        if (muted || !ready()) {
+            return;
+        }
+        const sound = SOUNDS[name];
+        const buffer = buffers[sound.file];
+        if (!buffer) {
+            return;
+        }
         const source = context.createBufferSource();
-        source.buffer = noise;
-        const filter = context.createBiquadFilter();
-        filter.type = type;
-        filter.Q.value = q;
-        filter.frequency.setValueAtTime(from, start);
-        filter.frequency.exponentialRampToValueAtTime(to, start + seconds);
-        source.connect(filter).connect(envelope(start, peak, seconds));
-        source.start(start);
-        source.stop(start + seconds + 0.02);
-    };
-
-    const tone = (start, seconds, type, from, to, peak) => {
-        const oscillator = context.createOscillator();
-        oscillator.type = type;
-        oscillator.frequency.setValueAtTime(from, start);
-        oscillator.frequency.exponentialRampToValueAtTime(to, start + seconds);
-        oscillator.connect(envelope(start, peak, seconds));
-        oscillator.start(start);
-        oscillator.stop(start + seconds + 0.02);
+        source.buffer = buffer;
+        source.playbackRate.value = sound.rate;
+        const gain = context.createGain();
+        gain.gain.value = sound.gain;
+        source.connect(gain).connect(main);
+        source.start();
     };
 
     return {
@@ -83,49 +92,16 @@ export function createSounds() {
                 main.gain.setTargetAtTime(muted ? 0 : VOLUME, context.currentTime, 0.02);
             }
         },
-        // Starts the audio context from a tap, a click or a key, before the first sound.
+        // Starts the audio context and loads the files, from a tap, a click or a key.
         wake() {
             ready();
         },
-        // The throw: a whoosh of noise sweeping down, with a soft falling whistle.
-        throwSound() {
-            if (muted || !ready()) {
-                return;
-            }
-            const now = context.currentTime;
-            noiseBurst(now, 0.2, 'bandpass', 2600, 700, 1.4, 0.35);
-            tone(now, 0.16, 'sine', 900, 320, 0.08);
-        },
-        // The smash: a low thump, a wet crunch of noise, and three quick pings.
-        smashSound() {
-            if (muted || !ready()) {
-                return;
-            }
-            const now = context.currentTime;
-            tone(now, 0.2, 'sine', 170, 55, 0.7);
-            noiseBurst(now, 0.28, 'lowpass', 2200, 260, 0.9, 0.55);
-            PINGS.forEach((note, i) => tone(now + 0.05 + i * 0.055, 0.25, 'triangle', note, note * 0.98, 0.06));
-        },
-        // A broken lantern: a tinkle of glass, three falling notes and a low buzz for the lost points.
-        lanternSound() {
-            if (muted || !ready()) {
-                return;
-            }
-            const now = context.currentTime;
-            noiseBurst(now, 0.35, 'highpass', 5200, 2600, 0.7, 0.4);
-            [2637, 1976, 1568].forEach((note, i) => tone(now + i * 0.07, 0.18, 'triangle', note, note * 0.97, 0.07));
-            tone(now + 0.05, 0.3, 'sawtooth', 140, 90, 0.12);
-        },
-        // Caught by a pumpkin: a soft, low bonk that wobbles down.
-        caughtSound() {
-            if (muted || !ready()) {
-                return;
-            }
-            const now = context.currentTime;
-            tone(now, 0.32, 'sine', 300, 70, 0.6);
-            tone(now + 0.03, 0.22, 'square', 120, 60, 0.08);
-            noiseBurst(now, 0.18, 'lowpass', 900, 200, 0.8, 0.3);
-        },
+        throwSound: () => play('throw'),
+        hopSound: () => play('hop'),
+        smashSound: () => play('smash'),
+        lanternSound: () => play('lantern'),
+        caughtSound: () => play('caught'),
+        collectSound: () => play('collect'),
         destroy() {
             context?.close().catch(() => {});
             context = null;

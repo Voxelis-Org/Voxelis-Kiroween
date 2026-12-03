@@ -74,7 +74,7 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON}
+                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav"}
 OPEN_STATIC = {
     "/static/style.css": "style.css",
     "/static/public.js": "public.js",
@@ -87,6 +87,7 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "smash-place.js", "smash-meshes.js", "smash-sound.js", "smash-physics.js",
                 "smash-human.js", "smash.css", "smash-rules.js", "smash-layout.js", "smash-story.js",
                 "game/rounds.json", "game/lantern-room.json", "audio/lines.json",
+                "audio/laser-3.wav", "audio/explode-3.wav", "audio/collect-3.wav", "audio/SFX-LICENSE.txt",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
                 "modes.js", "stops.js",
                 "wisp.svg",

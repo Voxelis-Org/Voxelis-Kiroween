@@ -37,7 +37,7 @@ STATIC = ROOT / "app" / "static"
 ENTRY = "/showcase/local"
 TYPES = {".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml",
-         ".ico": "image/x-icon", ".mp3": "audio/mpeg", ".txt": "text/plain; charset=utf-8",
+         ".ico": "image/x-icon", ".wav": "audio/wav", ".txt": "text/plain; charset=utf-8",
          ".sog": "application/octet-stream", ".ply": "application/octet-stream"}
 # The website's policy for a public viewer page, with no bucket: everything comes from here.
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "

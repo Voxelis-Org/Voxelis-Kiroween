@@ -53,4 +53,4 @@ The first three commands print an estimate and require `APPROVED_SPEND=1` on the
 
 Voxelis is released under the [MIT License](LICENSE).
 
-Pumpkin smash has no recorded voice: Wisp's lines are words on screen, and its sounds are made in code with Web Audio.
+Pumpkin smash has no recorded voice: Wisp's lines are words on screen. Its sound effects are three MIT-licensed 8-bit sounds from Marcos Mendes's [8bit-SFX-Library](https://github.com/iamdevmarcos/8bit-SFX-Library).
