@@ -5,15 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#14101b">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Voxelis turns a phone video of a room into a 3D Gaussian splat you can walk through in a browser. Explore the Lantern Room and play Pumpkin smash with Wisp the ghost.">
+  <meta name="description" content="Voxelis turns a phone video of a room into a 3D Gaussian splat you can walk through in a browser. Explore the Showcase Room, filmed on a phone, and play Pumpkin smash with Wisp the ghost.">
   <meta property="og:title" content="Voxelis · Kiroween">
-  <meta property="og:description" content="Film a room on your phone, step back inside it in 3D. Explore the Lantern Room and play Pumpkin smash.">
-  <meta property="og:image" content="https://kiroween.voxelis.in/assets/lantern-room.webp">
+  <meta property="og:description" content="Film a room on your phone, step back inside it in 3D. Explore the Showcase Room and play Pumpkin smash.">
+  <meta property="og:image" content="https://kiroween.voxelis.in/assets/showcase-room.webp">
   <link rel="canonical" href="https://kiroween.voxelis.in/">
   <link rel="icon" type="image/svg+xml" href="/voxelis.svg">
   <link rel="icon" href="/favicon.ico" sizes="32x32">
   <link rel="stylesheet" href="/site.css">
-  <link rel="preload" as="image" href="/assets/lantern-room.webp" type="image/webp">
+  <link rel="preload" as="image" href="/assets/showcase-room.webp" type="image/webp">
   <script type="module" src="/demo.js"></script>
   <title>Voxelis · Kiroween</title>
 </head>
@@ -37,21 +37,21 @@
         <h1 id="intro">Film a room.<br><em>Step back inside.</em></h1>
         <p class="lede">Voxelis turns a phone video of a room into a 3D Gaussian splat you can walk through, share and play in, right in the browser.</p>
         <div class="actions">
-          <a class="button primary" href="#explore" data-open="explore">Explore the demo</a>
-          <a class="button pumpkin" href="#play" data-open="play"><span aria-hidden="true">🎃</span> Play Pumpkin smash</a>
+          <a class="button primary" href="https://splattr.voxelis.in/showcase/featured?mode=explore">Explore the room</a>
+          <a class="button pumpkin" href="https://splattr.voxelis.in/showcase/featured?mode=play"><span aria-hidden="true">🎃</span> Play Pumpkin smash</a>
           <a class="button secondary" href="/showcase">See the showcase</a>
           <a class="button secondary" href="/app">Make your own <span class="hint">sign in</span></a>
         </div>
-        <p class="note">The Lantern Room is a procedural demo scene, built in code. The scenes in the showcase come from real phone videos.</p>
+        <p class="note">The Showcase Room and every scene in the showcase come from real phone videos. The Lantern Room is a procedural demo scene, built in code, that opens right here: <a href="#explore" data-open="explore">explore it</a> or <a href="#play" data-open="play">play in it</a>.</p>
       </div>
       <figure id="demo" class="demo">
-        <a class="demo-stage" href="#explore" data-open="explore" aria-label="Explore the Lantern Room in 3D">
-          <img class="demo-poster" src="/assets/lantern-room.webp" width="1200" height="900" alt="A miniature room with purple brick walls, glowing pumpkins and a lit arched window">
+        <a class="demo-stage" href="https://splattr.voxelis.in/showcase/featured?mode=explore" aria-label="Explore the Showcase Room in 3D">
+          <img class="demo-poster" src="/assets/showcase-room.webp" width="1200" height="900" alt="A filmed bedroom with two beds, a folding table with a laptop, a chair with a backpack and a glass balcony door">
           <span class="demo-play" aria-hidden="true">▶</span>
         </a>
         <img class="wisp" src="/viewer/wisp.svg" width="120" height="150" alt="Wisp, a friendly ghost in an orange scarf">
         <figcaption>
-          <div><strong>The Lantern Room</strong><span>A procedural demo scene, not filmed</span></div>
+          <div><strong>The Showcase Room</strong><span>Filmed on a phone, in one video</span></div>
           <span class="caption-tag"><span aria-hidden="true">◈</span> 3D Gaussian splat</span>
         </figcaption>
       </figure>
@@ -62,9 +62,9 @@
       <img class="smash-wisp" src="/viewer/wisp.svg" width="96" height="120" alt="">
       <div>
         <h2 id="smash-title">Meet Wisp, and smash some pumpkins</h2>
-        <p>Wisp haunts the Lantern Room and hosts Pumpkin smash: three quick rounds of throwing candy corn at sneaky pumpkins. Hoppers, glowing lanterns that take two hits, and a rare golden one for bonus time. Smash fast for a combo.</p>
+        <p>Wisp haunts the Showcase Room and hosts Pumpkin smash: three quick rounds of throwing candy corn at pumpkins around the room. Hoppers, glowing lanterns that take two hits, and a rare golden one for bonus time. Smash fast for a combo.</p>
       </div>
-      <a class="button pumpkin" href="#play" data-open="play">Play now</a>
+      <a class="button pumpkin" href="https://splattr.voxelis.in/showcase/featured?mode=play">Play now</a>
     </section>
 
     <section id="how-it-works" class="workflow" aria-labelledby="workflow-title">
@@ -72,7 +72,7 @@
       <div class="steps">
         <article><span class="step-label">1 · Capture</span><h3>Walk through a room</h3><p>Film slowly with your phone, sweeping from different angles so nearby frames overlap.</p></article>
         <article><span class="step-label">2 · Reconstruct</span><h3>Build the scene</h3><p>Voxelis picks sharp frames, solves their camera poses, predicts depth, and trains a splat on an AWS GPU.</p></article>
-        <article><span class="step-label">3 · Explore</span><h3>Step back inside</h3><p>Walk the filmed path, look around freely, play in it, or share a finished room with one link.</p></article>
+        <article><span class="step-label">3 · Explore</span><h3>Step back inside</h3><p>Take the tour, look around freely, play in it, or share a finished room with one link.</p></article>
       </div>
     </section>
 

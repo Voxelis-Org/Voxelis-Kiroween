@@ -6,7 +6,7 @@ trap 'rm -rf "$out"' EXIT
 mkdir -p "$out/assets" "$out/viewer" "$repo/dist"
 cd "$repo"
 cp site/{index.html,404.html,site.css,demo.js} "$out/"
-cp site/assets/lantern-room.webp "$out/assets/"
+cp site/assets/lantern-room.webp site/assets/showcase-room.webp "$out/assets/"
 cp app/static/{voxelis.svg,favicon.ico} "$out/"
 cp deploy/cloudflare/{_headers,_redirects} "$out/"
 # Every viewer module, stylesheet and drawing, so whatever viewer.js imports is there, and

@@ -224,8 +224,16 @@ def test_featured_opens_the_featured_shown_entry(deps) -> None:
     put_entry(deps, shown=True, featured=True)
     answer = call(deps, "GET", "/showcase/featured")
     assert answer["statusCode"] == 302 and answer["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    # The public site's hero links here with the mode to open in, which goes along.
+    for mode in ("explore", "tour", "play"):
+        moved = call(deps, "GET", "/showcase/featured", query=f"mode={mode}")
+        assert moved["headers"]["Location"] == f"/showcase/{JOB_ID}?mode={mode}"
+    for odd in ("mode=evil", "mode=play%26x%3D1", "mode=https://example.org", "play"):
+        assert call(deps, "GET", "/showcase/featured", query=odd)["headers"]["Location"] == f"/showcase/{JOB_ID}"
     put_entry(deps, shown=False, featured=True)
     assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
+    assert call(deps, "GET", "/showcase/featured", query="mode=play")["headers"]["Location"] == f"{SITE}/#play"
+    assert call(deps, "GET", "/showcase/featured", query="mode=x")["headers"]["Location"] == f"{SITE}/#explore"
 
 
 def test_the_landing_page_has_the_featured_rooms_tour_and_game_as_two_buttons(deps) -> None:

@@ -65,6 +65,8 @@ UNAUTHORIZED = 401
 OWNERS_ONLY = "Only the showcase's owners can change it."
 # Where a public page sends people when the showcase has nothing to show yet.
 LANTERN_ROOM = "/#explore"
+# The stage's modes, which /showcase/featured passes on in ?mode= (app/viewer/modes.js).
+MODES = ("explore", "tour", "play")
 _GZIP_FLOOR = 1024
 _MS = 1000
 _MINUTE = 60
@@ -690,9 +692,15 @@ def showcase_list(ctx: Ctx) -> Response:
 
 
 def showcase_featured(ctx: Ctx) -> Response:
+    """The featured entry's page, or the Lantern Room when there's none, in the mode ?mode= asks
+    for. Any other ?mode= value is left out."""
     entry = featured_entry(ctx.deps.aws)
-    target = (f"/showcase/{entry.job_id}" if entry is not None
-              else ctx.deps.website.public_site + LANTERN_ROOM)
+    mode = ctx.request.query.get("mode")
+    mode = mode if mode in MODES else None
+    if entry is None:
+        target = ctx.deps.website.public_site + (f"/#{mode}" if mode else LANTERN_ROOM)
+    else:
+        target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode else "")
     return _found(target, "no-store")
 
 
