@@ -1,6 +1,7 @@
-// The Page_Script: the Start_Precheck, the part upload straight to storage, and the status
-// refresh on a Result_Page that's still starting or running, plus the small things that make the
-// pages nicer to use: the video drop zone, the upload percentage and the share link's Copy button.
+// The Page_Script: the Start_Precheck, the part upload straight to storage or a job from our
+// sample video, and the status refresh on a Result_Page that's still starting or running, plus the
+// small things that make the pages nicer to use: the start page's two choices, the video drop
+// zone, the upload percentage and the share link's Copy button.
 // On a phone the header's links scroll sideways, with no menu to open. Plain JavaScript, no build step, no inline handlers or styles. Every request
 // to the website carries the CSRF_Token in X-CSRF-Token.
 'use strict';
@@ -88,8 +89,18 @@
     return parts;
   }
 
+  // The video the Start button uses: 'sample' for our sample, else an upload.
+  function chosenSource(form) {
+    const source = form.querySelector('input[name="source"]:checked');
+    return source ? source.value : 'upload';
+  }
+
   async function start(form) {
     const button = document.getElementById('start');
+    if (chosenSource(form) === 'sample') {
+      await startSample(button);
+      return;
+    }
     const progress = document.getElementById('progress');
     const file = form.querySelector('#video').files[0];
     const chosen = form.querySelector('input[name="preset"]:checked');
@@ -125,9 +136,7 @@
       showMessage('Pick a preset first.', 'error');
       return;
     }
-    const start = document.getElementById('start');
     button.disabled = true;
-    if (start) start.disabled = true;
     try {
       showMessage('Starting a job with our sample video…');
       const job = await api('POST', '/api/jobs/sample', { preset: chosen.value });
@@ -135,8 +144,41 @@
     } catch (error) {
       showMessage(error instanceof Refusal ? error.message : 'Something went wrong. Try again.', 'error');
       button.disabled = false;
-      if (start) start.disabled = false;
     }
+  }
+
+  // The two choices at the top of the start page. A click anywhere on the sample's card picks it,
+  // choosing a file picks the upload, and the file is needed only while the upload is picked. The
+  // one Start button says which it will use.
+  function sources(form) {
+    const picks = form.querySelectorAll('input[name="source"]');
+    const video = document.getElementById('video');
+    const button = document.getElementById('start');
+    if (picks.length === 0 || !video || !button) return;
+    const pick = (value) => {
+      for (const input of picks) input.checked = input.value === value;
+      show();
+    };
+    const show = () => {
+      const sample = chosenSource(form) === 'sample';
+      video.required = !sample;
+      button.textContent = sample ? 'Start with our sample video' : 'Start';
+      for (const input of picks) {
+        const card = input.closest('.source');
+        if (card) card.classList.toggle('is-picked', input.checked);
+      }
+    };
+    for (const input of picks) input.addEventListener('change', show);
+    const card = form.querySelector('.source-sample');
+    if (card) {
+      card.addEventListener('click', (event) => {
+        if (!event.target.closest('a, input, label')) pick('sample');
+      });
+    }
+    video.addEventListener('change', () => {
+      if (video.files[0]) pick('upload');
+    });
+    show();
   }
 
   function refresh() {
@@ -188,14 +230,11 @@
   dropZone();
   const form = document.getElementById('start-form');
   if (form) {
+    sources(form);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       start(form);
     });
-  }
-  const sampleButton = document.getElementById('start-sample');
-  if (sampleButton) {
-    sampleButton.addEventListener('click', () => startSample(sampleButton));
   }
   const shareLink = document.getElementById('share-link');
   const copyShareLink = document.getElementById('copy-share-link');

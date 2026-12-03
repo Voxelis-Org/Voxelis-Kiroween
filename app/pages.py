@@ -190,9 +190,7 @@ _FEATURES = (("Walk through it", "A real 3D tour from your own video. Drag to lo
 _FAQ = (("How long does a tour take?",
          "About 30 to 95 minutes after the upload, depending on the quality you pick. You can fill "
          "in the listing while it runs, and the link shows the tour once it's ready."),
-        ("What should I film?",
-         "Walk slowly through every room in one take, with the lights on and the doors open. Keep "
-         "the phone at chest height and turn gently. Two to four minutes covers most flats."),
+        ("What should I film?", None),      # the filming advice, FILMING_LINE, as the start page gives it
         ("Who can see a listing?",
          "Only people who have its link. Listing pages aren't in search engines, and you can "
          "pause a listing at any time."),
@@ -232,7 +230,7 @@ def landing_page(entries: Sequence[tuple[str, str]],
                 '<a class="pill-link" href="/showcase"><span class="dot" aria-hidden="true"></span>'
                 f'See the showcase</a></div>{_featured_card(featured)}'
                 f'<ul class="tiles">{tiles}</ul></div></section>')
-    faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a)}</p></details>'
+    faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a or FILMING_LINE)}</p></details>'
                   for q, a in _FAQ)
     questions = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Questions.</h2>'
                  f'<p>The short answers.</p></div><div class="faq">{faq}</div></div></section>')
@@ -352,31 +350,60 @@ def job_list_page(views: Sequence[JobView], *, csrf: str, owner: bool = False) -
                   signed_in=True, current="/jobs", heading=False)
 
 
-_TIPS = ("Light every room and open the doors between them.",
-         "Walk slowly, at chest height, and turn gently: no quick pans.",
-         "Go through each room once, then on to the next, in one take.",
-         "Film the corners and the ceiling a little, not only straight ahead.",
-         "Two to four minutes covers most flats. MP4 or MOV, straight from the phone.")
+# How to film, in the order a person does it. Each tip agrees with docs/pipeline.md: the train
+# step fails when the camera never moved, the clean step drops what fewer than two frames see, the
+# camera solve asks for texture and overlap and warns when a video never looks up, the frames
+# step asks for slow, steady movement in good light, and every frame shares one lens.
+_TIPS = ("Walk through the place. Don't stand in one spot and turn: the camera has to move for "
+         "depth to be worked out.",
+         "Keep objects in view, and film each thing from two or three sides.",
+         "Avoid close-ups and frames that are all bare wall, floor or ceiling, but tilt up now "
+         "and then, so the ceiling isn't missing.",
+         "Move slowly and steadily at chest height, and turn gently.",
+         "One or two minutes per room is enough. End where you started.",
+         "Keep the lights on, use one lens for the whole video, and hold the phone sideways.",
+         "Keep people out of the frame, and cover screens and logos you don't want in the scene.")
+# The same advice in one line, for the start page's intro and the landing page's FAQ.
+FILMING_LINE = ("Walk through the place, slowly and steadily, and film each thing from two or "
+                "three sides: don't stand in one spot and turn. Keep the lights on, use one lens "
+                "and hold the phone sideways. One or two minutes per room is enough.")
 
 
-def _sample_panel() -> str:
-    """Our sample video, for a judge with no video of their own: its download, and a job from it
-    that the website copies inside storage, with the quality picked above."""
-    return ('<section class="sample panel" id="sample" aria-labelledby="sample-title">'
-            '<h2 id="sample-title">No video to hand?</h2>'
-            '<p>Try ours: a slow walk round one room, filmed on a phone, with no sound.</p>'
-            '<div class="sample-actions">'
-            '<a class="btn" id="download-sample" href="/start/sample">Download our sample video</a>'
-            '<button type="button" id="start-sample" class="btn btn-primary">'
-            'Start a job with our sample video</button></div>'
-            '<p class="muted small">The job uses the quality picked above, and nothing is uploaded '
-            'from this device.</p></section>')
+def _drop_zone() -> str:
+    return ('<div class="dropzone" id="dropzone">'
+            '<input id="video" name="video" type="file" '
+            'accept=".mp4,.mov,video/mp4,video/quicktime" required>'
+            '<span class="dropzone-icon" aria-hidden="true"></span>'
+            '<label for="video" class="dropzone-title">Drop your video here</label>'
+            '<span class="dropzone-hint">or tap to choose a file. MP4 or MOV.</span>'
+            '<span class="dropzone-file" id="video-name" aria-live="polite"></span></div>')
+
+
+def _sources(sample: bool) -> str:
+    """The video to use: an upload, and beside it our sample for someone with no video of their
+    own. The website copies the sample inside storage, so nothing uploads from the device."""
+    if not sample:
+        return ('<div class="sources"><div class="source source-upload">'
+                f'<p class="source-title">Upload your video</p>{_drop_zone()}</div></div>')
+    return ('<div class="sources two" role="radiogroup" aria-label="The video to use">'
+            '<div class="source source-upload"><label class="source-pick">'
+            '<input type="radio" name="source" value="upload" checked>'
+            f'<span class="source-title">Upload your video</span></label>{_drop_zone()}</div>'
+            '<div class="source source-sample" id="sample">'
+            '<span class="source-badge">No video? Start here</span>'
+            '<label class="source-pick"><input type="radio" name="source" value="sample">'
+            '<span class="source-title">Use our sample video</span></label>'
+            '<p class="source-words">Our sample: a 2-minute walk round one room, filmed on a '
+            'phone.</p><a class="source-link" id="download-sample" href="/start/sample">'
+            'Download it</a></div></div>')
 
 
 def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
                stop_line: str | None, part_retries: int, sample: bool = False) -> str:
-    head = _head("New tour", "Pick a video of the home, filmed slowly while you walk through it, "
-                 "then press Start. The video goes straight to storage, never through this page.")
+    lede = ("Film a video while you walk through the place, slowly and steadily: one or two "
+            "minutes per room is enough." + (" No video? Use our sample." if sample else "")
+            + " An upload goes straight to storage, never through this page.")
+    head = _head("New tour", lede)
     if stop_line is not None:
         body = f'<p class="stopped notice">{esc(stop_line)}</p>'
         return layout("New tour", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
@@ -387,14 +414,7 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
         f'<span class="preset-name">{esc(name)}</span>'
         f'<span class="preset-time">about {minutes:g} min</span></label>'
         for name, minutes in presets)
-    form = ('<form id="start-form" class="start-form panel">'
-            '<div class="dropzone" id="dropzone">'
-            '<input id="video" name="video" type="file" '
-            'accept=".mp4,.mov,video/mp4,video/quicktime" required>'
-            '<span class="dropzone-icon" aria-hidden="true"></span>'
-            '<label for="video" class="dropzone-title">Drop your video here</label>'
-            '<span class="dropzone-hint">or tap to choose a file. MP4 or MOV.</span>'
-            '<span class="dropzone-file" id="video-name" aria-live="polite"></span></div>'
+    form = (f'<form id="start-form" class="start-form panel">{_sources(sample)}'
             '<fieldset class="presets"><legend>Quality</legend>'
             f'<div class="preset-grid">{choices}</div></fieldset>'
             '<div class="upload-progress" id="upload-progress" hidden>'
@@ -404,11 +424,10 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
             f'{message(None)}'
             '<button id="start" type="submit" class="btn btn-primary btn-wide">Start</button></form>')
     tips = "".join(f"<li>{esc(tip)}</li>" for tip in _TIPS)
-    aside = ('<aside class="tips panel"><h2>How to film a home</h2>'
+    aside = ('<aside class="tips panel"><h2>How to film</h2>'
              f'<ol class="tip-list">{tips}</ol><p class="muted small">Once it starts, make a '
-             'listing from the tour\'s page and fill in the details while it runs.</p></aside>')
-    left = f'<div class="start-main">{form}{_sample_panel()}</div>' if sample else form
-    body = f'<div class="wrap">{head}<div class="split">{left}{aside}</div></div>'
+             "listing from the tour's page and fill in the details while it runs.</p></aside>")
+    body = f'<div class="wrap">{head}<div class="split">{form}{aside}</div></div>'
     return layout("New tour", body, csrf=csrf, signed_in=True, page="start",
                   data={"part-retries": part_retries}, current="/start", heading=False)
 

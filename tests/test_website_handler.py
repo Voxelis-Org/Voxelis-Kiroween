@@ -261,14 +261,15 @@ def test_the_start_page_offers_our_sample_video(deps) -> None:
     from dataclasses import replace
     cookies, _ = sign_in_as(deps, "judges")
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert "start-sample" not in html                          # not in the bucket yet
+    assert 'value="sample"' not in html                        # not in the bucket yet
     deps.aws.objects[SAMPLE] = b"\x00" * 64
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert 'href="/start/sample">Download our sample video</a>' in html
-    assert 'id="start-sample"' in html and "Start a job with our sample video" in html
+    assert 'id="download-sample" href="/start/sample">Download it</a>' in html
+    assert '<input type="radio" name="source" value="sample">' in html
+    assert "Use our sample video" in html and html.count('id="start"') == 1
     deps.website = replace(deps.website, sample_video_key="")
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert "/start/sample" not in html and "start-sample" not in html
+    assert "/start/sample" not in html and 'value="sample"' not in html
 
 
 def test_the_sample_download_is_a_presigned_link_for_five_minutes(deps) -> None:
