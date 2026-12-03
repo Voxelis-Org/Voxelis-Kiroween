@@ -152,8 +152,8 @@ def test_the_header_has_the_nav_and_marks_the_current_page() -> None:
     html = pages.job_list_page([], csrf="c")
     assert '<header class="top">' in html and 'class="brand"' in html
     assert '<nav id="site-nav" class="nav" aria-label="Main">' in html
-    assert '<a href="/jobs" aria-current="page">Tours</a>' in html
-    for link in ('<a href="/listings">Listings</a>', '<a href="/start">New tour</a>',
+    assert '<a href="/jobs" aria-current="page">Scenes</a>' in html
+    for link in ('<a href="/listings">Listings</a>', '<a href="/start">New scene</a>',
                  '<a href="/enquiries">Enquiries</a>', '<a href="/showcase">Showcase</a>'):
         assert link in html, link
     assert '<input type="hidden" name="csrf" value="c">' in html and 'action="/signout"' in html
@@ -169,9 +169,9 @@ def test_the_job_list_is_cards_with_a_date_a_coloured_pill_and_a_button() -> Non
     assert '<span class="pill status-done">Done</span>' in html
     assert '<span class="pill status-running">Running (step 2 of 5)</span>' in html
     assert "1 Dec 2026, 12:00 UTC" in html and "2 Dec 2026, 08:00 UTC" in html
-    assert 'href="/jobs/20261201-120000-abcdef">Open tour</a>' in html
+    assert 'href="/jobs/20261201-120000-abcdef">Open scene</a>' in html
     assert 'href="/jobs/20261202-080000-fedcba">View job</a>' in html
-    assert "Your tours" in html and 'href="/start"' in html
+    assert "Your scenes" in html and 'href="/start"' in html
 
 
 def test_the_public_showcase_is_cards_that_open_each_room() -> None:
@@ -292,8 +292,8 @@ def test_the_shared_page_is_only_the_viewer_and_a_small_label() -> None:
     for absent in ('class="top"', "result-bar", "Details", 'id="status"', "/download", "csrf",
                    "app.js", "data-job-id", "Make a listing"):
         assert absent not in html, absent
-    assert "<title>Room tour · Splattr</title>" in html and html.count("<h1") == 1
-    assert ('<div class="shared-label"><h1>Room tour</h1><p class="made-with">'
+    assert "<title>3D scene · Splattr</title>" in html and html.count("<h1") == 1
+    assert ('<div class="shared-label"><h1>3D scene</h1><p class="made-with">'
             in html[:html.index('id="viewer-slot"')])
 
 

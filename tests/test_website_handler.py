@@ -65,7 +65,7 @@ def test_signing_in_through_the_handler(deps) -> None:
     assert signed["statusCode"] == 303 and signed["headers"]["Location"] == "/jobs"
     session = next(c for c in signed["cookies"] if c.startswith(SESSION_COOKIE))
     jobs = call(deps, "GET", "/jobs", cookies={SESSION_COOKIE: session.split(";")[0].split("=", 1)[1]})
-    assert jobs["statusCode"] == 200 and "Your tours" in text(jobs)
+    assert jobs["statusCode"] == 200 and "Your scenes" in text(jobs)
     assert_safe_headers(jobs)
     assert jobs["headers"]["Cache-Control"] == "no-store"
     assert ORIGIN in jobs["headers"]["Content-Security-Policy"]

@@ -2,8 +2,8 @@
 tips, checked against the pipeline's own words, that no page of the app shows the old site's
 name or links to it, the landing page, whose every number is checked against the devlog and
 docs/pipeline.md, the job page's one Share button, its script route and what a shared page
-never holds, and the UI pass: the stylesheet's two scales, contrast, focus, reduced motion, and
-one primary button a page."""
+never holds, the UI pass (the stylesheet's two scales, contrast, focus, reduced motion and one
+primary button a page), and that the signed-in app calls a job's result a scene."""
 
 from __future__ import annotations
 
@@ -502,7 +502,7 @@ def test_with_no_link_one_click_makes_it_and_the_form_still_works_without_the_sc
             '<p id="share-status" role="status"></p><section id="share" hidden>') in html
     panel = html[html.index('<section id="share" hidden>'):html.index("</section>", html.index('id="share"'))]
     assert '<input id="share-link" readonly value="">' in panel and 'id="copy-share-link"' in panel
-    assert "Anyone with this link can open this in 3D without signing in." in panel
+    assert "Anyone with this link can open this scene without signing in." in panel
     assert 'action="/jobs/20261201-120000-abcdef/share/off"' in panel and "Make a new link" not in panel
     # The script makes the link through the script route, shows the panel and copies the link
     # inside the click, with the plain copy for browsers without ClipboardItem.
@@ -530,7 +530,7 @@ def test_with_a_link_on_the_panel_says_it_cant_be_shown_again_and_offers_a_new_o
 
 def test_the_page_says_its_own_address_is_private_and_the_share_link_is_the_one_to_send() -> None:
     line = ("The address in your browser's bar is private: it opens only for you, signed in. To "
-            "show this to someone else, send the share link.")
+            "show this scene to someone else, send the share link.")
     for name, share in SHARE_STATES.items():
         html = job_page(share)
         assert line in words(html), name
@@ -943,3 +943,128 @@ def test_property_5_every_page_has_at_most_one_primary_button(jobs, listed, enqu
         assert primaries(html) <= 1
         bar = re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S)
         assert bar is None or bar.group(0).count("btn-primary") == 1
+
+
+# Task 6: a job's result is a scene
+
+# Where "tour" still belongs: the viewer's Tour mode and a listing's 3D tour.
+TOUR_PHRASES = ("3D tour", "the tour above", "tour's first view", "the link shows the tour once",
+                "Tour stops", "tour stop", "The tour walks", "the tour picks", "Tour")
+OLD_NAMES = ("Your tours", "New tour", "Open tour", "Room tour", "No tours yet", "tour's page",
+             "Film a new tour", "a tour you have", "start a tour", "home's tour", "tour of the home",
+             "The tour is", "own tours", "Tours are")
+
+
+def without_tour_phrases(text: str) -> str:
+    for phrase in TOUR_PHRASES[:-1]:
+        text = text.replace(phrase, " ")
+    return re.sub(r"\bTour\b", " ", text)        # the Tour mode's own name
+
+
+def test_the_nav_says_scenes_and_new_scene_and_the_titles_match() -> None:
+    jobs = pages.job_list_page([job_view()], csrf="c")
+    assert '<a href="/jobs" aria-current="page">Scenes</a><a href="/start">New scene</a>' in jobs
+    assert "<title>Your scenes · Splattr</title>" in jobs and '<h1 class="page-title">Your scenes</h1>' in jobs
+    assert '<a class="btn btn-primary" href="/start">New scene</a>' in jobs
+    assert 'href="/jobs/20261201-120000-abcdef">Open scene</a>' in jobs
+    assert ">View job</a>" in pages.job_list_page([job_view(status="running", result_file=None)], csrf="c")
+    none = pages.job_list_page([], csrf="c")
+    assert "<strong>No scenes yet.</strong> Film a place and turn it into a 3D scene." in none
+    assert '<div class="empty-actions"><a class="btn btn-primary" href="/start">New scene</a></div>' in none
+    new = start()
+    assert "<title>New scene · Splattr</title>" in new and '<h1 class="page-title">New scene</h1>' in new
+    assert '<a href="/start" aria-current="page">New scene</a>' in new
+    assert "make a listing from the job's page" in words(new)
+    stopped = pages.start_page(PRESETS, "fast", csrf="c", stop_line="Stopped for today.", part_retries=3)
+    assert "<title>New scene · Splattr</title>" in stopped
+
+
+def test_the_job_page_and_the_shared_page_call_the_result_a_scene() -> None:
+    owner = words(job_page(SHARE_STATES["no link"]))
+    assert "To show this scene to someone else, send the share link." in owner
+    assert "Anyone with this link can open this scene without signing in." in owner
+    assert "Anyone with this link can open this scene" in words(job_page(SHARE_STATES["new link"]))
+    shared = shared_page()
+    assert "<title>3D scene · Splattr</title>" in shared and "<h1>3D scene</h1>" in shared
+    for html in (job_page(SHARE_STATES["no link"]), job_page(SHARE_STATES["link on"]), shared):
+        assert "tour" not in words(html).lower()
+    stage = (REPO_ROOT / "app" / "viewer" / "stage.js").read_text(encoding="utf-8")
+    assert "options.title ?? '3D scene'" in stage and "Room tour" not in stage
+
+
+def test_listing_pages_pick_a_scene_and_show_a_tour() -> None:
+    wc = website_config()
+    new = words(pages.listing_new_page([job_view()], csrf="c", wc=wc, job_id=JOB))
+    assert "Pick the home's scene and fill in what a visitor needs to know." in new
+    assert "The 3D tour Scene" in new                     # the section's name, then the field's
+    assert "A scene that's still being made is fine: the link shows the tour once it's ready." in new
+    none = words(pages.listing_new_page([], csrf="c", wc=wc, job_id=None))
+    assert "A listing needs a scene of the home first. Film it and start its scene, then come back." in none
+    empty = pages.listings_page([], csrf="c")
+    assert ('<a class="btn btn-primary" href="/start">New scene</a>'
+            '<a class="btn" href="/listings/new">Use a scene you have</a>') in empty
+    assert "start its scene, then make a listing of it" in words(empty)
+    running = pages.listing_manage_page(a_listing(), csrf="c", wc=wc, link="https://s/l/x",
+                                        view=job_view(status="running", result_file=None, step=2),
+                                        viewer=None, new_enquiries=0)
+    assert "The scene is running (step 2 of 5). The listing shows the details now and the 3D tour once it's ready." in words(running)
+    # What a listing shows keeps its name.
+    assert "Each listing is one link with a home's 3D tour" in words(empty)
+    public = listing_pages(a_listing(), [])["listing, public"]
+    assert '<h2 id="viewer-label">3D tour</h2>' in public
+
+
+def test_no_signed_in_page_or_message_keeps_an_old_name() -> None:
+    built = {**every_page(), **listing_pages(a_listing(), [an_enquiry()]),
+             "listing, no rooms": pages.listing_manage_page(
+                 Listing(listing_id=LISTING_ID, account="judges", job_id=JOB, state="live", details=DETAILS),
+                 csrf="c", wc=website_config(), link="https://s/l/x", view=job_view(),
+                 viewer=pages.Viewer("https://b/x.sog", None), new_enquiries=0)}
+    for name, html in built.items():
+        text = words(html)
+        for old in OLD_NAMES:
+            assert old not in text, f"{name}: {old}"
+        if name in ("stage", "landing", "landing, nothing shown", "listing, public"):
+            continue            # public pages, where a tour is the Tour mode or a listing's
+        assert "tour" not in without_tour_phrases(text).lower(), name
+    assert "Scenes are generated estimates of a place, not measurements." in words(built["jobs"])
+    for path in ("app/handler.py", "app/static/app.js", "app/static/public.js", "app/shares.py",
+                 "app/website_start.py", "app/statuses.py", "app/limits.py"):
+        source = (REPO_ROOT / path).read_text(encoding="utf-8")
+        for old in OLD_NAMES:
+            assert old not in source, f"{path}: {old}"
+    assert '"Pick one of your own scenes."' in (REPO_ROOT / "app" / "handler.py").read_text(encoding="utf-8")
+
+
+def test_the_docs_use_the_same_names() -> None:
+    splattr = (REPO_ROOT / "docs" / "splattr.md").read_text(encoding="utf-8")
+    for line in ("Scenes, New scene and the job's page", "made from one of the account's own scenes",
+                 "start its scene on **New scene**", "A listing can only use a scene its own account started."):
+        assert line in splattr, line
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "Finished scenes can be downloaded" in readme
+    for text in (splattr, readme, (REPO_ROOT / "docs" / "aws-setup.md").read_text(encoding="utf-8")):
+        for old in OLD_NAMES:
+            assert old not in text, old
+
+
+# Feature: site-redesign, Property 6: for any jobs, no signed-in page calls a job's result a tour
+
+@settings(max_examples=100, deadline=None)
+@given(views, share_states, st.booleans(), st.booleans())
+def test_property_6_no_signed_in_page_calls_a_jobs_result_a_tour(jobs, share, owner, sample) -> None:
+    wc = website_config()
+    built = [pages.job_list_page(jobs, csrf="c", owner=owner), start(sample=sample),
+             pages.listings_page([], csrf="c"),
+             pages.listing_new_page(jobs, csrf="c", wc=wc, job_id=jobs[0].job_id if jobs else None)]
+    built += [pages.result_page(view, csrf="c", poll_seconds=20, viewer=None, download=True,
+                                share=share if view.result_file else None, listing=True)
+              for view in jobs]
+    built += [pages.listing_manage_page(a_listing(), csrf="c", wc=wc, link="https://s/l/x", view=view,
+                                        viewer=None, new_enquiries=0) for view in jobs]
+    for html in built:
+        text = words(html)
+        assert "tour" not in without_tour_phrases(text).lower()
+        assert ">Scenes</a>" in html and ">New scene</a>" in html
+    for html in built[:2]:                  # the job list and the start page never say it at all
+        assert "tour" not in words(html).lower()

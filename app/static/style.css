@@ -315,7 +315,7 @@ legend + * { clear: both; }
 .auth-card .muted { margin: var(--s-2) 0 var(--s-4); }
 .auth-card .btn { margin-top: var(--s-3); }
 
-/* ---------- tours: cards ---------- */
+/* ---------- scenes: cards ---------- */
 .cards, .tiles, .listing-cards, .enquiries { display: grid; gap: var(--s-4); margin: 0; padding: 0; list-style: none; }
 @media (min-width: 640px) { .cards, .tiles, .listing-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (min-width: 1080px) { .cards, .tiles, .listing-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -436,7 +436,7 @@ progress::-moz-progress-bar { background: var(--signal); border-radius: 6px; }
 #share-copy-status { min-height: 1.2em; }
 @media (max-width: 599px) { #share { position: fixed; left: 16px; right: 16px; top: auto; bottom: 16px; width: auto; } }
 
-/* ---------- a shared tour ---------- */
+/* ---------- a shared scene ---------- */
 .page-shared main { padding-bottom: var(--s-6); }
 .shared-label { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--s-2) var(--s-5); padding: var(--s-5) 0 var(--s-3); }
 .shared-label h1 { font-size: var(--t-6); font-weight: 800; }

@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 _SECONDS_PER_MINUTE = 60
 _ID_TIME = "%Y%m%d-%H%M%S"           # a Job ID starts with its UTC start time
 BRAND = "Splattr"
-_NAV = (("/listings", "Listings"), ("/jobs", "Tours"), ("/start", "New tour"),
+_NAV = (("/listings", "Listings"), ("/jobs", "Scenes"), ("/start", "New scene"),
         ("/enquiries", "Enquiries"), ("/showcase", "Showcase"))
 # The brand mark: a cube of three faces with a splat on top, coloured by the stylesheet.
 MARK = ('<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">'
@@ -144,7 +144,7 @@ def _footer() -> str:
             f'<span>© 2026 Voxelis. {BRAND} is a Voxelis product.</span>'
             '<nav class="foot-links" aria-label="More">'
             '<a href="https://voxelis.in/">Voxelis</a><a href="/showcase">Showcase</a></nav>'
-            '<span>Tours are generated estimates of a place, not measurements.</span>'
+            '<span>Scenes are generated estimates of a place, not measurements.</span>'
             '</div></footer>\n')
 
 
@@ -357,7 +357,8 @@ def signin_page(token: str, error: str | None = None) -> str:
                   signed_in=False, page="signin", heading=False, public=True)
 
 
-# Tours: the job list, the start page and the result page
+# Scenes: the job list, the start page and the result page. A job's result is a scene. "Tour"
+# is only the viewer's Tour mode and what a listing shows.
 
 def when(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M UTC") if value else "not yet"
@@ -404,23 +405,23 @@ def _card(job_id: str, title: str, date_text: str, pill: str, extra: str, action
 
 def job_list_page(views: Sequence[JobView], *, csrf: str, owner: bool = False) -> str:
     if not views:
-        body = _empty("<strong>No tours yet.</strong> Film a home and turn it into a 3D tour.",
-                      '<a class="btn btn-primary" href="/start">Start one</a>')
+        body = _empty("<strong>No scenes yet.</strong> Film a place and turn it into a 3D scene.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>')
     else:
         cards = "".join(
             _card(v.job_id, v.job_id, job_date(v.job_id, v.started_at),
                   _pill(v.status, status_text(v)),
                   f'<p class="card-meta">{esc(v.preset)} preset</p>' if v.preset else "",
-                  "Open tour" if v.status in DONE else "View job")
+                  "Open scene" if v.status in DONE else "View job")
             for v in views)
         body = f'<ul class="cards jobs">{cards}</ul>'
     manage = ('<a class="btn" href="/owner/showcase">Manage the showcase</a>' if owner else "")
-    # The page's one primary button: New tour, or the empty state's own when there's no tour.
-    start = '<a class="btn btn-primary" href="/start">New tour</a>' if views else ""
+    # The page's one primary button: New scene, or the empty state's own when there's no job.
+    start = '<a class="btn btn-primary" href="/start">New scene</a>' if views else ""
     actions = f'{manage}{start}'
-    head = _head("Your tours", "Every job you have started, newest first. Open a finished one "
-                 "to walk through it, share it or make a listing of it.", actions)
-    return layout("Your tours", f'<div class="wrap">{head}{body}</div>', csrf=csrf,
+    head = _head("Your scenes", "Every job you have started, newest first. Open a finished one "
+                 "to walk through its scene, share it or make a listing of it.", actions)
+    return layout("Your scenes", f'<div class="wrap">{head}{body}</div>', csrf=csrf,
                   signed_in=True, current="/jobs", heading=False)
 
 
@@ -477,10 +478,10 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
     lede = ("Film a video while you walk through the place, slowly and steadily: one or two "
             "minutes per room is enough." + (" No video? Use our sample." if sample else "")
             + " An upload goes straight to storage, never through this page.")
-    head = _head("New tour", lede)
+    head = _head("New scene", lede)
     if stop_line is not None:
         body = f'<p class="stopped notice">{esc(stop_line)}</p>'
-        return layout("New tour", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
+        return layout("New scene", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
                       signed_in=True, current="/start", heading=False)
     choices = "".join(
         f'<label class="preset-card"><input type="radio" name="preset" value="{esc(name)}"'
@@ -500,9 +501,9 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
     tips = "".join(f"<li>{esc(tip)}</li>" for tip in _TIPS)
     aside = ('<aside class="tips panel"><h2>How to film</h2>'
              f'<ol class="tip-list">{tips}</ol><p class="muted small">Once it starts, make a '
-             "listing from the tour's page and fill in the details while it runs.</p></aside>")
+             "listing from the job's page and fill in the details while it runs.</p></aside>")
     body = f'<div class="wrap">{head}<div class="split">{form}{aside}</div></div>'
-    return layout("New tour", body, csrf=csrf, signed_in=True, page="start",
+    return layout("New scene", body, csrf=csrf, signed_in=True, page="start",
                   data={"part-retries": part_retries}, current="/start", heading=False)
 
 
@@ -512,10 +513,10 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
                 listing: bool = False) -> str:
     viewer_base = viewer.base if viewer else None
     if shared:
-        body = ('<div class="wrap"><div class="shared-label"><h1>Room tour</h1>'
+        body = ('<div class="wrap"><div class="shared-label"><h1>3D scene</h1>'
                 f'<p class="made-with">{MARK}Made with {BRAND}</p></div>'
                 f'{_viewer_slot(viewer)}</div>')
-        return layout("Room tour", body, csrf=None, signed_in=False, viewer_base=viewer_base,
+        return layout("3D scene", body, csrf=None, signed_in=False, viewer_base=viewer_base,
                       page="shared", heading=False, header=False)
     heading = title or f"Job {view.job_id}"
     actions = []
@@ -536,8 +537,8 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
     notes = []
     if share is not None:
         notes.append('<p class="private-note">The address in your browser\'s bar is private: it '
-                     'opens only for you, signed in. To show this to someone else, send the share '
-                     'link.</p>')
+                     'opens only for you, signed in. To show this scene to someone else, send the '
+                     'share link.</p>')
     if showcase_line:
         notes.append(f'<p class="credit">{esc(showcase_line)}</p>')
     if view.readable_error:
@@ -603,7 +604,7 @@ def _share_controls(job_id: str, share: ShareState, csrf: str) -> str:
                 '<button id="share-button" type="submit" class="btn btn-primary">Share</button>'
                 '</form><p id="share-status" role="status"></p>'
                 '<section id="share" hidden><h2>Share</h2>'
-                '<p>Anyone with this link can open this in 3D without signing in. Copy it now: '
+                '<p>Anyone with this link can open this scene without signing in. Copy it now: '
                 f'it\'s shown only once.</p>{field}'
                 '<p>Making a new link turns this one off.</p>'
                 f'{off}</section></div>')
@@ -611,7 +612,7 @@ def _share_controls(job_id: str, share: ShareState, csrf: str) -> str:
     parts = [f'<details class="share-menu"{opened}><summary class="btn btn-primary" '
              'id="share-button">Share</summary><section id="share"><h2>Share</h2>']
     if share.new_link:
-        parts.append('<p>Anyone with this link can open this in 3D without signing in. Copy it '
+        parts.append('<p>Anyone with this link can open this scene without signing in. Copy it '
                      f'now: it\'s shown only once.</p>{field}'
                      '<p>Making a new link turns this one off.</p>')
     else:
@@ -835,10 +836,10 @@ def listings_page(listings: Sequence[tuple[Listing, str, int]], *, csrf: str,
     head = _head("Your listings", "Each listing is one link with a home's 3D tour, its details and "
                  "a way to reach you. Send it to anyone.", actions)
     if not listings:
-        body = _empty("<strong>No listings yet.</strong> Film the home, start a tour, then make a "
-                      "listing of it. You can fill in the details while the tour is being made.",
-                      '<a class="btn btn-primary" href="/start">Film a new tour</a>'
-                      '<a class="btn" href="/listings/new">Use a tour you have</a>')
+        body = _empty("<strong>No listings yet.</strong> Film the home, start its scene, then make "
+                      "a listing of it. You can fill in the details while the scene is being made.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>'
+                      '<a class="btn" href="/listings/new">Use a scene you have</a>')
     else:
         cards = "".join(_listing_card(listing, link, new, made) for listing, link, new in listings)
         body = f'<ul class="listing-cards">{cards}</ul>'
@@ -920,7 +921,7 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
                  values: Mapping[str, str] | None = None,
                  jobs: Sequence[JobView] | None = None, job_id: str | None = None,
                  submit: str = "Save") -> str:
-    """The listing's details form, for a new listing (with the tour to use) or an edit."""
+    """The listing's details form, for a new listing (with the scene to use) or an edit."""
     v = _fields_of(details, values)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     tour = ""
@@ -930,10 +931,10 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
                           f'{esc(job_date(job.job_id, job.started_at) or job.job_id)} · '
                           f'{esc(status_text(job))}</option>' for job in jobs)
         tour = ('<fieldset class="form-section"><legend>The 3D tour</legend>'
-                '<div class="field field-wide"><label for="f-job_id">Tour</label>'
+                '<div class="field field-wide"><label for="f-job_id">Scene</label>'
                 f'<select id="f-job_id" name="job_id" required>{options}</select>'
-                '<span class="hint">A tour that\'s still running is fine: the link shows it once '
-                'it\'s ready.</span></div></fieldset>')
+                '<span class="hint">A scene that\'s still being made is fine: the link shows the '
+                'tour once it\'s ready.</span></div></fieldset>')
     kinds = "".join(f'<label class="seg-option"><input type="radio" name="kind" value="{key}"'
                     f'{" checked" if v.get("kind") == key else ""}> {esc(label)}</label>'
                     for key, label in KINDS.items())
@@ -1015,11 +1016,11 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
 def listing_new_page(jobs: Sequence[JobView], *, csrf: str, wc: WebsiteConfig,
                      job_id: str | None, values: Mapping[str, str] | None = None,
                      error: str | None = None) -> str:
-    head = _head("New listing", "Pick the home's tour and fill in what a visitor needs to know.")
+    head = _head("New listing", "Pick the home's scene and fill in what a visitor needs to know.")
     if not jobs:
-        body = _empty("<strong>A listing needs a tour of the home first.</strong> Film it and "
-                      "start a tour, then come back.",
-                      '<a class="btn btn-primary" href="/start">Film a new tour</a>')
+        body = _empty("<strong>A listing needs a scene of the home first.</strong> Film it and "
+                      "start its scene, then come back.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>')
     else:
         body = message(error) + listing_form(action="/listings", csrf=csrf, wc=wc, details=None,
                                               values=values, jobs=jobs, job_id=job_id,
@@ -1061,7 +1062,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
         notes.append('<p class="warning notice">This listing is paused. Its link says it\'s no '
                      'longer available until you publish it again.</p>')
     if view.status not in DONE or view.result_file is None:
-        notes.append(f'<p class="notice">The tour is {esc(status_text(view).lower())}. The listing '
+        notes.append(f'<p class="notice">The scene is {esc(status_text(view).lower())}. The listing '
                      'shows the details now and the 3D tour once it\'s ready.</p>')
     rooms = "".join(f'<li><span>{esc(room.name)}</span>'
                     f'<form method="post" action="/listings/{ident}/rooms/remove">{hidden}'

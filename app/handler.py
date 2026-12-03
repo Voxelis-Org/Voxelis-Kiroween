@@ -816,7 +816,7 @@ def listing_create(ctx: Ctx) -> Response:
     except PipelineError:
         held = None
     if held is None:
-        return _new_form(ctx, fields, "Pick one of your own tours.", BAD_REQUEST)
+        return _new_form(ctx, fields, "Pick one of your own scenes.", BAD_REQUEST)
     try:
         details = listings.check_details(fields, deps.website)
     except listings.ListingError as error:
