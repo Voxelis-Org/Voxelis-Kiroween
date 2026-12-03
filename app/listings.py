@@ -14,9 +14,10 @@ The table holds, under string keys:
 - `enquiry-limit` / `address#<SHA-256 of the address>#<UTC hour>` and
   `enquiry-limit` / `listing#<listing id>#<UTC day>`: the enquiry counters, also with `expires_at`.
 
-Nothing is ever deleted by the website: removing a listing sets its state, and the website's role
-has no DeleteItem. A listing ID is 10 characters from a 31-letter alphabet, so about 8 x 10^14 IDs,
-and a missing, removed or unknown ID gets the same 404 as a page that doesn't exist.
+The website never deletes a listing or an enquiry: removing a listing sets its state. Its role's one
+DeleteItem is for the showcase manager's Remove. A listing ID is 10 characters from a 31-letter
+alphabet, so about 8 x 10^14 IDs, and a missing, removed or unknown ID gets the same 404 as a page
+that doesn't exist.
 """
 
 from __future__ import annotations

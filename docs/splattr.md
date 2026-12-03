@@ -83,7 +83,7 @@ Messages land in the owner's **Enquiries**, with Call, WhatsApp and email button
 | An enquiry | `account#<name>` / `enquiry#<epoch seconds>#<8 hex>` | The listing, the visitor's name, phone, email, message and visit time, new or done, and `expires_at` |
 | The enquiry limits | `enquiry-limit` / `address#<SHA-256 of the address>#<UTC hour>` and `enquiry-limit` / `listing#<listing id>#<UTC day>` | A count and `expires_at` |
 
-A listing ID is 10 characters from 31 letters and digits, about 8 x 10^14 IDs, so links can't be guessed. The website never deletes an item, and its role has no DeleteItem: removing a listing sets its state, and the table's TTL deletes enquiries after `enquiry_keep_days`.
+A listing ID is 10 characters from 31 letters and digits, about 8 x 10^14 IDs, so links can't be guessed. The website never deletes a listing or an enquiry: removing a listing sets its state, and the table's TTL deletes enquiries after `enquiry_keep_days`. Its role's one DeleteItem is for the showcase manager's Remove.
 
 ### Safety and privacy
 

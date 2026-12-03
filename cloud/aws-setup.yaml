@@ -583,9 +583,11 @@ Resources:
           Value: voxelis-kiroween
 
   # Everything the website may do. It launches job machines under the runner's own conditions, but
-  # only from our tagged image, and it stops, terminates, images and deletes nothing. Its writes
-  # reach uploads/ and jobs/<job id>/input/ only, never a job's out/: each ? matches one
-  # character, so the pattern holds a job id's exact shape.
+  # only from our tagged image, and it stops, terminates and images nothing. The one thing it
+  # deletes is an item of its own table: the showcase manager's Remove takes an entry out. The
+  # Description below still says it deletes nothing, because CloudFormation replaces a managed
+  # policy whose Description changes. Its writes reach uploads/ and jobs/<job id>/input/ only,
+  # never a job's out/: each ? matches one character, so the pattern holds a job id's exact shape.
   WebsitePolicy:
     Type: AWS::IAM::ManagedPolicy
     Metadata:
@@ -605,6 +607,7 @@ Resources:
               - dynamodb:GetItem
               - dynamodb:PutItem
               - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
               - dynamodb:Query
             Resource: !GetAtt WebsiteTable.Arn
           - Sid: WriteWebsiteLogs

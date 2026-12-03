@@ -21,7 +21,8 @@ WEBSITE = {"WebsiteTable": "AWS::DynamoDB::Table", "WebsiteLogGroup": "AWS::Logs
            "WebsiteUrlPermission": "AWS::Lambda::Permission",
            "WebsiteInvokePermission": "AWS::Lambda::Permission"}
 ALLOWED_ACTIONS = {
-    "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query",
+    "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
+    "dynamodb:Query",
     "logs:CreateLogStream", "logs:PutLogEvents", "cloudformation:DescribeStacks",
     "servicequotas:GetServiceQuota", "ec2:DescribeInstances", "ec2:DescribeImages",
     "ec2:DescribeSubnets", "ec2:DescribeInstanceTypeOfferings", "ec2:RunInstances",
@@ -106,13 +107,32 @@ def test_the_website_policy_holds_only_the_allowed_actions() -> None:
         listed = statement["Action"]
         actions.update([listed] if isinstance(listed, str) else listed)
     assert actions <= ALLOWED_ACTIONS
+    # The showcase manager's Remove deletes an entry, the website's only delete.
     for forbidden in ("Delete", "Terminate", "Stop", "CreateImage", "Deregister", "StartSession",
                       "Scan", "ConditionCheck", "iam:Get", "iam:List"):
-        assert not [a for a in actions if forbidden in a], forbidden
+        assert not [a for a in actions - {"dynamodb:DeleteItem"} if forbidden in a], forbidden
     images = next(s for s in statements() if s["Sid"] == "LaunchFromMachineImage")
     assert images["Condition"]["StringEquals"]["ec2:Owner"] == {"Ref": "AWS::AccountId"}
     assert not [s for s in statements() if s.get("Condition", {}).get("StringEquals", {})
                 .get("ec2:Owner") == "amazon"]
+
+
+def test_delete_item_reaches_only_the_website_table_as_put_item_does() -> None:
+    def holding(action: str) -> list[dict]:
+        return [s for s in statements()
+                if action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+
+    deletes, puts = holding("dynamodb:DeleteItem"), holding("dynamodb:PutItem")
+    assert len(deletes) == 1 and deletes == puts
+    assert deletes[0]["Resource"] == {"Fn::GetAtt": ["WebsiteTable", "Arn"]}
+    assert "Condition" not in deletes[0]
+
+
+def test_the_policy_description_is_the_deployed_one() -> None:
+    # CloudFormation replaces a managed policy whose Description changes, so it stays as deployed
+    # and a permission change shows as a Modify with no replacement.
+    assert props("WebsitePolicy")["Description"].endswith(
+        "It stops, terminates, images and deletes nothing.")
 
 
 def iam_match(pattern: str, key: str) -> bool:
