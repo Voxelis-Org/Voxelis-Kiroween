@@ -8,6 +8,7 @@
 //   fullscreen   whether the first click enters real full screen
 //   tour         whether the Tour button is there
 //   haunted      whether haunted mode is on from the start
+//   ghosts       whether H or tapping the logo may turn haunted mode on; a listing turns it off
 //   moveSpeed    a factor on the normal move speed, MIN_SPEED to MAX_SPEED
 //   smash        whether Pumpkin smash is there
 //   layout       the game's Layout for this scene, or null; smash-layout.js checks it
@@ -24,6 +25,7 @@ export const DEFAULTS = Object.freeze({
     fullscreen: true,
     tour: true,
     haunted: false,
+    ghosts: true,
     moveSpeed: 1,
     smash: true,
     layout: null,
@@ -32,7 +34,8 @@ export const DEFAULTS = Object.freeze({
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const flag = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
 
-function checkView(raw) {
+// A view, { position: [x, y, z], yaw, pitch } in degrees, checked, or null.
+export function checkView(raw) {
     if (raw === null || typeof raw !== 'object') {
         return null;
     }
@@ -55,6 +58,7 @@ export function viewerSettings(raw) {
         fullscreen: flag(data.fullscreen, DEFAULTS.fullscreen),
         tour: flag(data.tour, DEFAULTS.tour),
         haunted: flag(data.haunted, DEFAULTS.haunted),
+        ghosts: flag(data.ghosts, DEFAULTS.ghosts),
         moveSpeed: finite(speed) ? Math.max(MIN_SPEED, Math.min(MAX_SPEED, speed)) : DEFAULTS.moveSpeed,
         smash: flag(data.smash, DEFAULTS.smash),
         layout: data.layout !== null && typeof data.layout === 'object' && !Array.isArray(data.layout) ? data.layout : null,
