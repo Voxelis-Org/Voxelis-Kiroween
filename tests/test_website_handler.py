@@ -325,7 +325,7 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout", "/voxelis.svg",
                "/api/precheck", "/api/uploads", f"/api/uploads/{UPLOAD}/parts/1",
                f"/api/uploads/{UPLOAD}/complete", f"/api/uploads/{UPLOAD}/abort", "/api/jobs",
-               f"/api/jobs/{JOB_ID}/status", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js",
+               f"/api/jobs/{JOB_ID}/status", f"/api/jobs/{JOB_ID}/share", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js",
                "/showcase/featured", f"/showcase/{JOB_ID}", f"/showcase/{JOB_ID}/clean.sog",
                f"/showcase/{JOB_ID}/cameras.json", f"/showcase/{JOB_ID}/settings.json",
                f"/showcase/{JOB_ID}/viewer/embed.js", f"/showcase/{JOB_ID}/clean.ply",

@@ -514,20 +514,24 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
     heading = title or f"Job {view.job_id}"
     actions = []
     if listing:
-        actions.append(f'<a class="btn btn-primary" href="/listings/new?job={esc(view.job_id)}">'
+        actions.append(f'<a class="btn" href="/listings/new?job={esc(view.job_id)}">'
                        "Make a listing</a>")
-    if share is not None:
-        actions.append(_share_controls(view.job_id, share, csrf or ""))
     if download and view.result_file:
         actions.append(f'<a class="btn" href="/jobs/{esc(view.job_id)}/download" '
                        f'title="{esc(view.result_file)}">Download</a>')
+    # The one Share button sits beside the title, the first thing after it.
+    sharing = _share_controls(view.job_id, share, csrf or "") if share is not None else ""
     bar = ['<div class="result-bar"><div class="result-heading">'
            f'<h1>{esc(heading)}</h1>{_pill(view.status, status_text(view), element_id="status")}'
-           '</div>']
+           f'{sharing}</div>']
     if actions:
         bar.append(f'<div class="result-actions">{"".join(actions)}</div>')
     bar.append("</div>")
     notes = []
+    if share is not None:
+        notes.append('<p class="private-note">The address in your browser\'s bar is private: it '
+                     'opens only for you, signed in. To show this to someone else, send the share '
+                     'link.</p>')
     if showcase_line:
         notes.append(f'<p class="credit">{esc(showcase_line)}</p>')
     if view.readable_error:
@@ -573,30 +577,41 @@ def _viewer_slot(viewer: Viewer | None, label: str = "3D viewer") -> str:
 
 
 def _share_controls(job_id: str, share: ShareState, csrf: str) -> str:
+    """The Share button and its panel. With no link yet, the button is a form: one click makes
+    the link, and the page's script shows it in the panel and copies it. With a link on, the
+    button opens the panel. A link is kept only as a hash, so one that's already on can't be
+    shown again: the panel then offers a new link, which turns the old one off."""
+    job = esc(job_id)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    field = ('<label for="share-link">Share link</label><div class="share-link-row">'
+             f'<input id="share-link" readonly value="{esc(share.new_link or "")}">'
+             '<button id="copy-share-link" type="button" class="btn">Copy link</button></div>'
+             '<p id="share-copy-status" role="status"></p>')
+    off = (f'<form method="post" action="/jobs/{job}/share/off">{hidden}'
+           '<button type="submit" class="btn btn-wide">Turn the link off</button></form>')
+    again = (f'<form method="post" action="/jobs/{job}/share">{hidden}'
+             '<button type="submit" class="btn btn-wide">Make a new link</button></form>')
+    if not share.on and not share.new_link:
+        return (f'<div class="share-menu"><form method="post" action="/jobs/{job}/share" '
+                f'id="share-form" data-job="{job}">{hidden}'
+                '<button id="share-button" type="submit" class="btn btn-primary">Share</button>'
+                '</form><p id="share-status" role="status"></p>'
+                '<section id="share" hidden><h2>Share</h2>'
+                '<p>Anyone with this link can open this in 3D without signing in. Copy it now: '
+                f'it\'s shown only once.</p>{field}'
+                '<p>Making a new link turns this one off.</p>'
+                f'{off}</section></div>')
     opened = " open" if share.new_link else ""
-    parts = [f'<details class="share-menu"{opened}><summary class="btn">Share</summary>'
-             '<section id="share"><h2>Share</h2>']
+    parts = [f'<details class="share-menu"{opened}><summary class="btn btn-primary" '
+             'id="share-button">Share</summary><section id="share"><h2>Share</h2>']
     if share.new_link:
-        parts.append('<p>Anyone with this link can open the room tour without signing in. '
-                     'Copy it now: it\'s shown only once. Making a new link turns this one off.</p>'
-                     '<label for="share-link">Room tour link</label><div class="share-link-row">'
-                     f'<input id="share-link" readonly value="{esc(share.new_link)}">'
-                     '<button id="copy-share-link" type="button" class="btn">Copy link</button></div>'
-                     '<p id="share-copy-status" role="status"></p>')
-    elif share.on:
-        parts.append("<p>A share link is on. Anyone with it sees this job's result and 3D viewer.</p>")
+        parts.append('<p>Anyone with this link can open this in 3D without signing in. Copy it '
+                     f'now: it\'s shown only once.</p>{field}'
+                     '<p>Making a new link turns this one off.</p>')
     else:
-        parts.append("<p>Make a secret link that shows this job's result and 3D viewer to anyone "
-                     "who has it, without signing in.</p>")
-    label = "Make a new share link" if share.on else "Make a share link"
-    parts.append(f'<form method="post" action="/jobs/{esc(job_id)}/share">{hidden}'
-                 f'<button type="submit" class="btn btn-primary btn-wide">{label}</button></form>')
-    if share.on:
-        parts.append(f'<form method="post" action="/jobs/{esc(job_id)}/share/off">{hidden}'
-                     '<button type="submit" class="btn btn-wide">Turn the link off</button>'
-                     '</form>')
-    parts.append("</section></details>")
+        parts.append('<p>A share link is on. It was shown once, when it was made, and can\'t be '
+                     'shown again. Making a new link turns the old one off.</p>')
+    parts.append(f"{again}{off}</section></details>")
     return "".join(parts)
 
 

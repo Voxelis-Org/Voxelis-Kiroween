@@ -106,24 +106,25 @@ def test_a_job_without_a_splat_says_so_and_has_an_empty_viewer_slot() -> None:
             '<h2 id="viewer-label">3D viewer</h2></section>') in html
 
 
-def test_the_copy_button_appears_only_with_a_new_share_link() -> None:
+def test_the_copy_button_comes_with_the_share_links_field() -> None:
     new_link = "https://example.test/shared/new"
     for share in (None, pages.ShareState(on=False), pages.ShareState(on=True),
                   pages.ShareState(on=True, new_link=new_link)):
         html = pages.result_page(view(), csrf="c", poll_seconds=20, viewer=None, download=True,
                                  share=share)
-        if share is None or share.new_link is None:
-            assert 'id="copy-share-link"' not in html
-        else:
-            assert ('<label for="share-link">Room tour link</label><div class="share-link-row">'
-                    f'<input id="share-link" readonly value="{new_link}">'
-                    '<button id="copy-share-link" type="button" class="btn">Copy link</button>'
-                    '</div>') in html
-            assert '<p id="share-copy-status" role="status"></p>' in html
-            assert '<script src="/static/app.js" defer></script>' in html
-            assert "<script>" not in html and "onclick=" not in html
-
-
+        if share is None or (share.on and share.new_link is None):
+            assert 'id="copy-share-link"' not in html      # no link this page could show
+            continue
+        # A new link fills the field. With no link yet, the field waits empty in the hidden
+        # panel for the Share button's script to fill.
+        assert ('<label for="share-link">Share link</label><div class="share-link-row">'
+                f'<input id="share-link" readonly value="{share.new_link or ""}">'
+                '<button id="copy-share-link" type="button" class="btn">Copy link</button>'
+                '</div>') in html
+        assert ('<section id="share" hidden>' in html) is (share.new_link is None)
+        assert '<p id="share-copy-status" role="status"></p>' in html
+        assert '<script src="/static/app.js" defer></script>' in html
+        assert "<script>" not in html and "onclick=" not in html
 def test_the_static_files_are_small_and_the_favicon_is_an_icon() -> None:
     icon = (REPO_ROOT / "app" / "static" / "favicon.ico").read_bytes()
     assert icon[:4] == b"\x00\x00\x01\x00" and len(icon) < 1024
@@ -261,7 +262,10 @@ def test_the_result_page_puts_the_bar_above_the_viewer_and_folds_the_details() -
     assert bar < html.index('href="/jobs/20261201-120000-abcdef/download"') < viewer
     assert viewer < details < html.index('<ul class="steps">') and "1 min 1 s" in html[details:]
     assert html.count("<h1") == 1 and 'class="page-result"' in html
-    assert '<details class="share-menu">' in html          # closed until there's a new link
+    assert '<section id="share" hidden>' in html           # hidden until Share makes a link
+    on = pages.result_page(view(), csrf="c", poll_seconds=20, viewer=None, download=True,
+                           share=pages.ShareState(on=True))
+    assert '<details class="share-menu">' in on            # closed until there's a new link
     fresh = pages.result_page(view(), csrf="c", poll_seconds=20, viewer=None, download=True,
                               share=pages.ShareState(on=True, new_link="https://x/shared/t"))
     assert '<details class="share-menu" open>' in fresh and 'id="copy-share-link"' in fresh

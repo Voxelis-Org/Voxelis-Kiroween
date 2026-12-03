@@ -95,7 +95,8 @@ def test_a_turned_off_link_shows_nothing(deps) -> None:
     assert off["statusCode"] == 303 and off["headers"]["Location"] == f"/jobs/{JOB_ID}"
     assert_nothing(deps, call(deps, "GET", f"/shared/{token}"))
     assert_nothing(deps, call(deps, "GET", f"/shared/{token}/viewer/embed.js"))
-    assert "Make a share link" in body(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    owner = body(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert 'id="share-form"' in owner and "A share link is on" not in owner
 
 
 def test_a_new_link_turns_the_old_one_off(deps) -> None:

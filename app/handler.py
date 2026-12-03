@@ -515,13 +515,21 @@ def _owned_finished(ctx: Ctx) -> tuple[str, Mapping[str, Any]]:
     return job_id, held
 
 
-def share_make(ctx: Ctx) -> Response:
+def _new_share_link(ctx: Ctx) -> str:
+    """A new share link for the Account's own finished Job. It turns any older link off."""
     job_id, held = _owned_finished(ctx)
     token = shares.make_link(ctx.deps, _session(ctx), job_id, held, ctx.now)
-    link = f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
-    return result(ctx, pages.ShareState(on=True, new_link=link))
+    return f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
 
 
+def share_make(ctx: Ctx) -> Response:
+    return result(ctx, pages.ShareState(on=True, new_link=_new_share_link(ctx)))
+
+
+def api_share(ctx: Ctx) -> Response:
+    """The Share button's one click: the new link as JSON, so the page's script can show it
+    and copy it."""
+    return json_response(OK, {"link": _new_share_link(ctx)})
 def share_off(ctx: Ctx) -> Response:
     job_id, held = _owned_finished(ctx)
     shares.turn_off(ctx.deps, _session(ctx), job_id, held)
@@ -1134,6 +1142,7 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/api/jobs", "script", api_start),
     _route("POST", r"/api/jobs/sample", "script", api_start_sample),
     _route("GET", rf"/api/jobs/{_JOB}/status", "script", api_status),
+    _route("POST", rf"/api/jobs/{_JOB}/share", "script", api_share),
     _route("POST", rf"/api/showcase/{_JOB}/view", "script", api_use_view),
     _route("POST", rf"/api/showcase/{_JOB}/stops", "script", api_add_stop),
     _route("POST", rf"/api/listings/{_LISTING}/rooms", "script", api_listing_room),

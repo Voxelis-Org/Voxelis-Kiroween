@@ -1,7 +1,7 @@
 // The Page_Script: the Start_Precheck, the part upload straight to storage or a job from our
 // sample video, and the status refresh on a Result_Page that's still starting or running, plus the
 // small things that make the pages nicer to use: the start page's two choices, the video drop
-// zone, the upload percentage and the share link's Copy button.
+// zone, the upload percentage, the job page's Share button and the share link's Copy button.
 // On a phone the header's links scroll sideways, with no menu to open. Plain JavaScript, no build step, no inline handlers or styles. Every request
 // to the website carries the CSRF_Token in X-CSRF-Token.
 'use strict';
@@ -203,6 +203,67 @@
     }, seconds * 1000);
   }
 
+  // Copies a text that's still on its way. Handing the clipboard the promise keeps the copy
+  // inside the click that asked for it, which Safari insists on; elsewhere it's copied once it
+  // arrives. Gives whether it was copied.
+  function copyWhenReady(text) {
+    const plain = () => text.then((value) => navigator.clipboard.writeText(value)).then(() => true, () => false);
+    try {
+      if (navigator.clipboard && window.ClipboardItem && navigator.clipboard.write) {
+        const item = new ClipboardItem({
+          'text/plain': text.then((value) => new Blob([value], { type: 'text/plain' })),
+        });
+        return navigator.clipboard.write([item]).then(() => true, plain);
+      }
+      return plain();
+    } catch (error) {
+      return text.then(() => false, () => false);
+    }
+  }
+
+  // The job page's Share button. With no share link yet, one click makes the link, shows it in
+  // the panel and copies it. After that the button shows and hides the panel.
+  function shareButton() {
+    const form = document.getElementById('share-form');
+    const panel = document.getElementById('share');
+    const field = document.getElementById('share-link');
+    const status = document.getElementById('share-status');
+    const copyStatus = document.getElementById('share-copy-status');
+    if (!form || !panel || !field) return;
+    const button = form.querySelector('button');
+    let made = false;
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (made) {
+        panel.hidden = !panel.hidden;
+        return;
+      }
+      button.disabled = true;
+      if (status) status.textContent = 'Making the link…';
+      const link = api('POST', `/api/jobs/${form.dataset.job}/share`, {}).then((data) => data.link);
+      const copied = copyWhenReady(link);
+      link.then((value) => {
+        made = true;
+        field.value = value;
+        panel.hidden = false;
+        if (status) status.textContent = '';
+        return copied;
+      }).then((ok) => {
+        if (copyStatus) copyStatus.textContent = ok ? 'Link copied.' : 'Copy the link from the field.';
+        if (!ok) {
+          field.focus();
+          field.select();
+        }
+      }).catch((error) => {
+        if (status) {
+          status.textContent = error instanceof Refusal ? error.message : 'The link couldn\'t be made. Try again.';
+        }
+      }).finally(() => {
+        button.disabled = false;
+      });
+    });
+  }
+
   function megabytes(bytes) {
     return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
   }
@@ -236,6 +297,7 @@
       start(form);
     });
   }
+  shareButton();
   const shareLink = document.getElementById('share-link');
   const copyShareLink = document.getElementById('copy-share-link');
   if (shareLink && copyShareLink) {

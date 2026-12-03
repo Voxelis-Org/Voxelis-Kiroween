@@ -1,7 +1,8 @@
 """The site redesign spec (.kiro/specs/site-redesign): the start page's two choices and its filming
 tips, checked against the pipeline's own words, that no page of the app shows the old site's
-name or links to it, and the landing page, whose every number is checked against the devlog and
-docs/pipeline.md."""
+name or links to it, the landing page, whose every number is checked against the devlog and
+docs/pipeline.md, and the job page's one Share button, its script route and what a shared page
+never holds."""
 
 from __future__ import annotations
 
@@ -459,3 +460,185 @@ def test_property_3_every_number_on_the_landing_page_is_in_the_sources(shown, wh
     assert "₹" not in html and "reference run" not in text.lower()
     assert html.count("<h1") == 1 and ("room-line" in html) is (which == "room")
 
+
+# Task 4: sharing
+
+SHARE_STATES = {"no link": pages.ShareState(on=False), "link on": pages.ShareState(on=True),
+                "new link": pages.ShareState(on=True, new_link="https://splattr.example/shared/t")}
+HOST = "abc123.lambda-url.us-east-1.on.aws"
+
+
+def job_page(share: pages.ShareState | None, **changes) -> str:
+    return pages.result_page(job_view(**changes), csrf="c", poll_seconds=20,
+                             viewer=pages.Viewer("https://bucket.example/x.sog", None),
+                             download=True, share=share, listing=True)
+
+
+def shared_page(**changes) -> str:
+    return pages.result_page(job_view(**changes), csrf=None, poll_seconds=20,
+                             viewer=pages.Viewer("https://bucket.example/x.sog", None, "/shared/t/viewer"),
+                             download=False, share=None, shared=True)
+
+
+def test_one_share_button_sits_beside_the_title_and_is_the_pages_one_primary_button() -> None:
+    for name, share in SHARE_STATES.items():
+        html = job_page(share)
+        heading = html[html.index('<div class="result-heading">'):html.index('<div class="result-actions">')]
+        assert html.count('id="share-button"') == 1 and 'id="share-button"' in heading, name
+        assert heading.index("<h1>") < heading.index('id="status"') < heading.index('id="share-button"'), name
+        assert html.count("btn-primary") == 1, name
+        assert '<a class="btn" href="/listings/new?job=20261201-120000-abcdef">Make a listing</a>' in html, name
+    assert "share-button" not in job_page(None) and "share-menu" not in job_page(None)
+
+
+def test_with_no_link_one_click_makes_it_and_the_form_still_works_without_the_script() -> None:
+    html = job_page(SHARE_STATES["no link"])
+    assert ('<div class="share-menu"><form method="post" action="/jobs/20261201-120000-abcdef/share" '
+            'id="share-form" data-job="20261201-120000-abcdef"><input type="hidden" name="csrf" value="c">'
+            '<button id="share-button" type="submit" class="btn btn-primary">Share</button></form>'
+            '<p id="share-status" role="status"></p><section id="share" hidden>') in html
+    panel = html[html.index('<section id="share" hidden>'):html.index("</section>", html.index('id="share"'))]
+    assert '<input id="share-link" readonly value="">' in panel and 'id="copy-share-link"' in panel
+    assert "Anyone with this link can open this in 3D without signing in." in panel
+    assert 'action="/jobs/20261201-120000-abcdef/share/off"' in panel and "Make a new link" not in panel
+    # The script makes the link through the script route, shows the panel and copies the link
+    # inside the click, with the plain copy for browsers without ClipboardItem.
+    assert "api('POST', `/api/jobs/${form.dataset.job}/share`, {})" in APP_JS
+    assert "new ClipboardItem({" in APP_JS and "navigator.clipboard.writeText(value)" in APP_JS
+    assert "panel.hidden = false;" in APP_JS and "field.value = value;" in APP_JS
+    assert "shareButton();" in APP_JS
+
+
+def test_with_a_link_on_the_panel_says_it_cant_be_shown_again_and_offers_a_new_one_or_off() -> None:
+    html = job_page(SHARE_STATES["link on"])
+    assert ('<details class="share-menu"><summary class="btn btn-primary" id="share-button">Share'
+            '</summary><section id="share"><h2>Share</h2>') in html
+    panel = words(html[html.index('<section id="share">'):html.index("</details>", html.index('id="share"'))])
+    assert ("A share link is on. It was shown once, when it was made, and can't be shown again. "
+            "Making a new link turns the old one off.") in panel
+    assert "Make a new link" in panel and "Turn the link off" in panel
+    assert 'id="share-link"' not in html and "share-form" not in html
+    fresh = job_page(SHARE_STATES["new link"])
+    assert '<details class="share-menu" open>' in fresh
+    assert '<input id="share-link" readonly value="https://splattr.example/shared/t">' in fresh
+    assert "Copy it now: it's shown only once." in words(fresh)
+    assert fresh.count("Make a new link") == 1 and fresh.count("Turn the link off") == 1
+
+
+def test_the_page_says_its_own_address_is_private_and_the_share_link_is_the_one_to_send() -> None:
+    line = ("The address in your browser's bar is private: it opens only for you, signed in. To "
+            "show this to someone else, send the share link.")
+    for name, share in SHARE_STATES.items():
+        html = job_page(share)
+        assert line in words(html), name
+        assert html.index('class="result-bar"') < html.index('class="private-note"') < html.index('id="viewer-slot"')
+    # No such line where there's no link to send: an unfinished job, and the shared page itself.
+    assert "private-note" not in job_page(None, status="running", result_file=None)
+    assert "private" not in words(shared_page()).lower()
+
+
+def site(tmp_path):
+    from tests.website_helpers import seed_job, website
+    deps = website(tmp_path)
+    seed_job(deps)
+    return deps
+
+
+def ask(deps, method: str, path: str, **kwargs) -> dict:
+    from app.handler import handle
+    from tests.website_helpers import event
+    return handle(event(method, path, **kwargs), deps, deps.clock())
+
+
+def test_the_script_route_makes_a_link_that_opens_signed_out(tmp_path) -> None:
+    from tests.website_helpers import json_body, sign_in_as
+    deps = site(tmp_path)
+    cookies, csrf = sign_in_as(deps, "judges")
+    answer = ask(deps, "POST", f"/api/jobs/{JOB}/share", cookies=cookies, body="{}",
+                 headers={"x-csrf-token": csrf, "content-type": "application/json"})
+    assert answer["statusCode"] == 200
+    link = json_body(answer)["link"]
+    match = re.fullmatch(rf"https://{re.escape(HOST)}/shared/([A-Za-z0-9_-]{{43}})", link)
+    assert match and match.group(1) not in str(deps.aws.items)      # only its hash is kept
+    assert ask(deps, "GET", f"/shared/{match.group(1)}")["statusCode"] == 200
+    # A second click's link turns the first off, as the form's does.
+    again = json_body(ask(deps, "POST", f"/api/jobs/{JOB}/share", cookies=cookies, body="{}",
+                          headers={"x-csrf-token": csrf}))["link"]
+    assert again != link and ask(deps, "GET", f"/shared/{match.group(1)}")["statusCode"] == 404
+    assert ask(deps, "GET", again.removeprefix(f"https://{HOST}"))["statusCode"] == 200
+
+
+def test_the_script_route_refuses_without_a_session_the_token_or_the_owners_finished_job(tmp_path) -> None:
+    from tests.website_helpers import json_body, seed_job, sign_in_as
+    deps = site(tmp_path)
+    path = f"/api/jobs/{JOB}/share"
+    signed_out = ask(deps, "POST", path, body="{}")
+    assert signed_out["statusCode"] == 401 and json_body(signed_out) == {"error": "signed_out"}
+    cookies, csrf = sign_in_as(deps, "judges")
+    for headers in ({}, {"x-csrf-token": "wrong"}):
+        refused = ask(deps, "POST", path, cookies=cookies, body="{}", headers=headers)
+        assert refused["statusCode"] == 403 and json_body(refused)["error"] == "csrf"
+    # The form's token in the body doesn't count for a script route.
+    assert ask(deps, "POST", path, cookies=cookies, body=f"csrf={csrf}")["statusCode"] == 403
+    other, other_csrf = sign_in_as(deps, "other")
+    assert ask(deps, "POST", path, cookies=other, body="{}",
+               headers={"x-csrf-token": other_csrf})["statusCode"] == 404
+    seed_job(deps, "20261202-120000-abcdef", status=None, files=(), reports=("frames",))
+    unfinished = ask(deps, "POST", "/api/jobs/20261202-120000-abcdef/share", cookies=cookies,
+                     body="{}", headers={"x-csrf-token": csrf})
+    assert unfinished["statusCode"] == 400 and "finished job" in json_body(unfinished)["message"]
+    assert ask(deps, "GET", path, cookies=cookies)["statusCode"] == 404      # POST only
+    assert not [key for key in deps.aws.items if key[0] == "share"]
+
+
+def test_a_jobs_own_address_stays_private_while_its_share_link_opens(tmp_path) -> None:
+    from tests.website_helpers import json_body, sign_in_as
+    deps = site(tmp_path)
+    cookies, csrf = sign_in_as(deps, "judges")
+    link = json_body(ask(deps, "POST", f"/api/jobs/{JOB}/share", cookies=cookies, body="{}",
+                         headers={"x-csrf-token": csrf}))["link"]
+    for path in (f"/jobs/{JOB}", f"/jobs/{JOB}/download"):
+        signed_out = ask(deps, "GET", path)
+        assert signed_out["statusCode"] == 303 and signed_out["headers"]["Location"] == "/signin"
+    other, _ = sign_in_as(deps, "other")
+    assert ask(deps, "GET", f"/jobs/{JOB}", cookies=other)["statusCode"] == 404
+    shared = ask(deps, "GET", link.removeprefix(f"https://{HOST}"))
+    assert shared["statusCode"] == 200 and f'href="/jobs/{JOB}' not in shared["body"]
+    # Both routes that open without signing in are of their own kinds, and the job's isn't.
+    from app.handler import find_route
+    assert find_route("GET", "/shared/" + "a" * 43)[0].kind == "shared"
+    assert find_route("GET", "/l/abcdefghjk")[0].kind == "listing"
+    assert find_route("GET", f"/jobs/{JOB}")[0].kind == "page"
+    assert find_route("POST", f"/api/jobs/{JOB}/share")[0].kind == "script"
+
+
+# Feature: site-redesign, Property 4: for any job and share state, the job page has at most one
+# Share button, and a shared page holds no CSRF token, no private address and no download link
+
+share_states = st.one_of(st.none(), st.builds(pages.ShareState, on=st.booleans()),
+                         st.builds(pages.ShareState, on=st.just(True),
+                                   new_link=titles.map(lambda value: f"https://s.example/shared/{value}")))
+job_views = st.builds(lambda job, status, cameras, seconds: job_view(
+    job_id=job, status=status, has_cameras=cameras, run_seconds=seconds,
+    result_file="clean.sog" if status in ("done", "done_with_warnings") else None),
+    job_ids, st.sampled_from(["done", "done_with_warnings", "running", "failed", "ended"]),
+    st.booleans(), st.floats(min_value=0, max_value=20000))
+
+
+@settings(max_examples=100, deadline=None)
+@given(job_views, share_states, st.one_of(st.none(), titles), st.booleans())
+def test_property_4_one_share_button_and_a_shared_page_gives_nothing_private_away(
+        view, share, title, listing) -> None:
+    viewer = pages.Viewer("https://bucket.example/x.sog", None)
+    owner = pages.result_page(view, csrf="token-c", poll_seconds=20, viewer=viewer, download=True,
+                              share=share, title=title, listing=listing)
+    assert owner.count('id="share-button"') == (0 if share is None else 1)
+    assert owner.count("btn-primary") <= 1 and owner.count('id="share"') <= 1
+    assert ("private-note" in owner) is (share is not None)
+    shared = pages.result_page(view, csrf=None, poll_seconds=20, download=False, share=None,
+                               viewer=pages.Viewer("https://bucket.example/x.sog", None, "/shared/t/viewer"),
+                               shared=True, title=title)
+    for absent in ("csrf", "token-c", "/download", "share-button", 'id="share"', "/static/app.js",
+                   "/signout", "private-note"):
+        assert absent not in shared, absent
+    assert not [link for link in links(shared) if link.startswith("/jobs") or view.job_id in link]
