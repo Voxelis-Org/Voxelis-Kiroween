@@ -128,6 +128,19 @@ def test_delete_item_reaches_only_the_website_table_as_put_item_does() -> None:
     assert "Condition" not in deletes[0]
 
 
+def test_the_website_lists_and_reads_samples_and_nothing_more() -> None:
+    by_sid = {s["Sid"]: s for s in statements()}
+    listing = by_sid["ListSamples"]
+    assert listing["Action"] == "s3:ListBucket"
+    assert listing["Resource"] == {"Fn::GetAtt": ["JobBucket", "Arn"]}
+    assert listing["Condition"] == {"StringLike": {"s3:prefix": ["samples/*"]}}
+    reading = by_sid["ReadSamples"]
+    assert reading["Action"] == "s3:GetObject"
+    assert reading["Resource"] == {"Fn::Sub": "${JobBucket.Arn}/samples/*"}
+    sample = website_config().sample_video_key
+    assert iam_match(reading["Resource"]["Fn::Sub"].split("}/", 1)[1], sample)
+
+
 def test_the_policy_description_is_the_deployed_one() -> None:
     # CloudFormation replaces a managed policy whose Description changes, so it stays as deployed
     # and a permission change shows as a Modify with no replacement.
@@ -154,6 +167,7 @@ def write_patterns() -> list[str]:
     ("work/20261201-120000-abcdef/frames/1.jpg", False),
     ("jobs/_smoke/ami-0123456789abcdef0.json", False),
     ("website/" + "a" * 40 + ".zip", False),
+    ("samples/IMG_0653-no-audio.mov", False),
 ])
 def test_the_website_writes_never_reach_a_jobs_results(key: str, allowed: bool) -> None:
     assert any(iam_match(pattern, key) for pattern in write_patterns()) is allowed

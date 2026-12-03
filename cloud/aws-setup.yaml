@@ -711,6 +711,20 @@ Resources:
             Resource:
               - !Sub "${JobBucket.Arn}/jobs/*"
               - !Sub "${JobBucket.Arn}/uploads/*"
+          # Our sample video for judges, which the account owner puts under samples/: the Start
+          # page checks it's there, links to its download and copies it into a new job's input/.
+          - Sid: ListSamples
+            Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt JobBucket.Arn
+            Condition:
+              StringLike:
+                s3:prefix:
+                  - "samples/*"
+          - Sid: ReadSamples
+            Effect: Allow
+            Action: s3:GetObject
+            Resource: !Sub "${JobBucket.Arn}/samples/*"
           - Sid: WriteUploadsAndJobInputs
             Effect: Allow
             Action:

@@ -32,7 +32,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -393,7 +393,35 @@ def start_get(ctx: Ctx) -> Response:
     line = stop_line(deps.website) if is_stopped(ctx.now, deps.website) else None
     return html_response(pages.start_page(presets, deps.config.jobs().default_preset,
                                           csrf=session.csrf, stop_line=line,
-                                          part_retries=deps.website.part_link_retries))
+                                          part_retries=deps.website.part_link_retries,
+                                          sample=_sample_there(deps)))
+
+
+def _sample_there(deps: Deps) -> bool:
+    """Whether our sample video is set and in the bucket, so the Start page can offer it."""
+    key = deps.website.sample_video_key
+    if not key:
+        return False
+    try:
+        stack_for(deps)
+        return deps.aws.s3_size(key) is not None
+    except Exception as error:   # the page still answers, without the sample
+        deps.log.warning("sample: %s", type(error).__name__)
+        return False
+
+
+def sample_download(ctx: Ctx) -> Response:
+    """Our sample video's download: a presigned link that lasts `sample_link_seconds`."""
+    deps, wc = ctx.deps, ctx.deps.website
+    _session(ctx)
+    if not wc.sample_video_key:
+        raise not_found()
+    stack_for(deps)
+    if deps.aws.s3_size(wc.sample_video_key) is None:
+        raise not_found()
+    name = PurePosixPath(wc.sample_video_key).name
+    return sessions.redirect(deps.aws.s3_download_link(wc.sample_video_key, name,
+                                                       wc.sample_link_seconds))
 
 
 def _job_id(ctx: Ctx) -> str:
@@ -973,6 +1001,16 @@ def api_start(ctx: Ctx) -> Response:
     body = _json(ctx)
     started = website_start.start(ctx.deps, _session(ctx), body.get("upload"), body.get("preset"),
                                   ctx.now)
+    return _started(started)
+
+
+def api_start_sample(ctx: Ctx) -> Response:
+    body = _json(ctx)
+    return _started(website_start.start_sample(ctx.deps, _session(ctx), body.get("preset"),
+                                               ctx.now))
+
+
+def _started(started: website_start.Started) -> Response:
     data: dict[str, Any] = {"job": started.job_id, "outcome": started.outcome}
     if started.outcome == "unknown":
         data["message"] = website_start.UNKNOWN
@@ -1024,6 +1062,7 @@ ROUTES: tuple[Route, ...] = (
     _route("GET", r"/", "open", home),
     _route("GET", r"/jobs", "page", jobs_page),
     _route("GET", r"/start", "page", start_get),
+    _route("GET", r"/start/sample", "page", sample_download),
     _route("GET", rf"/jobs/{_JOB}", "page", result),
     _route("GET", rf"/jobs/{_JOB}/download", "page", download),
     _route("POST", rf"/jobs/{_JOB}/share", "page", share_make),
@@ -1051,6 +1090,7 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", rf"/api/uploads/{_UPLOAD}/complete", "script", api_complete),
     _route("POST", rf"/api/uploads/{_UPLOAD}/abort", "script", api_abort),
     _route("POST", r"/api/jobs", "script", api_start),
+    _route("POST", r"/api/jobs/sample", "script", api_start_sample),
     _route("GET", rf"/api/jobs/{_JOB}/status", "script", api_status),
     _route("POST", rf"/api/showcase/{_JOB}/view", "script", api_use_view),
     _route("POST", rf"/api/listings/{_LISTING}/rooms", "script", api_listing_room),

@@ -54,10 +54,11 @@ _WHOLE_FLOORS: dict[str, int] = {
     "listing_max_text_chars": 1, "listing_max_price": 1, "listing_max_area_sqft": 1,
     "listing_max_count": 1, "listing_max_floor": 0, "enquiry_max_message_chars": 1,
     "enquiry_keep_days": 1, "enquiry_per_address_hour": 1, "enquiry_per_listing_day": 1,
+    "sample_link_seconds": 1,
 }
 _DOLLAR_KEYS = ("daily_cost_usd", "total_cost_usd")
 _TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site", "site_origin",
-              "proxy_secret_sha256", "showcase_sog", "showcase_sog_note")
+              "proxy_secret_sha256", "showcase_sog", "showcase_sog_note", "sample_video_key")
 _LIST_KEYS = ("cloudshell_modules", "showcase_owners")
 # The widest field of view a viewer may ask for, in degrees: a camera can't see half the world.
 _FOV_LIMIT = 180
@@ -69,6 +70,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _OWNER = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # A file name in a job's out/ folder, with no folder: the showcase's own copy of a splat.
 _OUT_SOG = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\.sog")
+# The sample video's key: a video file straight under samples/, which the website's role may read.
+_SAMPLE_KEY = re.compile(r"samples/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(mov|mp4|MOV|MP4)")
 KEYS = frozenset(_WHOLE_FLOORS) | frozenset(_DOLLAR_KEYS) | frozenset(_TEXT_KEYS) | frozenset(_LIST_KEYS)
 
 
@@ -132,6 +135,8 @@ class WebsiteConfig:
     showcase_layout_max_spots: int
     showcase_sog: str                   # a file name in a job's out/, like "showcase.sog"
     showcase_sog_note: str
+    sample_video_key: str               # "" when there's no sample video
+    sample_link_seconds: int
     site_origin: str
     proxy_secret_sha256: str            # "" when no proxy is trusted
     listing_max_per_account: int
@@ -174,6 +179,7 @@ class WebsiteConfig:
                    showcase_owners=_owners(data), public_site=_public_site(data),
                    showcase_sog=_showcase_sog(data),
                    showcase_sog_note=_note(data, "showcase_sog_note", whole["max_credit_chars"]),
+                   sample_video_key=_sample_key(data),
                    site_origin=_site(data, "site_origin", "https://splattr.voxelis.in"),
                    proxy_secret_sha256=_proxy_hash(data), **whole)
 
@@ -290,6 +296,14 @@ def _showcase_sog(data: Mapping[str, Any]) -> str:
     return value
 
 
+def _sample_key(data: Mapping[str, Any]) -> str:
+    value = _present(data, "sample_video_key")
+    if not isinstance(value, str) or not (value == "" or _SAMPLE_KEY.fullmatch(value)):
+        raise PipelineError("[website] sample_video_key in config.toml must be empty or a .mov or "
+                            '.mp4 file straight under samples/, like "samples/IMG_0653-no-audio.mov".')
+    return value
+
+
 def _note(data: Mapping[str, Any], key: str, most: int) -> str:
     value = _present(data, key)
     if (not isinstance(value, str) or not value.strip() or len(value) > most
@@ -326,7 +340,7 @@ def _check_showcase(whole: Mapping[str, int]) -> None:
 
 
 def _check_links(whole: Mapping[str, int]) -> None:
-    for key in ("upload_link_seconds", "download_link_seconds"):
+    for key in ("upload_link_seconds", "download_link_seconds", "sample_link_seconds"):
         if whole[key] > S3_MAX_LINK_SECONDS:
             raise PipelineError(f"[website] {key} in config.toml must be at most "
                                 f"{S3_MAX_LINK_SECONDS} seconds (7 days), S3's longest link.")

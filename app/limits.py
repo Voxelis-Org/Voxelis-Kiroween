@@ -2,7 +2,8 @@
 Reservation.
 
 A Reservation is one `TransactWriteItems` of four items: the UTC_Day's counters, the total counter,
-a new held job item and the Upload marked as used. Each counter's condition lets the write pass only
+a new held job item and the Upload marked as used. A Job from the sample video has no Upload, so its
+Reservation is the first three. Each counter's condition lets the write pass only
 while the Reservation fits, so the limits can't be passed even by starts at the same moment. A
 give-back is one transaction conditioned on the job item still being held, so it happens at most
 once. Nothing else writes the counters, and no Job's real cost is written back.
@@ -41,7 +42,7 @@ USED_MESSAGE = ("That upload has already started a job, or it isn't finished. Up
 class Reservation:
     job_id: str
     account: str
-    upload_id: str
+    upload_id: str | None       # None for a Job from the sample video, which has no Upload
     preset: str
     cents: int
     day: str = ""               # the UTC_Day it was taken in, YYYY-MM-DD
@@ -127,9 +128,11 @@ def take(aws: Aws, draft: Reservation, steps: int, clock: Callable[[], datetime]
         Change(TOTAL, (Add("cents", c),),
                Or((NotExists("cents"), AtMost("cents", wc.total_cost_cents - c)))),
         Put(_job_item(reservation, steps, now), ITEM_ABSENT),
-        Change(upload_key(draft.account, draft.upload_id), (Set("used_by", draft.job_id),),
-               And((Equals("state", "complete"), NotExists("used_by")))),
     ]
+    if draft.upload_id is not None:   # the sample video has no Upload to mark as used
+        items.append(Change(upload_key(draft.account, draft.upload_id),
+                            (Set("used_by", draft.job_id),),
+                            And((Equals("state", "complete"), NotExists("used_by")))))
     try:
         aws.table_transact(items, token=draft.job_id)
     except ConditionFailed as failed:
@@ -154,6 +157,8 @@ def give_back(aws: Aws, reservation: Reservation) -> bool:
         aws.table_transact(items)
     except (ConditionFailed, TransactionConflict):
         return False
+    if reservation.upload_id is None:
+        return True
     try:
         aws.table_update(upload_key(reservation.account, reservation.upload_id),
                          (Remove("used_by"),), Equals("used_by", reservation.job_id))
@@ -164,9 +169,15 @@ def give_back(aws: Aws, reservation: Reservation) -> bool:
 
 def _job_item(reservation: Reservation, steps: int, now: datetime) -> dict[str, str | int]:
     key = job_key(reservation.account, reservation.job_id)
-    return {"pk": key.pk, "sk": key.sk, "state": "held", "preset": reservation.preset,
-            "cents": reservation.cents, "day": reservation.day, "started_at": int(now.timestamp()),
-            "steps": steps, "upload": reservation.upload_id, "launch": "pending"}
+    item: dict[str, str | int] = {
+        "pk": key.pk, "sk": key.sk, "state": "held", "preset": reservation.preset,
+        "cents": reservation.cents, "day": reservation.day, "started_at": int(now.timestamp()),
+        "steps": steps, "launch": "pending"}
+    if reservation.upload_id is None:
+        item["source"] = "sample"
+    else:
+        item["upload"] = reservation.upload_id
+    return item
 
 
 def _refusal(aws: Aws, index: int | None, day: str, wc: WebsiteConfig) -> PublicRefusal:

@@ -118,6 +118,27 @@
     }
   }
 
+  // Our sample video: the website copies it into the new job inside storage, so nothing uploads.
+  async function startSample(button) {
+    const chosen = document.querySelector('input[name="preset"]:checked');
+    if (!chosen) {
+      showMessage('Pick a preset first.', 'error');
+      return;
+    }
+    const start = document.getElementById('start');
+    button.disabled = true;
+    if (start) start.disabled = true;
+    try {
+      showMessage('Starting a job with our sample video…');
+      const job = await api('POST', '/api/jobs/sample', { preset: chosen.value });
+      location.assign(`/jobs/${job.job}`);
+    } catch (error) {
+      showMessage(error instanceof Refusal ? error.message : 'Something went wrong. Try again.', 'error');
+      button.disabled = false;
+      if (start) start.disabled = false;
+    }
+  }
+
   function refresh() {
     const jobId = main && main.dataset.jobId;
     const seconds = Number(main && main.dataset.pollSeconds);
@@ -171,6 +192,10 @@
       event.preventDefault();
       start(form);
     });
+  }
+  const sampleButton = document.getElementById('start-sample');
+  if (sampleButton) {
+    sampleButton.addEventListener('click', () => startSample(sampleButton));
   }
   const shareLink = document.getElementById('share-link');
   const copyShareLink = document.getElementById('copy-share-link');

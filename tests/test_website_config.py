@@ -86,6 +86,11 @@ def test_other_refusals_name_their_key() -> None:
         assert "showcase_sog" in refused(showcase_sog=bad)
     for bad in ("", "   ", "two\nlines", "x" * 201, None):
         assert "showcase_sog_note" in refused(showcase_sog_note=bad)
+    for bad in ("uploads/IMG_1.mov", "samples/a/b.mov", "samples/x.avi", "samples/../x.mov",
+                "samples/.mov", "/samples/x.mov", 3):
+        assert "sample_video_key" in refused(sample_video_key=bad)
+    assert "sample_link_seconds" in refused(sample_link_seconds=0)
+    assert "sample_link_seconds" in refused(sample_link_seconds=8 * 24 * 3600)
     assert "typo_key" in refused(typo_key=1)
 
 
@@ -93,6 +98,14 @@ def test_the_showcase_copy_and_its_note() -> None:
     wc = load_website_config(REAL_CONFIG)
     assert wc.showcase_sog == "showcase.sog"
     assert wc.showcase_sog_note == "Laptop logos removed by hand after training"
+
+
+def test_the_sample_video() -> None:
+    wc = load_website_config(REAL_CONFIG)
+    assert (wc.sample_video_key, wc.sample_link_seconds) == ("samples/IMG_0653-no-audio.mov", 300)
+    data = website_mapping()
+    data["sample_video_key"] = ""
+    assert WebsiteConfig.from_mapping(data, max_video_bytes=4294967296).sample_video_key == ""
 
 
 def test_the_config_loader_refuses_a_toml_date_in_website(tmp_path: Path) -> None:

@@ -254,6 +254,58 @@ def test_a_whole_upload_and_start_through_the_api(deps, monkeypatch, caplog) -> 
     assert "POST api_start 200" in caplog.text
 
 
+SAMPLE = "samples/IMG_0653-no-audio.mov"
+
+
+def test_the_start_page_offers_our_sample_video(deps) -> None:
+    from dataclasses import replace
+    cookies, _ = sign_in_as(deps, "judges")
+    html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
+    assert "start-sample" not in html                          # not in the bucket yet
+    deps.aws.objects[SAMPLE] = b"\x00" * 64
+    html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
+    assert 'href="/start/sample">Download our sample video</a>' in html
+    assert 'id="start-sample"' in html and "Start a job with our sample video" in html
+    deps.website = replace(deps.website, sample_video_key="")
+    html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
+    assert "/start/sample" not in html and "start-sample" not in html
+
+
+def test_the_sample_download_is_a_presigned_link_for_five_minutes(deps) -> None:
+    from dataclasses import replace
+    cookies, _ = sign_in_as(deps, "judges")
+    assert handle(event("GET", "/start/sample", cookies=cookies), deps,
+                  deps.clock())["statusCode"] == 404           # not in the bucket yet
+    deps.aws.objects[SAMPLE] = b"\x00" * 64
+    answer = handle(event("GET", "/start/sample", cookies=cookies), deps, deps.clock())
+    assert answer["statusCode"] == 303
+    link = deps.aws.links[answer["headers"]["Location"]]
+    assert (link.key, link.filename) == (SAMPLE, "IMG_0653-no-audio.mov")
+    assert (link.expires - deps.aws.now).total_seconds() == 300
+    signed_out = handle(event("GET", "/start/sample"), deps, deps.clock())
+    assert signed_out["statusCode"] == 303 and signed_out["headers"]["Location"] == "/signin"
+    deps.website = replace(deps.website, sample_video_key="")
+    assert handle(event("GET", "/start/sample", cookies=cookies), deps,
+                  deps.clock())["statusCode"] == 404
+
+
+def test_a_sample_start_needs_a_sign_in_and_the_csrf_token(deps) -> None:
+    cookies, csrf = sign_in_as(deps, "judges")
+    deps.aws.objects[SAMPLE] = b"\x00" * 64
+    body = json.dumps({"preset": "fast"})
+    signed_out = handle(event("POST", "/api/jobs/sample", body=body), deps, deps.clock())
+    assert signed_out["statusCode"] == 401
+    no_token = handle(event("POST", "/api/jobs/sample", cookies=cookies, body=body), deps,
+                      deps.clock())
+    assert no_token["statusCode"] == 403
+    # With the token it reaches the start, which refuses this file as no video before anything
+    # is reserved.
+    answer = handle(event("POST", "/api/jobs/sample", cookies=cookies, body=body,
+                          headers={"x-csrf-token": csrf}), deps, deps.clock())
+    assert answer["statusCode"] == 422 and json_body(answer)["error"] == "video"
+    assert not any(op == "table_transact" for op, _ in deps.aws.calls)
+
+
 def test_the_start_page_after_the_stop_time(deps) -> None:
     deps.clock.now = deps.website.stop_starting_at
     cookies, _ = sign_in_as(deps, "judges")
@@ -282,7 +334,7 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                f"/l/{LISTING_ID}/viewer/embed.js", "/l/short", "/listings", "/listings/new",
                f"/listings/{LISTING_ID}", f"/listings/{LISTING_ID}/state", "/enquiries",
                f"/enquiries/0000000000-00000000", f"/api/listings/{LISTING_ID}/rooms",
-               f"/api/listings/{LISTING_ID}/view"]
+               f"/api/listings/{LISTING_ID}/view", "/start/sample", "/api/jobs/sample"]
 # The landing page at / answers signed out too: a signed-in request goes on to /jobs.
 OPEN = {("GET", "/signin"), ("POST", "/signin"), ("GET", "/static/style.css"),
         ("GET", "/static/public.js"), ("GET", "/favicon.ico"), ("GET", "/voxelis.svg"),

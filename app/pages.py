@@ -341,8 +341,22 @@ _TIPS = ("Light every room and open the doors between them.",
          "Two to four minutes covers most flats. MP4 or MOV, straight from the phone.")
 
 
+def _sample_panel() -> str:
+    """Our sample video, for a judge with no video of their own: its download, and a job from it
+    that the website copies inside storage, with the quality picked above."""
+    return ('<section class="sample panel" id="sample" aria-labelledby="sample-title">'
+            '<h2 id="sample-title">No video to hand?</h2>'
+            '<p>Try ours: a slow walk round one room, filmed on a phone, with no sound.</p>'
+            '<div class="sample-actions">'
+            '<a class="btn" id="download-sample" href="/start/sample">Download our sample video</a>'
+            '<button type="button" id="start-sample" class="btn btn-primary">'
+            'Start a job with our sample video</button></div>'
+            '<p class="muted small">The job uses the quality picked above, and nothing is uploaded '
+            'from this device.</p></section>')
+
+
 def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
-               stop_line: str | None, part_retries: int) -> str:
+               stop_line: str | None, part_retries: int, sample: bool = False) -> str:
     head = _head("New tour", "Pick a video of the home, filmed slowly while you walk through it, "
                  "then press Start. The video goes straight to storage, never through this page.")
     if stop_line is not None:
@@ -375,7 +389,8 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
     aside = ('<aside class="tips panel"><h2>How to film a home</h2>'
              f'<ol class="tip-list">{tips}</ol><p class="muted small">Once it starts, make a '
              'listing from the tour\'s page and fill in the details while it runs.</p></aside>')
-    body = f'<div class="wrap">{head}<div class="split">{form}{aside}</div></div>'
+    left = f'<div class="start-main">{form}{_sample_panel()}</div>' if sample else form
+    body = f'<div class="wrap">{head}<div class="split">{left}{aside}</div></div>'
     return layout("New tour", body, csrf=csrf, signed_in=True, page="start",
                   data={"part-retries": part_retries}, current="/start", heading=False)
 

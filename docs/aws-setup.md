@@ -282,6 +282,10 @@ A public entry's page loads only the job's `out/clean.sog`, `out/cameras.json` a
 
 A splat edited by hand after training, like one with the laptop logos taken out, goes in the job's `out/` as `[website] showcase_sog` (`showcase.sog`). Upload it in the S3 console, or in CloudShell with `aws s3 cp clean.sog s3://<bucket>/jobs/<job id>/out/showcase.sog`. While the job has that file, its public entry's `/showcase/<job id>/clean.sog` redirects to it and the page says `showcase_sog_note` ("Laptop logos removed by hand after training"). The job's own page, its download and its `clean.sog` stay as the pipeline made them, and the showcase manager says which file each entry serves. Delete `showcase.sog` to go back to `clean.sog`.
 
+### The sample video
+
+`[website] sample_video_key` (`samples/IMG_0653-no-audio.mov`) is our own video for judges with none to hand. Upload it once to the job bucket, in the S3 console or in CloudShell with `aws s3 cp IMG_0653-no-audio.mov s3://<bucket>/samples/IMG_0653-no-audio.mov`. The signed-in Start page then has "Download our sample video", a presigned link that lasts `sample_link_seconds` (5 minutes), and "Start a job with our sample video", which copies it inside S3 into the new job's `input/` and starts the job through the same checks, limits and spend guard as an upload. The website may list and read `samples/` and writes nothing there. With the key empty, or the file not uploaded yet, the Start page doesn't offer it, and both routes say it isn't available.
+
 ### The read profile and the judges' videos
 
 The project group's read policy, and so the read profile Kiro uses, can read `uploads/` and every job's `input/`, which hold the judges' and users' videos. Kiro never opens or downloads them: the status and download commands read only a job's `out/`.

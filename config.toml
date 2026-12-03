@@ -1052,6 +1052,12 @@ showcase_layout_max_spots = 64
 showcase_sog = "showcase.sog"
 # What a public entry's page says while it serves that copy.
 showcase_sog_note = "Laptop logos removed by hand after training"
+# Our sample video in the job bucket, for judges with no video of their own. The signed-in Start
+# page links to its download and can start a job from it, copied inside S3 with no upload. It must
+# be under samples/, which the website may read. Empty turns the sample off.
+sample_video_key = "samples/IMG_0653-no-audio.mov"
+# How long the sample video's download link lasts, in seconds (5 minutes).
+sample_link_seconds = 300
 # The website's own address on its custom domain. A Cloudflare Worker there (deploy/splattr/)
 # passes every request on to the function URL. The website takes form posts from this origin as its
 # own, and builds the links it hands out on it when a request came through that Worker.
