@@ -226,8 +226,8 @@ legend + * { clear: both; }
 .chip { display: inline-flex; align-items: center; gap: var(--s-2); min-height: 38px; padding: 0 var(--s-4); border: 1px solid var(--line-strong); border-radius: 999px; font-weight: 550; cursor: pointer; }
 .chip:has(input:checked) { border-color: var(--signal); background: var(--signal-soft); }
 .chip:has(input:focus-visible), .check:has(input:focus-visible) { outline: 2px solid var(--signal); outline-offset: 2px; }
-.copy-row { display: flex; gap: var(--s-2); }
-.copy-row input { flex: 1; min-width: 0; }
+.copy-row { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.copy-row input { flex: 1 1 200px; min-width: 0; }
 .trap { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 
 /* ---------- empty states ---------- */

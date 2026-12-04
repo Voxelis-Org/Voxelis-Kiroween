@@ -44,7 +44,7 @@ Sessions are per domain, so someone signed in on the function URL signs in again
 
 ## The look
 
-The pages follow voxelis.in's design: the dark ink background, one sticky header with the cube mark, big tight headings, bordered tiles with 16-pixel corners, pill labels and the one blue signal colour (`app/static/style.css`). The font is the system's Helvetica Neue or Arial: voxelis.in's Archivo is under the SIL Open Font License, which isn't on our licence list, so it isn't shipped. On a phone the header's links scroll sideways, so there's no menu script.
+The pages follow voxelis.in's design: the dark ink background, one sticky header with the cube mark, big tight headings, bordered tiles with 16-pixel corners, pill labels and the one blue signal colour (`app/static/style.css`). The font is the system's Helvetica Neue or Arial: voxelis.in's Archivo is under the SIL Open Font License, which isn't on our licence list, so it isn't shipped. On a phone the header's links scroll sideways, so there's no menu script. Every size in the stylesheet comes from one type scale and one spacing scale in its `:root`, and each page has at most one primary button.
 
 Every page is still a plain `str` template in `app/pages.py` with every value through `html.escape`, no inline script or style, and the same Content-Security-Policy. The pages:
 

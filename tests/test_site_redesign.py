@@ -888,6 +888,21 @@ def test_every_list_has_a_real_empty_state() -> None:
     assert "No tour stops yet" in every_page()["showcase manager"]
 
 
+def test_a_job_still_being_made_says_where_its_scene_will_show() -> None:
+    for status in ("starting", "running"):
+        html = pages.result_page(job_view(status=status, result_file=None, step=2), csrf="c",
+                                 poll_seconds=20, viewer=None, download=True, share=None)
+        assert ('<section id="viewer-slot" aria-labelledby="viewer-label" class="tour-wait">'
+                '<h2 id="viewer-label">3D viewer</h2>') in html, status
+        assert "The scene shows here when the job is done. This page checks on it by itself" in words(html)
+        assert 'data-poll-seconds="20"' in html              # and it does check: the script polls
+    # A job that ended has no such line: its error or its warnings say what happened.
+    for status in ("failed", "ended", "done"):
+        html = pages.result_page(job_view(status=status, result_file=None), csrf="c", poll_seconds=20,
+                                 viewer=None, download=True, share=None)
+        assert "tour-wait" not in html and "The scene shows here" not in html, status
+
+
 def test_forms_line_up_on_one_grid_and_every_label_has_its_control() -> None:
     built = {**every_page(), **listing_pages(a_listing(), [an_enquiry()])}
     for name, html in built.items():

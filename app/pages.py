@@ -562,7 +562,15 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
                        for t in view.step_times)
         steps = f'<h2>Steps</h2><ul class="steps">{rows}</ul>'
     details = f'<details class="details"><summary>Details</summary>{facts}{steps}</details>'
-    parts = ["".join(bar), *notes, _viewer_slot(viewer), details]
+    slot = _viewer_slot(viewer)
+    if viewer is None and view.status not in FINAL:
+        # Nothing to show yet: say where the scene will be, and that the page looks after itself.
+        slot = ('<section id="viewer-slot" aria-labelledby="viewer-label" class="tour-wait">'
+                '<h2 id="viewer-label">3D viewer</h2>'
+                '<span class="card-cube" aria-hidden="true"></span>'
+                '<p>The scene shows here when the job is done. This page checks on it by itself, '
+                'so you can leave it open or come back later.</p></section>')
+    parts = ["".join(bar), *notes, slot, details]
     data: dict[str, object] = {}
     if view.status not in FINAL:
         data = {"job-id": view.job_id, "poll-seconds": poll_seconds}
