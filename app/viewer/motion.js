@@ -1,6 +1,6 @@
 // Whether the camera moved between two frames, from its world transform. The viewer asks for the
 // next frame whenever it did, so frames keep coming while the camera moves, from drags, keys, the
-// tour, walk mode or a game round alike. Pure, with no engine and no page, so the tests run it in
+// tour, a joystick or a game round alike. Pure, with no engine and no page, so the tests run it in
 // Node.
 //
 // The canvas keeps one resolution while the camera moves. Resizing a WebGL canvas clears its

@@ -1,13 +1,13 @@
 // How the visitor gets around: the engine's own camera controls, vendor/camera-controls.mjs, set
-// up for a splat in orbit mode or walk mode, and who drives the camera when. It takes the engine's
-// objects as arguments and imports none of them, so the tests run it in Node.
+// up for walking through a splat, and who drives the camera when. It takes the engine's objects
+// as arguments and imports none of them, so the tests run it in Node.
 //
-// - Orbit mode, the default, turns around a point in the middle of the scene, so the room can be
-//   seen from every side like a dollhouse. Walk mode looks around from where the camera stands,
-//   and on a touch screen moves and turns with the engine's two on-screen joysticks.
-// - On a laptop both modes keep the engine's own switching between orbiting and flying: the keys
-//   fly, and the wheel and a right drag work on the point ahead. Only a left drag differs: it
-//   orbits in orbit mode and looks in walk mode, and with Shift held it pans in both.
+// - The visitor walks. There is one way of moving and no button for it: the view turns from where
+//   the camera stands and the keys move it. On a touch screen the engine's two on-screen
+//   joysticks move and turn.
+// - On a laptop a left drag looks around, and with Shift held it pans. The keys fly, and the
+//   wheel and a right drag work on the point ahead, which is why a laptop keeps the controls'
+//   orbiting switched on.
 // - The controls write the camera every frame. While the tour plays, or while something borrows
 //   the camera, like a game round, the controls still read their input, so their counts of held
 //   keys, buttons and fingers stay right, and the viewer puts the camera where the tour or the
@@ -21,10 +21,10 @@ import { forwardOf } from './cameras.js';
 export const MOVE_SPEED = 0.4;
 const FAST = 2;
 const SLOW = 0.5;
-// How near and how far the orbit's point can be, in scene lengths.
+// How near and how far the point ahead can be, in scene lengths.
 export const ZOOM_RANGE = [0.01, 10];
-// The nearest the orbit's point is put in front of the camera, in scene lengths, so a camera that
-// looks away from the middle of the scene still turns around something ahead of it.
+// The nearest the point ahead is put in front of the camera, in scene lengths, so a camera that
+// looks away from the middle of the scene still zooms toward something ahead of it.
 export const PIVOT_NEAREST = 0.1;
 // Looking further up or down than this, in degrees, would flip the view over.
 const MAX_PITCH = 89;
@@ -43,9 +43,9 @@ export const MOVE_KEYS = new Set([
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 
-// The point the orbit turns around when the controls take the camera: on the view's line of
-// sight, as far ahead as the middle of the scene is, but at least PIVOT_NEAREST and at most the
-// far end of ZOOM_RANGE away. view is { position, yaw, pitch, sceneLength } and centre is the
+// The point ahead when the controls take the camera, which the wheel zooms toward and a right
+// drag pans with. It's the engine's orbit point: on the view's line of sight, as far ahead as the
+// middle of the scene is, but at least PIVOT_NEAREST and at most the far end of ZOOM_RANGE away. view is { position, yaw, pitch, sceneLength } and centre is the
 // middle of the scene, both in the viewer's frame.
 export function orbitPivot(view, centre) {
     const f = forwardOf(view.yaw, view.pitch);
@@ -65,17 +65,13 @@ export function yawPitchOfAxes(forward, right) {
     };
 }
 
-// What a left drag does: it orbits in orbit mode and looks in walk mode, and pans with Shift held.
-export function leftButtonFor(mode, shift) {
-    if (shift) {
-        return 'pan';
-    }
-    return mode === 'walk' ? 'look' : 'orbit';
+// What a left drag does: it looks around, and pans with Shift held.
+export function leftButtonFor(shift) {
+    return shift ? 'pan' : 'look';
 }
 
-// The controls' speeds and ranges for a scene of the given length, and the parts that don't
-// change with the mode: the right and middle buttons pan, and a touch screen's walk mode has two
-// joysticks. Vec2 is the engine's.
+// The controls' speeds and ranges for a scene of the given length: the right and middle buttons
+// pan, and a touch screen has two joysticks. Vec2 is the engine's.
 // speed is a factor on the normal move speed, like a showcase entry's move speed.
 export function configure(controls, sceneLength, Vec2, speed = 1) {
     controls.moveSpeed = MOVE_SPEED * speed * sceneLength;
@@ -88,22 +84,15 @@ export function configure(controls, sceneLength, Vec2, speed = 1) {
     controls.mobileInputLayout = 'joystick-joystick';
 }
 
-// Puts the controls in orbit or walk mode through their public switches: turning one of
-// enableOrbit and enableFly off moves them into the other mode. On a laptop the other is turned
-// back on, so the keys still fly in orbit mode and the wheel still zooms in walk mode. On a touch
-// screen walk mode leaves orbiting off, or a double tap's focus would end in orbit mode and the
-// joysticks would stop working.
-export function applyMode(controls, mode, touch) {
-    if (mode === 'walk') {
-        controls.enableFly = true;
-        controls.enableOrbit = false;
-        controls.enableOrbit = !touch;
-    } else {
-        controls.enableOrbit = true;
-        controls.enableFly = false;
-        controls.enableFly = true;
-    }
-    controls.leftButton = leftButtonFor(mode, false);
+// Sets the controls walking through their public switches: turning orbiting off moves them into
+// flying, where a drag looks around in place. On a laptop orbiting is turned back on, so the wheel
+// still zooms toward the point ahead. On a touch screen it stays off, or a double tap's focus
+// would end in orbiting and the joysticks would stop working.
+export function applyWalk(controls, touch) {
+    controls.enableFly = true;
+    controls.enableOrbit = false;
+    controls.enableOrbit = !touch;
+    controls.leftButton = leftButtonFor(false);
 }
 
 // The viewer's side of the controls. options:
@@ -111,44 +100,31 @@ export function applyMode(controls, mode, touch) {
 //   camera       the camera's entity
 //   Vec3         the engine's Vec3
 //   view         the viewer's view object, which place() puts the camera at
-//   centre       the middle of the scene, which the orbit turns around
+//   centre       the middle of the scene, which sets how far ahead the point ahead is
 //   touch        whether this is a touch screen
 //   place()      puts the camera where view says
 //
-// Returns { mode, setMode(mode), attach(), press(shift), focusOn(point), read() }.
+// Returns { attach(), press(shift), focusOn(point), read() }.
 export function createNavigation({ controls, camera, Vec3, view, centre, touch, place }) {
-    let mode = 'orbit';
-    // Gives the camera to the controls where view puts it, in the visitor's mode, turning around
-    // orbitPivot. The mode is put back because keys pressed meanwhile can leave the controls
-    // flying, where two fingers don't pan.
+    // Gives the camera to the controls where view puts it, walking, with the point ahead at
+    // orbitPivot. Walking is set again each time, because a wheel or a right drag meanwhile can
+    // leave a laptop's controls orbiting.
     const attach = () => {
-        applyMode(controls, mode, touch);
+        applyWalk(controls, touch);
         place();
         const [x, y, z] = orbitPivot(view, centre);
         controls.focusPoint = new Vec3(x, y, z);
     };
     return {
-        get mode() {
-            return mode;
-        },
         attach,
-        setMode(next) {
-            mode = next === 'walk' ? 'walk' : 'orbit';
-            attach();
-        },
         // A left mouse press, before the controls read it: with Shift held, it pans.
         press(shift) {
-            controls.leftButton = leftButtonFor(mode, shift);
+            controls.leftButton = leftButtonFor(shift);
         },
-        // A double-click or double tap on a point of the splat: orbit mode glides to turn around
-        // it and walk mode turns to face it.
+        // A double-click or double tap on a point of the splat turns to face it, from where the
+        // camera stands.
         focusOn([x, y, z]) {
-            const point = new Vec3(x, y, z);
-            if (mode === 'walk') {
-                controls.look(point);
-            } else {
-                controls.focus(point);
-            }
+            controls.look(new Vec3(x, y, z));
         },
         // Writes where the controls left the camera into view.
         read() {

@@ -7,7 +7,7 @@ Splattr turns a phone walkthrough into a 3D Gaussian splat you can explore, down
 
 **[Open Splattr →](https://splattr.voxelis.in)** · [Project status](docs/status.md) · [AWS setup](docs/aws-setup.md)
 
-The live site is at https://splattr.voxelis.in. Its showcase opens a real room, filmed on a phone and reconstructed by this pipeline, in the PlayCanvas viewer. Drag to look around, scroll or pinch to zoom, press **Tour** for a walk-through, or play Pumpkin smash in it. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
+The live site is at https://splattr.voxelis.in. Its showcase opens a real room, filmed on a phone and reconstructed by this pipeline, in the PlayCanvas viewer. Drag to look around, walk with WASD or the on-screen joysticks, press **Tour** for a walk-through, or play Pumpkin smash in it. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
 
 ## What works
 

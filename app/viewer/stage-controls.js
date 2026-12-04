@@ -27,6 +27,43 @@ export function fullscreenApi(doc, element) {
     return null;
 }
 
+// Full screen for one element, like a viewer inside a page: the browser's own where it has it.
+// Where it hasn't, like an iPhone, or where it refuses, like a page in a frame that isn't allowed
+// full screen, a class on the element makes it fill the window instead. on() says whether it's
+// full now, toggle() switches, leave() ends it, event is the document event that tells of the
+// browser's own changes, or null without them, and onChange() runs when the class goes on or off.
+export function fullScreenFor(doc, element, onChange = () => {}, fillClass = 'is-filling') {
+    const api = fullscreenApi(doc, element);
+    const filling = () => element.classList.contains(fillClass);
+    const fill = (on) => {
+        element.classList.toggle(fillClass, on);
+        onChange();
+    };
+    const leaveReal = () => api.exit()?.catch?.(() => {});
+    return {
+        event: api?.event ?? null,
+        on: () => filling() || (api?.active() ?? false),
+        toggle() {
+            if (filling()) {
+                fill(false);
+            } else if (api === null) {
+                fill(true);
+            } else if (api.active()) {
+                leaveReal();
+            } else {
+                api.enter()?.catch?.(() => fill(true));
+            }
+        },
+        leave() {
+            if (filling()) {
+                fill(false);
+            } else if (api?.active()) {
+                leaveReal();
+            }
+        },
+    };
+}
+
 // Whether a key went to a place where typing happens, so the stage's own keys stay out of it.
 function typing(target) {
     const tag = target?.tagName;
@@ -74,11 +111,12 @@ export function idleClock(now, wait = IDLE_MS) {
 // scene has them.
 export function helpLines({ touch, tour, game }) {
     const lines = touch
-        ? ['Drag to turn around the room.', 'Two fingers pan, pinch to zoom.', 'Double-tap to focus on a spot.',
-            'Walk turns on two joysticks: the left moves, the right turns.']
-        : ['Drag to turn around the room. Right-drag or Shift-drag pans.',
-            'Scroll, or pinch the trackpad, to zoom.', 'WASD or the arrows move, Q and E go down and up.',
-            'Double-click to focus on a spot.', 'F toggles full screen, Esc leaves it. H turns haunted mode on.'];
+        ? ['You walk through the room: a joystick appears under each thumb.',
+            'The left one moves you and the right one turns.', 'Double-tap to face a spot.']
+        : ['You walk through the room. Drag to look around.',
+            'WASD or the arrows walk, Q and E go down and up.', 'Right-drag or Shift-drag pans.',
+            'Scroll, or pinch the trackpad, to zoom.', 'Double-click to face a spot.',
+            'F toggles full screen, Esc leaves it. H turns haunted mode on.'];
     if (tour || game) {
         const names = ['Explore', ...(tour ? ['Tour'] : []), ...(game ? ['Play'] : [])];
         lines.push(`${names.slice(0, -1).join(', ')} and ${names.at(-1)} are in the top bar: one runs at a time.`);

@@ -165,11 +165,42 @@ def test_the_intro_and_the_faq_say_the_same_as_the_tips() -> None:
         assert old not in start() and old not in answer[:answer.index("</details>")]
 
 
+def test_a_refused_start_keeps_the_upload_so_the_next_press_doesnt_upload_again() -> None:
+    """The page keeps a finished upload while it's open. After no free GPU machine, a clash or a
+    failed copy, the next press with the same file starts from it; any other refusal drops it."""
+    script = APP_JS.replace("\r\n", "\n")
+    assert "const KEEP_AFTER = new Set(['busy', 'conflict', 'copy_failed']);" in script
+    keep_check = script.index("if (isKept(file)) {")
+    new_upload = script.index("api('POST', '/api/uploads', { name: file.name, size: file.size })")
+    assert script.index("api('POST', '/api/precheck'") < keep_check < new_upload
+    reuse = script[keep_check:new_upload]
+    assert "await startJob(kept.upload, chosen.value);" in reuse and "return;" in reuse
+    # The upload is kept only once it's complete, and the same file is the same name, size and time.
+    assert script.index("kept = { upload: upload.upload, name: file.name, size: file.size, lastModified: file.lastModified };") \
+        > script.index("/complete`, { parts });")
+    assert "file.name === kept.name && file.size === kept.size\n      && file.lastModified === kept.lastModified" in script
+    assert "if (error instanceof Refusal && !KEEP_AFTER.has(error.kind)) kept = null;" in script
+    assert "Your video is uploaded, so pressing Start again won\\'t upload it again." in script
+    assert "'Start again (already uploaded)'" in script
+    # After a refusal the finished upload bar goes and Start is scrolled back on screen.
+    refusal = script[script.index("function showRefusal(button, text) {"):]
+    refusal = refusal[:refusal.index("\n  }\n")]
+    assert "box.hidden = true;" in refusal and "button.scrollIntoView({ block: 'nearest' });" in refusal
+    assert script.count("showRefusal(button, ") == 3            # the function, the upload and the sample
+    # The website's refusals carry their kind for the page to read.
+    assert "throw new Refusal(data.message || 'Something went wrong. Try again in a minute.', data.error);" in script
+    from app import website_start
+    assert website_start.busy().kind == "busy"
+    for kind in ("conflict", "copy_failed"):
+        assert f'"{kind}"' in (REPO_ROOT / "app" / ("limits.py" if kind == "conflict" else "website_start.py")).read_text(encoding="utf-8")
+
+
 def test_one_start_button_serves_both_choices_in_the_script() -> None:
     assert "form.querySelector('input[name=\"source\"]:checked')" in APP_JS
     assert "if (chosenSource(form) === 'sample') {\n      await startSample(button);" in APP_JS
     assert "api('POST', '/api/jobs/sample', { preset: chosen.value })" in APP_JS
-    assert "api('POST', '/api/jobs', { upload: upload.upload, preset: chosen.value })" in APP_JS
+    assert "api('POST', '/api/jobs', { upload, preset })" in APP_JS
+    assert "await startJob(upload.upload, chosen.value);" in APP_JS
     assert "video.required = !sample;" in APP_JS and "start-sample" not in APP_JS
     for ident in START_IDS:
         assert f"'{ident}'" in APP_JS or f"#{ident}" in APP_JS, ident
@@ -822,8 +853,7 @@ DETAILS = Details(title="2 BHK apartment for rent in Indiranagar", kind="rent", 
                   area_sqft=1150, furnishing="semi", floor=3, total_floors=5, available_from=None,
                   tenants="any", locality="Indiranagar", city="Bengaluru", address=None,
                   description="Sunny corner flat.", amenities=("lift",), contact_name="Asha",
-                  contact_phone="+919876543210", contact_email="asha@example.com", show_phone=True,
-                  whatsapp=True)
+                  contact_phone="+919876543210", contact_email="asha@example.com", show_phone=True)
 LISTING_ID = "abcdefghjk"
 
 
@@ -886,14 +916,17 @@ def test_the_public_listings_primary_is_the_first_way_to_reach_the_lister() -> N
     def bar(html: str) -> str:
         return re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S).group(0)
 
-    whatsapp = page()
-    assert re.search(r'class="btn btn-primary btn-wide" href="https://wa\.me/', whatsapp)
-    assert '<button type="submit" class="btn btn-wide">Send message</button>' in whatsapp
-    assert bar(whatsapp).count("btn-primary") == 1 and bar(whatsapp).index("btn-primary") < bar(whatsapp).index("Call")
-    call = page(whatsapp=False)
+    call = page()
     assert '<a class="btn btn-primary btn-wide" href="tel:+919876543210">' in call
-    assert '<a class="btn btn-primary" href="tel:+919876543210">Call</a>' in bar(call)
-    message = page(whatsapp=False, show_phone=False, contact_email=None)
+    assert '<a class="btn btn-wide" href="mailto:asha@example.com">Email</a>' in call
+    assert '<button type="submit" class="btn btn-wide">Send message</button>' in call
+    assert bar(call) == ('<nav class="phone-bar" aria-label="Contact">'
+                         '<a class="btn btn-primary" href="tel:+919876543210">Call</a>'
+                         '<a class="btn" href="#contact">Message</a></nav>')
+    email = page(show_phone=False)
+    assert '<a class="btn btn-primary btn-wide" href="mailto:asha@example.com">Email</a>' in email
+    assert "tel:" not in email and "+91" not in words(email)      # a number that isn't shown stays private
+    message = page(show_phone=False, contact_email=None)
     assert '<button type="submit" class="btn btn-primary btn-wide">Send message</button>' in message
     assert bar(message) == ('<nav class="phone-bar" aria-label="Contact">'
                             '<a class="btn btn-primary" href="#contact">Message</a></nav>')
@@ -901,6 +934,31 @@ def test_the_public_listings_primary_is_the_first_way_to_reach_the_lister() -> N
     assert ("@media (max-width: 979px) {\n  .contact-card .btn-primary { border-color: var(--line-strong); "
             "background: transparent; color: var(--paper); }") in STYLE.replace("\r\n", "\n")
     assert "@media (min-width: 980px) { .phone-bar { display: none; }" in STYLE
+
+
+def test_a_listing_reaches_its_lister_by_call_email_or_the_message_form_only() -> None:
+    """No page links to a third-party chat app or names one, and the form has no option for one."""
+    name = "whats" + "app"                    # spelled in two parts, so the repo itself never holds it
+    built = {**every_page(), **listing_pages(a_listing(), [an_enquiry(), an_enquiry("done")])}
+    for page_name, html in built.items():
+        assert name not in html.lower(), page_name
+        assert not [link for link in links(html) if "wa." + "me" in link], page_name
+    form = built["listing, new"]
+    assert re.findall(r'<label class="check"><input type="checkbox" name="([a-z_]+)"', form) == ["show_phone"]
+    assert not hasattr(DETAILS, name)
+    enquiries = built["enquiries"]
+    assert 'href="tel:+919123456780"' in enquiries and 'href="mailto:p@example.com"' in enquiries
+    manage = built["listing, manage"]
+    actions = manage[manage.index('<div class="result-actions">'):manage.index("</div></div>", manage.index('<div class="result-actions">'))]
+    assert links(actions) == [f"https://splattr.example/l/{LISTING_ID}"]
+    # A listing stored before this, with the old option on, still reads.
+    from app.listings import details_from, details_text
+    import json
+    stored = {**json.loads(details_text(DETAILS)), name: True}
+    assert details_from(stored) == DETAILS
+    for path in ("app/pages.py", "app/listings.py", "app/handler.py", "README.md", "docs/splattr.md",
+                 "docs/devlog.md", ".kiro/steering/product.md"):
+        assert name not in (REPO_ROOT / path).read_text(encoding="utf-8").lower(), path
 
 
 def test_every_list_has_a_real_empty_state() -> None:
@@ -973,7 +1031,7 @@ views = st.lists(st.builds(lambda job, status: job_view(
     job_id=job, status=status, result_file="clean.sog" if status.startswith("done") else None),
     job_ids, statuses), max_size=4, unique_by=lambda view: view.job_id)
 listing_changes = st.fixed_dictionaries({
-    "kind": st.sampled_from(["rent", "sale"]), "whatsapp": st.booleans(), "show_phone": st.booleans(),
+    "kind": st.sampled_from(["rent", "sale"]), "show_phone": st.booleans(),
     "contact_phone": st.sampled_from([None, "+919876543210"]),
     "contact_email": st.sampled_from([None, "asha@example.com"]), "title": titles})
 enquiry_lists = st.lists(st.builds(an_enquiry, st.sampled_from(["new", "done"]),

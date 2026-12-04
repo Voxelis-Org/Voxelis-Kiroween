@@ -7,7 +7,7 @@ import {
     MAX_HORIZONTAL_FOV, MIN_HORIZONTAL_FOV, clampHorizontalFov, pictureHorizontalFov, verticalFov,
 } from '../../app/viewer/cameras.js';
 import { DEFAULTS, MAX_SPEED, MAX_STOPS, MIN_SPEED, checkView, viewerSettings } from '../../app/viewer/settings.js';
-import { IDLE_MS, fullscreenApi, helpLines, idleClock, stageKey } from '../../app/viewer/stage-controls.js';
+import { IDLE_MS, fullScreenFor, fullscreenApi, helpLines, idleClock, stageKey } from '../../app/viewer/stage-controls.js';
 
 const CLOSE = 1e-9;
 const tan = (degrees) => Math.tan((degrees * Math.PI) / 360);
@@ -134,7 +134,73 @@ test('the help names the controls for the screen, and the tour and game when the
     assert.match(laptop, /Pumpkin smash/);
     assert.match(laptop, /Explore, Tour and Play are in the top bar: one runs at a time/);
     assert.match(helpLines({ touch: false, tour: true, game: false }).join(' '), /Explore and Tour are in the top bar/);
+    assert.match(laptop, /You walk through the room\. Drag to look around\./);
+    assert.match(laptop, /Double-click to face a spot/);
     const phone = helpLines({ touch: true, tour: false, game: false }).join(' ');
-    assert.match(phone, /pinch to zoom/);
+    assert.match(phone, /a joystick appears under each thumb/);
+    assert.match(phone, /The left one moves you and the right one turns/);
     assert.doesNotMatch(phone, /WASD|Tour|Pumpkin/);
+    // Walking is the one way of moving, so no line sends anyone to a Walk button or to orbiting.
+    for (const lines of [laptop, phone]) {
+        assert.doesNotMatch(lines, /Walk turns on|orbit|turn around the room/i);
+    }
+});
+
+test('full screen for one element: the browser\'s own, or a class that fills the window', async () => {
+    const classListOf = (classes) => ({
+        contains: (name) => classes.has(name),
+        toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+    });
+    // An iPhone: no full screen call for an element, so the class goes on and off.
+    const classes = new Set();
+    let changes = 0;
+    const filling = fullScreenFor({}, { classList: classListOf(classes) }, () => { changes += 1; });
+    assert.equal(filling.event, null);
+    assert.equal(filling.on(), false);
+    filling.toggle();
+    assert.equal(filling.on(), true);
+    assert.deepEqual([...classes], ['is-filling']);
+    filling.toggle();
+    assert.equal(filling.on(), false);
+    filling.toggle();
+    filling.leave();
+    assert.equal(filling.on(), false);
+    assert.equal(changes, 4, 'every change of the class is told');
+    filling.leave();
+    assert.equal(changes, 4, 'leaving when not full does nothing');
+
+    // A laptop: the browser's own calls, and the class stays off.
+    const calls = [];
+    const doc = { fullscreenElement: null, exitFullscreen: () => { calls.push('exit'); doc.fullscreenElement = null; return Promise.resolve(); } };
+    const held = new Set();
+    const node = { classList: classListOf(held), requestFullscreen: () => { calls.push('enter'); doc.fullscreenElement = node; return Promise.resolve(); } };
+    const real = fullScreenFor(doc, node);
+    assert.equal(real.event, 'fullscreenchange');
+    real.toggle();
+    assert.equal(real.on(), true);
+    real.toggle();
+    assert.equal(real.on(), false);
+    real.leave();
+    assert.deepEqual(calls, ['enter', 'exit'], 'leaving when not full does nothing');
+    real.toggle();
+    real.leave();
+    assert.deepEqual(calls, ['enter', 'exit', 'enter', 'exit']);
+    assert.equal(held.size, 0);
+
+    // A browser that has the call but refuses it, like a page in a frame: the class fills the
+    // window instead, and the next press takes it off without asking the browser again.
+    const asked = [];
+    const framed = { fullscreenElement: null, exitFullscreen: () => { asked.push('exit'); return Promise.resolve(); } };
+    const stuck = new Set();
+    let told = 0;
+    const refusing = { classList: classListOf(stuck), requestFullscreen: () => { asked.push('enter'); return Promise.reject(new Error('not granted')); } };
+    const fallback = fullScreenFor(framed, refusing, () => { told += 1; });
+    fallback.toggle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fallback.on(), true);
+    assert.deepEqual([...stuck], ['is-filling']);
+    fallback.toggle();
+    assert.equal(fallback.on(), false);
+    assert.deepEqual(asked, ['enter']);
+    assert.equal(told, 2);
 });

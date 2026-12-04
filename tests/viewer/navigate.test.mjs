@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { forwardOf } from '../../app/viewer/cameras.js';
 import {
-    MOVE_KEYS, PIVOT_NEAREST, ZOOM_RANGE, cameraDriver, doubleTaps, joystickSpot, leftButtonFor, orbitPivot,
+    MOVE_KEYS, PIVOT_NEAREST, ZOOM_RANGE, applyWalk, cameraDriver, doubleTaps, joystickSpot, leftButtonFor, orbitPivot,
     yawPitchOfAxes,
 } from '../../app/viewer/navigate.js';
 
@@ -68,11 +68,18 @@ test("property: the yaw and pitch read off the camera's axes are the ones it was
     assert.ok(Math.abs(down.yaw - 90) < 1e-9 && Math.abs(down.pitch + 90) < 1e-9, JSON.stringify(down));
 });
 
-test('a left drag orbits in orbit mode, looks in walk mode, and pans with Shift in both', () => {
-    assert.equal(leftButtonFor('orbit', false), 'orbit');
-    assert.equal(leftButtonFor('walk', false), 'look');
-    assert.equal(leftButtonFor('orbit', true), 'pan');
-    assert.equal(leftButtonFor('walk', true), 'pan');
+test('a left drag looks around, and pans with Shift held', () => {
+    assert.equal(leftButtonFor(false), 'look');
+    assert.equal(leftButtonFor(true), 'pan');
+});
+
+test('walking keeps the wheel on a laptop and leaves a touch screen to its joysticks', () => {
+    const laptop = { enableFly: false, enableOrbit: true, leftButton: 'orbit' };
+    applyWalk(laptop, false);
+    assert.deepEqual(laptop, { enableFly: true, enableOrbit: true, leftButton: 'look' });
+    const phone = { enableFly: false, enableOrbit: true, leftButton: 'orbit' };
+    applyWalk(phone, true);
+    assert.deepEqual(phone, { enableFly: true, enableOrbit: false, leftButton: 'look' });
 });
 
 test('WASD, the arrows, Q and E are the keys that move and take the camera back from the tour', () => {

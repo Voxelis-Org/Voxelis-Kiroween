@@ -37,13 +37,17 @@ if TYPE_CHECKING:
     from app.web import Deps
     from cloud.start import Choice, Gate
 
-BUSY = "All GPU machines are busy right now, so your job didn't start. Try again later."
+BUSY = ("AWS has no free GPU machine right now, so your job didn't start and nothing ran. Try "
+        "again in a minute or two.")
+FULL = ("The GPU machines this site may run at once are all in use, so your job didn't start. Try "
+        "again when a running job finishes.")
 CANT_START = "The website can't start jobs right now."
 COPY_FAILED = "The video couldn't be copied for the job, so it didn't start. Press Start again."
 NO_SAMPLE = ("Our sample video isn't available right now, so no job started. Upload a video of "
              "your own instead.")
 UNKNOWN = "Your job may or may not have started. Its status below will show which."
 UNUSABLE_UPLOAD = "That upload can't start a job. Upload the video again."
+USED_UPLOAD = "That video has already started a job. Open Scenes to see it."
 _JOB_ID_RANDOM_BYTES = 3
 
 
@@ -53,8 +57,8 @@ class Started:
     outcome: str                  # "launched", or "unknown" when a machine may have started
 
 
-def busy() -> PublicRefusal:
-    return PublicRefusal(CONFLICT, "busy", BUSY)
+def busy(message: str = BUSY) -> PublicRefusal:
+    return PublicRefusal(CONFLICT, "busy", message)
 
 
 def cant_start(deps: Deps, why: Exception) -> PublicRefusal:
@@ -73,7 +77,9 @@ def start(deps: Deps, session: Session, upload_id: object, preset: object,
           now: datetime) -> Started:
     chosen = _preset(deps, preset, now)
     upload = read_upload(deps, session.account, upload_id) if isinstance(upload_id, str) else None
-    if upload is None or upload.state != "complete" or upload.used_by is not None:
+    if upload is not None and upload.used_by is not None:
+        raise PublicRefusal(BAD_REQUEST, "upload_used", USED_UPLOAD)
+    if upload is None or upload.state != "complete":
         raise PublicRefusal(BAD_REQUEST, "bad_request", UNUSABLE_UPLOAD)
     return _start_from(deps, session, chosen, now, upload.key, upload.size, upload.name, upload.id)
 
@@ -148,8 +154,9 @@ def _launch(deps: Deps, gate: Gate, choice: Choice, record: JobRecord, video_key
         except PublicRefusal:
             give_back(aws, reservation)
             raise
-        except (CapacityExhausted, QuotaRefused):
+        except (CapacityExhausted, QuotaRefused) as error:
             give_back(aws, reservation)
+            _log_busy(deps, error)
             raise busy() from None
         except CloudError as error:
             if not placed:
@@ -190,13 +197,20 @@ def _gate(deps: Deps) -> tuple[tuple, Gate]:
 def _choice(deps: Deps, gate: Gate, entries: tuple, preset: str) -> Choice:
     try:
         choice = choose_machine(deps.aws, gate, entries, preset, deps.config, deps.cloud)
-    except QuotaFull:
-        raise busy() from None
+    except QuotaFull as error:
+        _log_busy(deps, error)
+        raise busy(FULL) from None
     except (NoGpuQuota, PipelineError, CloudError) as error:
         raise cant_start(deps, error) from None
     if not choice.attempts:
         raise cant_start(deps, CloudError("the launch plan is empty"))
     return choice
+
+
+def _log_busy(deps: Deps, why: Exception) -> None:
+    """Why a start was busy: our own machines filling the GPU quota, or AWS refusing every launch
+    attempt, with the types and zones it tried. The judge sees only BUSY."""
+    deps.log.warning("busy: %s: %s", type(why).__name__, account_redaction(str(why)))
 
 
 def _gate_and_choice(deps: Deps, preset: str) -> None:
