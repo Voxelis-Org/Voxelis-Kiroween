@@ -1,6 +1,6 @@
 # Project status
 
-Last reviewed 3 December 2026 against `release/judging`, the branch that brings `main` everything for judging in one merge.
+Last reviewed 4 December 2026 against `main`, the build live at splattr.voxelis.in.
 
 ## On main
 
@@ -19,7 +19,6 @@ Last reviewed 3 December 2026 against `release/judging`, the branch that brings 
 
 | Work | Status |
 | --- | --- |
-| Deploy | Samarth merges `release/judging` to `main` and runs the deploy in CloudShell. The change set shows a Modify of WebsitePolicy (DeleteItem on the table, and reading `samples/`), a Modify of JobBucket (the CORS rule for splattr.voxelis.in from #30) and the function's new code. He uploads the sample video to `samples/` and the logo-free splat as the showcase entry's `out/showcase.sog`. |
 | Website verification | The [website checklist](../.kiro/specs/website/tasks.md) still tracks additional property tests, compliance checks and integration coverage. |
 
 The public demo exercises the rendering and camera path without uploading footage or starting an AWS job. The [AWS setup guide](aws-setup.md) explains how to deploy and verify the reconstruction app in your account.
