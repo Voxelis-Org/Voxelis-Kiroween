@@ -64,7 +64,7 @@ function rig({ touch = false } = {}) {
     const controls = camera.script.create(CameraControls);
     configure(controls, view.sceneLength, pc.Vec2);
     const nav = createNavigation({ controls, camera, Vec3: pc.Vec3, view, centre: view.centre, touch, place });
-    nav.setMode('orbit');
+    nav.attach();
     const unkeep = keepKeysInside(controls._desktopInput, container, window);
 
     const run = (frames = 120) => {
@@ -119,52 +119,18 @@ test('the fetched camera controls import our engine file, so they share its clas
     assert.ok(CameraControls.prototype instanceof pc.Script, 'the same Script class as the engine the viewer imports');
 });
 
-test('the viewer starts at its starting camera, in orbit mode, turning around the middle of the scene', { skip }, () => {
+test('the viewer starts at its starting camera, walking, with the point ahead as far as the middle of the scene', { skip }, () => {
     const r = rig();
     r.run();
     const start = r.pose();
     assert.ok(dist(start.position, [0, 1, 4]) < 1e-5, `position ${start.position}`);
     assert.ok(dot(start.forward, forwardOf(0, -10)) > 1 - 1e-9, `forward ${start.forward}`);
     assert.ok(dist(start.focus, orbitPivot(r.view, r.view.centre)) < 1e-5, `focus ${start.focus}`);
-    assert.equal(r.nav.mode, 'orbit');
+    assert.equal(r.nav.mode, undefined, 'there is one way of moving, so no mode to ask for');
+    assert.equal(r.nav.setMode, undefined);
     // view keeps following the camera.
     r.nav.read();
     assert.ok(Math.abs(r.view.yaw) < 1e-6 && Math.abs(r.view.pitch + 10) < 1e-6, JSON.stringify(r.view));
-    r.done();
-});
-
-test('laptop, orbit mode: a left drag orbits, a right drag or a Shift drag pans, the wheel zooms', { skip }, () => {
-    const r = rig();
-    r.run();
-    const a = r.pose();
-    r.drag([[[400, 300], [600, 300]]]);
-    const b = r.pose();
-    assert.ok(dist(a.position, b.position) > 0.5, 'the camera moved round');
-    assert.ok(Math.abs(dist(b.position, b.focus) - dist(a.position, a.focus)) < 1e-4, 'at the same distance');
-    assert.ok(dist(a.focus, b.focus) < 1e-4, 'around the same point');
-    assert.ok(dot(b.forward, unit([b.focus[0] - b.position[0], b.focus[1] - b.position[1], b.focus[2] - b.position[2]])) > 1 - 1e-6,
-        'still looking at it');
-
-    r.drag([[[400, 300], [300, 350]]], { button: 2 });
-    const c = r.pose();
-    assert.ok(dist(c.focus, b.focus) > 0.1, 'a right drag moves the point');
-    assert.ok(dot(c.forward, b.forward) > 1 - 1e-9, 'without turning');
-
-    r.nav.press(true);
-    r.drag([[[400, 300], [450, 280]]]);
-    const d = r.pose();
-    assert.ok(dist(d.focus, c.focus) > 0.05, 'a Shift drag moves the point');
-    assert.ok(dot(d.forward, c.forward) > 1 - 1e-9, 'without turning');
-    r.nav.press(false);
-
-    const radius = dist(d.position, d.focus);
-    for (let i = 0; i < 3; i++) {
-        r.wheel(-100);
-        r.run(2);
-    }
-    r.run();
-    const e = r.pose();
-    assert.ok(dist(e.position, e.focus) < 0.8 * radius, `zoomed in: ${radius} -> ${dist(e.position, e.focus)}`);
     r.done();
 });
 
@@ -210,11 +176,10 @@ test("keys typed outside the viewer, or with Cmd or Alt, don't move it, and leav
     r.done();
 });
 
-test('laptop, walk mode: a left drag looks around in place, and the wheel and a right drag still work', { skip }, () => {
+test('laptop: a left drag looks around in place, a right drag or a Shift drag pans, the wheel zooms', { skip }, () => {
     const r = rig();
-    r.nav.setMode('walk');
     r.run();
-    assert.equal(r.controls.enableOrbit, true, "a laptop's walk mode keeps the wheel's zoom");
+    assert.equal(r.controls.enableOrbit, true, "a laptop keeps the wheel's zoom");
     const a = r.pose();
     r.drag([[[400, 300], [550, 300]]]);
     const b = r.pose();
@@ -231,35 +196,21 @@ test('laptop, walk mode: a left drag looks around in place, and the wheel and a 
     r.drag([[[400, 300], [300, 300]]]);
     const e = r.pose();
     assert.ok(dist(d.position, e.position) < 1e-6, 'and a left drag looks again afterwards');
-    r.nav.setMode('orbit');
+    r.nav.press(true);
+    r.drag([[[400, 300], [450, 280]]]);
+    const f = r.pose();
+    assert.ok(dist(e.position, f.position) > 0.01 && dot(e.forward, f.forward) > 1 - 1e-9, 'a Shift drag pans without turning');
+    r.nav.press(false);
     r.drag([[[400, 300], [500, 300]]]);
-    assert.ok(dist(e.position, r.pose().position) > 0.1, 'back in orbit mode, a left drag orbits');
+    const g = r.pose();
+    assert.ok(dist(f.position, g.position) < 1e-6 && dot(f.forward, g.forward) < Math.cos((5 * Math.PI) / 180),
+        'and without Shift a left drag looks again');
     r.done();
 });
 
-test('phone, orbit mode: one finger orbits, two fingers pan, a pinch zooms', { skip }, () => {
+test("phone: the engine's left joystick moves and its right one turns", { skip }, () => {
     const r = rig({ touch: true });
-    r.run();
-    const a = r.pose();
-    r.drag([[[400, 300], [550, 300]]], { kind: 'touch' });
-    const b = r.pose();
-    assert.ok(dist(a.position, b.position) > 0.5, 'one finger moves the camera round');
-    assert.ok(Math.abs(dist(b.position, b.focus) - dist(a.position, a.focus)) < 1e-4 && dist(a.focus, b.focus) < 1e-4,
-        'about the same point');
-    r.drag([[[300, 300], [360, 340]], [[420, 300], [480, 340]]], { kind: 'touch' });
-    const c = r.pose();
-    assert.ok(dist(c.focus, b.focus) > 0.05 && dot(c.forward, b.forward) > 1 - 1e-9, 'two fingers pan');
-    const radius = dist(c.position, c.focus);
-    r.drag([[[380, 300], [300, 300]], [[420, 300], [500, 300]]], { kind: 'touch' });
-    const d = r.pose();
-    assert.ok(dist(d.position, d.focus) < 0.8 * radius, `spreading the fingers zooms in: ${radius} -> ${dist(d.position, d.focus)}`);
-    r.done();
-});
-
-test("phone, walk mode: the engine's left joystick moves and its right one turns", { skip }, () => {
-    const r = rig({ touch: true });
-    r.nav.setMode('walk');
-    assert.equal(r.controls.enableOrbit, false, "a touch screen's walk mode is the controls' fly mode only");
+    assert.equal(r.controls.enableOrbit, false, "a touch screen walks with the controls' fly mode only");
     const sticks = [];
     r.app.on('joystick:left', (bx, by, sx, sy) => sticks.push(['left', [bx, by, sx, sy]]));
     r.app.on('joystick:right', (bx, by, sx, sy) => sticks.push(['right', [bx, by, sx, sy]]));
@@ -290,38 +241,35 @@ test("phone, walk mode: the engine's left joystick moves and its right one turns
     r.done();
 });
 
-test('a double-click or double tap focuses: orbit mode turns around the point, walk mode faces it', { skip }, () => {
-    const r = rig();
-    r.run();
+test('a double-click or double tap turns to face the point, from where the camera stands', { skip }, () => {
     const point = [1.5, 0, 0];
-    r.nav.focusOn(point);
-    r.run(240);
-    const a = r.pose();
-    const toward = unit([point[0] - a.position[0], point[1] - a.position[1], point[2] - a.position[2]]);
-    assert.ok(dot(a.forward, toward) > 1 - 1e-4, 'looking at the point');
-    assert.ok(dist(a.focus, point) < 0.01, `the orbit turns around it: ${a.focus}`);
-    r.drag([[[400, 300], [500, 300]]]);
-    assert.ok(dist(r.pose().focus, point) < 0.01, 'and keeps turning around it');
-
-    const t = rig({ touch: true });
-    t.nav.setMode('walk');
-    t.run();
-    const b = t.pose();
-    t.nav.focusOn(point);
-    t.run(240);
-    const c = t.pose();
-    assert.ok(dist(b.position, c.position) < 1e-3, 'walk mode stays where it is');
-    const facing = unit([point[0] - c.position[0], point[1] - c.position[1], point[2] - c.position[2]]);
-    assert.ok(dot(c.forward, facing) > 1 - 1e-4, 'and turns to face the point');
-    // The joysticks still work after the focus.
-    t.pointer('pointerdown', { kind: 'touch', x: 100, y: 400 });
-    t.pointer('pointermove', { kind: 'touch', x: 100, y: 330 });
-    t.run(30);
-    t.pointer('pointerup', { kind: 'touch', x: 100, y: 330 });
-    t.run();
-    assert.ok(dist(c.position, t.pose().position) > 0.1, 'the left stick still moves');
-    r.done();
-    t.done();
+    for (const touch of [false, true]) {
+        const r = rig({ touch });
+        r.run();
+        const a = r.pose();
+        r.nav.focusOn(point);
+        r.run(240);
+        const b = r.pose();
+        assert.ok(dist(a.position, b.position) < 1e-3, `it stays where it is (touch ${touch})`);
+        const facing = unit([point[0] - b.position[0], point[1] - b.position[1], point[2] - b.position[2]]);
+        assert.ok(dot(b.forward, facing) > 1 - 1e-4, `and turns to face the point (touch ${touch})`);
+        if (touch) {
+            // The joysticks still work after it.
+            r.pointer('pointerdown', { kind: 'touch', x: 100, y: 400 });
+            r.pointer('pointermove', { kind: 'touch', x: 100, y: 330 });
+            r.run(30);
+            r.pointer('pointerup', { kind: 'touch', x: 100, y: 330 });
+            r.run();
+            assert.ok(dist(b.position, r.pose().position) > 0.1, 'the left stick still moves');
+        } else {
+            // And a left drag still looks around in place.
+            r.drag([[[400, 300], [500, 300]]]);
+            const c = r.pose();
+            assert.ok(dist(b.position, c.position) < 1e-3 && dot(b.forward, c.forward) < Math.cos((5 * Math.PI) / 180),
+                'a left drag still looks');
+        }
+        r.done();
+    }
 });
 
 test('while something else drives the camera the controls stand aside, and pick up where it was left', { skip }, () => {
@@ -350,10 +298,14 @@ test('while something else drives the camera the controls stand aside, and pick 
     const a = r.pose();
     assert.ok(dist(a.position, left.position) < 1e-5, `it stays where it was left: ${a.position} vs ${left.position}`);
     assert.ok(dot(a.forward, left.forward) > 1 - 1e-9, 'looking the same way');
-    assert.ok(dist(a.focus, orbitPivot(r.view, r.view.centre)) < 1e-4, 'turning around the point ahead');
-    // Two fingers still pan afterwards, so the controls' count of fingers is right.
-    r.drag([[[300, 300], [360, 340]], [[420, 300], [480, 340]]], { kind: 'touch' });
+    assert.ok(dist(a.focus, orbitPivot(r.view, r.view.centre)) < 1e-4, 'with the point ahead where it should be');
+    // The left stick still moves afterwards, so the controls' count of fingers is right.
+    r.pointer('pointerdown', { kind: 'touch', x: 100, y: 400 });
+    r.pointer('pointermove', { kind: 'touch', x: 100, y: 330 });
+    r.run(30);
+    r.pointer('pointerup', { kind: 'touch', x: 100, y: 330 });
+    r.run();
     const b = r.pose();
-    assert.ok(dist(a.focus, b.focus) > 0.05 && dot(a.forward, b.forward) > 1 - 1e-9, 'two fingers pan after the hand-back');
+    assert.ok(dist(a.position, b.position) > 0.1 && dot(a.forward, b.forward) > 1 - 1e-9, 'the left stick moves after the hand-back');
     r.done();
 });

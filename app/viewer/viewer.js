@@ -17,6 +17,7 @@ import {
 } from './navigate.js';
 import { JOB_SPLATS, ViewerError, splatKind } from './params.js';
 import { checkView, viewerSettings } from './settings.js';
+import { fullScreenFor } from './stage-controls.js';
 import { createPumpkinSmash } from './smash.js';
 import { readLayout } from './smash-layout.js';
 import { buildWallsGrid } from './smash-place.js';
@@ -39,19 +40,14 @@ const BACKGROUND = new pc.Color(0.06, 0.06, 0.07);
 const PICK_SCALE = 0.5;
 const PICK_ALPHA = 0.1;
 
-const HINT_TOUCH = 'Drag to turn around the room, two fingers to pan, pinch to zoom, double-tap to focus.';
-const HINT_MOUSE = 'Drag to turn around the room, right-drag to pan, scroll to zoom, WASD to move, double-click to focus.';
+// The viewer walks from the start: there's one way of moving and no button for it.
+const HINT_TOUCH = 'Drag on the left of the screen to walk and on the right to look around. Double-tap to face a spot.';
+const HINT_MOUSE = 'Drag to look around, WASD to walk, scroll to zoom, right-drag to pan, double-click to face a spot.';
 const HINT_TOUR_TOUCH = ' Tap Tour for a walk through the room.';
 const HINT_TOUR_MOUSE = ' Tour walks through the room, stop by stop: Space pauses it.';
-// What the Walk button says each mode does, on a touch screen and with a mouse.
-const MODE_TOUCH = {
-    orbit: 'Orbit: drag to turn around the room, pinch to zoom.',
-    walk: 'Walk: the left stick moves and the right stick turns.',
-};
-const MODE_MOUSE = {
-    orbit: 'Orbit: drag to turn around the room.',
-    walk: 'Walk: drag to look, WASD to move, Q and E to go down and up.',
-};
+// The Full screen button's words, in and out of full screen.
+const FULL_ENTER = '⛶ Full screen';
+const FULL_EXIT = '⤢ Exit full screen';
 // How long a short message, like haunted mode's, stays up, in milliseconds.
 const TOAST_MS = 2200;
 
@@ -124,8 +120,8 @@ function loadSplat(app, url, onProgress) {
 // viewerSources gives it. options, all optional:
 //   settings    a showcase entry's settings, as settings.js reads them: field of view, start
 //               view, tour, haunted mode, move speed, Pumpkin smash and its layout
-//   staged      true when a page around the viewer has its own Tour and Play buttons (stage.js),
-//               so the viewer leaves out its own
+//   staged      true when a page around the viewer has its own Tour, Play and Full screen
+//               buttons (stage.js), so the viewer leaves out its own
 //   onReady()   called once the splat has loaded
 //   onChange()  called when the tour starts or stops, or a game starts or ends
 // Returns the viewer's handle at once; loading goes on in the background and shows its progress
@@ -169,10 +165,12 @@ export function mountViewer(container, sources, options = {}) {
     const play = element('button', 'splat-viewer-play');
     play.type = 'button';
     play.hidden = true;
-    const walkButton = element('button', 'splat-viewer-walk', 'Walk');
-    walkButton.type = 'button';
-    walkButton.hidden = true;
-    walkButton.setAttribute('aria-pressed', 'false');
+    // Full screen, top right, on every viewer but the stage's, whose bar has its own. Where the
+    // browser can't put an element in full screen, like an iPhone, or refuses to, the viewer
+    // fills the window.
+    const full = element('button', 'splat-viewer-full', FULL_ENTER);
+    full.type = 'button';
+    full.hidden = Boolean(options.staged);
     // The tour's bar while it plays (stops.js): the stop it's at or walking to, with Previous,
     // Pause, Next and End.
     const tourBar = element('div', 'splat-viewer-tour');
@@ -195,7 +193,7 @@ export function mountViewer(container, sources, options = {}) {
     toast.setAttribute('aria-live', 'polite');
     toast.hidden = true;
 
-    // Walk mode's two joysticks on a touch screen, drawn where the engine says they are.
+    // The two joysticks on a touch screen, drawn where the engine says they are.
     const sticks = element('div', 'splat-viewer-sticks');
     sticks.setAttribute('aria-hidden', 'true');
     const joysticks = {};
@@ -244,8 +242,26 @@ export function mountViewer(container, sources, options = {}) {
     };
     cleanups.push(() => clearTimeout(toastTimer));
     const haunt = createHaunt(container, announce);
-    container.append(sticks, loading, status, hint, logo, play, walkButton, tourBar, toast);
+    container.append(sticks, loading, status, hint, logo, full, play, tourBar, toast);
 
+    if (!options.staged) {
+        const fullScreen = fullScreenFor(document, container, () => showFull());
+        const showFull = () => {
+            const on = fullScreen.on();
+            full.textContent = on ? FULL_EXIT : FULL_ENTER;
+            full.setAttribute('aria-pressed', String(on));
+        };
+        listen(full, 'click', () => {
+            fullScreen.toggle();
+            showFull();
+            container.focus({ preventScroll: true });
+        });
+        if (fullScreen.event !== null) {
+            listen(document, fullScreen.event, showFull);
+        }
+        showFull();
+        cleanups.push(() => fullScreen.leave());
+    }
     const show = (text) => {
         status.textContent = text;
         status.hidden = text === '';
@@ -372,18 +388,6 @@ export function mountViewer(container, sources, options = {}) {
     listen(tourPause, 'click', fromBar(() => togglePlay()));
     listen(tourNext, 'click', fromBar(() => tour.next()));
     listen(tourEnd, 'click', fromBar(() => takeOver()));
-    listen(walkButton, 'click', () => {
-        if (nav === null || settle() === 'borrowed') {
-            return;
-        }
-        takeOver();
-        nav.setMode(nav.mode === 'walk' ? 'orbit' : 'walk');
-        walkButton.setAttribute('aria-pressed', String(nav.mode === 'walk'));
-        hideSticks();
-        hint.hidden = true;
-        announce((touch ? MODE_TOUCH : MODE_MOUSE)[nav.mode]);
-    });
-
     async function start() {
         const camerasPromise = loadCameras(sources.camerasUrl);
         let device;
@@ -514,12 +518,12 @@ export function mountViewer(container, sources, options = {}) {
             app.renderNextFrame = true;
         };
 
-        // The engine's camera controls, starting in orbit mode at the starting camera.
+        // The engine's camera controls, walking from the starting camera.
         camera.addComponent('script');
         const controls = camera.script.create(CameraControls);
         configure(controls, view.sceneLength, pc.Vec2, settings.moveSpeed);
         nav = createNavigation({ controls, camera, Vec3: pc.Vec3, view, centre: view.centre, touch, place });
-        nav.setMode('orbit');
+        nav.attach();
         // _desktopInput is the controls' keyboard and mouse source, pinned with the engine.
         cleanups.push(keepKeysInside(controls._desktopInput, container, window));
         driver = cameraDriver(() => nav.attach());
@@ -570,7 +574,6 @@ export function mountViewer(container, sources, options = {}) {
         if (settings.haunted && !haunt.on) {
             haunt.toggle(view);
         }
-        walkButton.hidden = false;
         loading.hidden = true;
         hint.hidden = false;
         options.onReady?.();
@@ -703,10 +706,10 @@ export function mountViewer(container, sources, options = {}) {
             takeOver();
         }, { passive: false });
 
-        // The engine fires where walk mode's joysticks are, in client pixels, while they're held.
+        // The engine fires where the joysticks are, in client pixels, while they're held.
         const showStick = (side, values) => {
             const { base, knob } = joysticks[side];
-            const spot = driver.current === 'controls' && nav.mode === 'walk'
+            const spot = driver.current === 'controls'
                 ? joystickSpot(values, container.getBoundingClientRect()) : null;
             base.hidden = spot === null;
             knob.hidden = spot === null;

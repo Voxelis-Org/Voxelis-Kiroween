@@ -58,7 +58,7 @@ Every page is still a plain `str` template in `app/pages.py` with every value th
 | `/listings`, `/listings/new`, `/listings/<id>`, `/enquiries` | Signed in, each account its own | New: the listings, below. |
 | `/l/<listing id>` | Anyone with the link | New: a listing's public page. |
 
-The viewer is the same, with Tour, walk mode, the help, haunted mode and Pumpkin smash on the showcase and job pages. Its `embed.js` adds a listing's room buttons and the owner's room tools, and its settings take `ghosts`, which a listing turns off so H and the logo taps can't start haunted mode on someone's flat.
+The viewer walks from the start, with no mode button, and has a Full screen button on every page that shows it. Tour, the help, haunted mode and Pumpkin smash are on the showcase and job pages. Its `embed.js` adds a listing's room buttons and the owner's room tools, and its settings take `ghosts`, which a listing turns off so H and the logo taps can't start haunted mode on someone's flat.
 
 ## Listings
 

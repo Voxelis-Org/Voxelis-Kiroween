@@ -102,7 +102,7 @@
 /* The logo, top left. Three taps turn haunted mode on and off. */
 .splat-viewer-logo,
 .splat-viewer-play,
-.splat-viewer-walk {
+.splat-viewer-full {
   position: absolute;
   z-index: 4;
   width: auto;
@@ -126,37 +126,59 @@
   opacity: 0.8;
 }
 
-/* The Tour button, bottom right, and the Walk toggle beside it. The Tour button keeps one width
-   as its label changes, so the Walk toggle never moves. */
+/* The Tour button, bottom right, and Full screen, top right. The Tour button keeps one width as
+   its label changes. */
 .splat-viewer-play,
-.splat-viewer-walk {
+.splat-viewer-full {
   right: 0.75rem;
-  bottom: 0.75rem;
   padding: 0.55rem 0.9rem;
   border-radius: 999px;
   background: rgba(20, 20, 26, 0.75);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
-
 .splat-viewer-play {
+  bottom: 0.75rem;
   min-width: 6rem;
 }
-
-.splat-viewer-play:not([hidden]) ~ .splat-viewer-walk {
-  right: 7.25rem;
+.splat-viewer-full {
+  top: 0.6rem;
 }
-
-.splat-viewer-play[aria-pressed="true"],
-.splat-viewer-walk[aria-pressed="true"] {
+.splat-viewer-play[aria-pressed="true"] {
   background: rgba(122, 167, 255, 0.85);
   color: #0f0f12;
 }
-
 .splat-viewer-logo:focus-visible,
 .splat-viewer-play:focus-visible,
-.splat-viewer-walk:focus-visible {
+.splat-viewer-full:focus-visible {
   outline: 2px solid #7aa7ff;
   outline-offset: 2px;
+}
+/* A game round has its score in that corner and holds the mouse, so Full screen waits. */
+.splat-viewer:has(.splat-viewer-smash-hud:not([hidden])) .splat-viewer-full {
+  display: none;
+}
+/* In full screen the viewer loses its frame. Where a browser can't put an element in full screen,
+   like an iPhone, .is-filling makes the viewer fill the window instead, whatever the page around
+   it says about its size. */
+.splat-viewer:fullscreen {
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+.splat-viewer:-webkit-full-screen {
+  border: 0 !important;
+  border-radius: 0 !important;
+}
+.splat-viewer.is-filling {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
 }
 /* The tour's bar, bottom middle while the tour plays: the stop's name and number, larger while
    it holds there, and Previous, Pause, Next and End. */
@@ -233,7 +255,7 @@
   }
 }
 
-/* Walk mode's joysticks on a touch screen, drawn under the finger that holds each one. The base's
+/* The joysticks on a touch screen, drawn under the finger that holds each one. The base's
    radius is the engine's joystick range, 70 pixels. */
 .splat-viewer-sticks {
   position: absolute;
