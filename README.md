@@ -7,6 +7,13 @@ Splattr turns a phone walkthrough into a 3D Gaussian splat you can explore, down
 
 **[Open Splattr →](https://splattr.voxelis.in)** · [Project status](docs/status.md) · [AWS setup](docs/aws-setup.md)
 
+<p>
+  <img src="docs/media/tour.gif" width="49%" alt="The tour walking through the showcase room">
+  <img src="docs/media/play.gif" width="49%" alt="Pumpkin smash played inside the showcase room">
+</p>
+
+Both clips are the [showcase room](https://splattr.voxelis.in/showcase/featured), made from a 2-minute phone video: the tour on the left, Pumpkin smash on the right.
+
 The live site is at https://splattr.voxelis.in. Its showcase opens a real room, filmed on a phone and reconstructed by this pipeline, in the PlayCanvas viewer. Drag to look around, walk with WASD or the on-screen joysticks, press **Tour** for a walk-through, or play Pumpkin smash in it. Uploads and reconstruction run through the signed-in AWS app in [`app/`](app/).
 
 ## What works
@@ -14,7 +21,21 @@ The live site is at https://splattr.voxelis.in. Its showcase opens a real room, 
 - **Film and reconstruct.** The pipeline picks frames, solves cameras, optionally estimates depth, trains a splat, then optionally cleans and compresses it. Job reports record timing and warnings for each stage.
 - **Run and monitor jobs.** The web app uploads video directly to S3, starts a per-job GPU worker within configured limits, and displays upload progress and job status.
 - **Explore, download, and share.** The browser viewer opens cleaned SOG files or falls back to the training PLY. Finished scenes can be downloaded, added to a signed-in showcase, or shared through a revocable link.
-- **Work in progress.** The judging release, on `release/judging`, waits for Samarth's merge and deploy. See [project status](docs/status.md) for what remains.
+- **Live for judging.** `main` is deployed at https://splattr.voxelis.in, and the showcase room opens without sign-in.
+
+## Built with Kiro
+
+| Kiro feature | In this repo |
+| --- | --- |
+| Specs | 12 specs in [`.kiro/specs`](.kiro/specs), with 655 of 686 tasks ticked |
+| Hooks | [`guard`](.kiro/hooks/guard.json) blocks paid AWS commands, force pushes and pushes to main. [`devlog`](.kiro/hooks/devlog.json) wrote 492 entries in the [devlog](docs/devlog.md) |
+| Steering | 9 files in [`.kiro/steering`](.kiro/steering) |
+| Skills | 6 skills in [`.kiro/skills`](.kiro/skills) |
+| Custom agent | A read-only [reviewer](.kiro/agents/reviewer.md) |
+| Power and MCP | aws-infrastructure-as-code runs a cfn-guard check on [`cloud/aws-setup.yaml`](cloud/aws-setup.yaml) |
+| Property tests | 45 test files use Hypothesis |
+
+More in [docs/kiro-usage.md](docs/kiro-usage.md).
 
 ## Install
 
