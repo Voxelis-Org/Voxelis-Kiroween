@@ -11,8 +11,13 @@
   const tokenTag = document.querySelector('meta[name="csrf-token"]');
   const csrf = tokenTag ? tokenTag.content : '';
 
-  class Refusal extends Error {}
-
+  // A refusal from the website: its words, and its kind, like 'busy' when no GPU machine is free.
+  class Refusal extends Error {
+    constructor(message, kind) {
+      super(message);
+      this.kind = kind || '';
+    }
+  }
   async function api(method, path, body) {
     const options = { method, headers: { 'X-CSRF-Token': csrf }, credentials: 'same-origin' };
     if (body !== undefined) {
@@ -31,7 +36,7 @@
       data = {};
     }
     if (!response.ok) {
-      throw new Refusal(data.message || 'Something went wrong. Try again in a minute.');
+      throw new Refusal(data.message || 'Something went wrong. Try again in a minute.', data.error);
     }
     return data;
   }
@@ -59,6 +64,15 @@
     }
   }
 
+  // A refused start: the finished upload bar goes, the refusal shows above the Start button, and
+  // the page scrolls just enough that the button is on screen to press again.
+  function showRefusal(button, text) {
+    const box = document.getElementById('upload-progress');
+    if (box) box.hidden = true;
+    showMessage(text, 'error');
+    button.disabled = false;
+    button.scrollIntoView({ block: 'nearest' });
+  }
   // The bar and the percentage beside it, from a fraction between 0 and 1.
   function setProgress(progress, fraction) {
     const value = Math.max(0, Math.min(1, fraction || 0));
@@ -95,6 +109,37 @@
     return source ? source.value : 'upload';
   }
 
+  // A finished upload that hasn't started a job, kept while this page is open. After a refusal
+  // that says to try again, like no free GPU machine, the next press starts the job from it
+  // instead of uploading the same video again. Picking another file uploads that one.
+  let kept = null;
+  // The refusals after which the same upload can still start a job: no free GPU machine, another
+  // job at the same moment, and a copy inside storage that failed. Any other refusal drops it, so
+  // an upload the website can't use any more is uploaded again on the next press.
+  const KEEP_AFTER = new Set(['busy', 'conflict', 'copy_failed']);
+
+  function isKept(file) {
+    return kept !== null && Boolean(file) && file.name === kept.name && file.size === kept.size
+      && file.lastModified === kept.lastModified;
+  }
+
+  // The Start button's words: our sample, a start from the video already uploaded, or Start.
+  function label(form) {
+    const button = document.getElementById('start');
+    const video = document.getElementById('video');
+    if (!button) return;
+    if (chosenSource(form) === 'sample') {
+      button.textContent = 'Start with our sample video';
+    } else {
+      button.textContent = isKept(video && video.files[0]) ? 'Start again (already uploaded)' : 'Start';
+    }
+  }
+
+  async function startJob(upload, preset) {
+    const job = await api('POST', '/api/jobs', { upload, preset });
+    location.assign(`/jobs/${job.job}`);
+  }
+
   async function start(form) {
     const button = document.getElementById('start');
     if (chosenSource(form) === 'sample') {
@@ -112,6 +157,12 @@
     try {
       showMessage('Checking that a job can start…');
       await api('POST', '/api/precheck', { preset: chosen.value });
+      if (isKept(file)) {
+        showMessage('Starting the job from the video you already uploaded…');
+        await startJob(kept.upload, chosen.value);
+        return;
+      }
+      kept = null;
       const upload = await api('POST', '/api/uploads', { name: file.name, size: file.size });
       setProgress(progress, 0);
       const box = document.getElementById('upload-progress');
@@ -120,12 +171,15 @@
       const retries = Number(main.dataset.partRetries || '0');
       const parts = await uploadParts(file, upload, retries, progress);
       await api('POST', `/api/uploads/${upload.upload}/complete`, { parts });
+      kept = { upload: upload.upload, name: file.name, size: file.size, lastModified: file.lastModified };
       showMessage('Starting the job…');
-      const job = await api('POST', '/api/jobs', { upload: upload.upload, preset: chosen.value });
-      location.assign(`/jobs/${job.job}`);
+      await startJob(upload.upload, chosen.value);
     } catch (error) {
-      showMessage(error instanceof Refusal ? error.message : 'Something went wrong. Try again.', 'error');
-      button.disabled = false;
+      if (error instanceof Refusal && !KEEP_AFTER.has(error.kind)) kept = null;
+      let text = error instanceof Refusal ? error.message : 'Something went wrong. Try again.';
+      if (isKept(file)) text += ' Your video is uploaded, so pressing Start again won\'t upload it again.';
+      label(form);
+      showRefusal(button, text);
     }
   }
 
@@ -142,8 +196,7 @@
       const job = await api('POST', '/api/jobs/sample', { preset: chosen.value });
       location.assign(`/jobs/${job.job}`);
     } catch (error) {
-      showMessage(error instanceof Refusal ? error.message : 'Something went wrong. Try again.', 'error');
-      button.disabled = false;
+      showRefusal(button, error instanceof Refusal ? error.message : 'Something went wrong. Try again.');
     }
   }
 
@@ -162,7 +215,7 @@
     const show = () => {
       const sample = chosenSource(form) === 'sample';
       video.required = !sample;
-      button.textContent = sample ? 'Start with our sample video' : 'Start';
+      label(form);
       for (const input of picks) {
         const card = input.closest('.source');
         if (card) card.classList.toggle('is-picked', input.checked);
@@ -292,6 +345,8 @@
   const form = document.getElementById('start-form');
   if (form) {
     sources(form);
+    const video = document.getElementById('video');
+    if (video) video.addEventListener('change', () => label(form));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       start(form);

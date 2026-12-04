@@ -165,11 +165,42 @@ def test_the_intro_and_the_faq_say_the_same_as_the_tips() -> None:
         assert old not in start() and old not in answer[:answer.index("</details>")]
 
 
+def test_a_refused_start_keeps_the_upload_so_the_next_press_doesnt_upload_again() -> None:
+    """The page keeps a finished upload while it's open. After no free GPU machine, a clash or a
+    failed copy, the next press with the same file starts from it; any other refusal drops it."""
+    script = APP_JS.replace("\r\n", "\n")
+    assert "const KEEP_AFTER = new Set(['busy', 'conflict', 'copy_failed']);" in script
+    keep_check = script.index("if (isKept(file)) {")
+    new_upload = script.index("api('POST', '/api/uploads', { name: file.name, size: file.size })")
+    assert script.index("api('POST', '/api/precheck'") < keep_check < new_upload
+    reuse = script[keep_check:new_upload]
+    assert "await startJob(kept.upload, chosen.value);" in reuse and "return;" in reuse
+    # The upload is kept only once it's complete, and the same file is the same name, size and time.
+    assert script.index("kept = { upload: upload.upload, name: file.name, size: file.size, lastModified: file.lastModified };") \
+        > script.index("/complete`, { parts });")
+    assert "file.name === kept.name && file.size === kept.size\n      && file.lastModified === kept.lastModified" in script
+    assert "if (error instanceof Refusal && !KEEP_AFTER.has(error.kind)) kept = null;" in script
+    assert "Your video is uploaded, so pressing Start again won\\'t upload it again." in script
+    assert "'Start again (already uploaded)'" in script
+    # After a refusal the finished upload bar goes and Start is scrolled back on screen.
+    refusal = script[script.index("function showRefusal(button, text) {"):]
+    refusal = refusal[:refusal.index("\n  }\n")]
+    assert "box.hidden = true;" in refusal and "button.scrollIntoView({ block: 'nearest' });" in refusal
+    assert script.count("showRefusal(button, ") == 3            # the function, the upload and the sample
+    # The website's refusals carry their kind for the page to read.
+    assert "throw new Refusal(data.message || 'Something went wrong. Try again in a minute.', data.error);" in script
+    from app import website_start
+    assert website_start.busy().kind == "busy"
+    for kind in ("conflict", "copy_failed"):
+        assert f'"{kind}"' in (REPO_ROOT / "app" / ("limits.py" if kind == "conflict" else "website_start.py")).read_text(encoding="utf-8")
+
+
 def test_one_start_button_serves_both_choices_in_the_script() -> None:
     assert "form.querySelector('input[name=\"source\"]:checked')" in APP_JS
     assert "if (chosenSource(form) === 'sample') {\n      await startSample(button);" in APP_JS
     assert "api('POST', '/api/jobs/sample', { preset: chosen.value })" in APP_JS
-    assert "api('POST', '/api/jobs', { upload: upload.upload, preset: chosen.value })" in APP_JS
+    assert "api('POST', '/api/jobs', { upload, preset })" in APP_JS
+    assert "await startJob(upload.upload, chosen.value);" in APP_JS
     assert "video.required = !sample;" in APP_JS and "start-sample" not in APP_JS
     for ident in START_IDS:
         assert f"'{ident}'" in APP_JS or f"#{ident}" in APP_JS, ident

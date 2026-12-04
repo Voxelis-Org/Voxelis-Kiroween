@@ -95,8 +95,9 @@ def test_a_start_reserves_then_asks_the_spend_guard_then_copies_and_launches(dep
     record = open_job(started.job_id, load_config()).record
     assert (record.preset, record.source_name, record.video_seconds, record.start_seconds,
             record.end_seconds) == ("fast", "IMG_0042.MP4", 12.0, 0.0, 12.0)
-    # The same Upload can't start a second Job.
-    assert refused(deps).kind == "bad_request"
+    # The same Upload can't start a second Job, and says where the first one is.
+    second = refused(deps)
+    assert (second.kind, second.message) == ("upload_used", website_start.USED_UPLOAD)
 
 
 def test_the_precheck_takes_nothing_and_refuses_like_the_start(deps) -> None:
@@ -112,7 +113,7 @@ def busy_instances() -> list[InstanceInfo]:
 
 
 @pytest.mark.parametrize(("setup", "kind", "message"), [
-    (lambda d: setattr(d.aws, "instances", busy_instances()), "busy", website_start.BUSY),
+    (lambda d: setattr(d.aws, "instances", busy_instances()), "busy", website_start.FULL),
     (lambda d: setattr(d.aws, "quota", 0.0), "cant_start", website_start.CANT_START),
     (lambda d: setattr(d.aws, "images", []), "cant_start", website_start.CANT_START),
     (lambda d: d.aws.objects.pop("jobs/_smoke/ami-0123456789abcdef0.json"), "cant_start",
@@ -194,16 +195,59 @@ def test_a_failed_copy_gives_back_and_says_press_start_again(deps) -> None:
     reservation_given_back(deps)
 
 
+FAST_TYPES = ("g5.8xlarge", "g5.4xlarge", "g6.4xlarge", "g5.2xlarge", "g6.2xlarge")
+
+
 @pytest.mark.parametrize("field", ["no_capacity", "quota_refused"])
-def test_no_capacity_or_a_quota_refusal_is_busy_and_gives_back(deps, field) -> None:
+def test_no_capacity_or_a_quota_refusal_is_busy_and_gives_back(deps, field, caplog) -> None:
     seed_upload(deps, mp4(12))
-    getattr(deps.aws, field).update({(t, "us-east-1a") for t in
-                                     ("g5.8xlarge", "g5.4xlarge", "g6.4xlarge", "g5.2xlarge",
-                                      "g6.2xlarge")})
-    assert refused(deps).message == website_start.BUSY
+    getattr(deps.aws, field).update({(t, "us-east-1a") for t in FAST_TYPES})
+    with caplog.at_level("WARNING"):
+        assert refused(deps).message == website_start.BUSY
     reservation_given_back(deps)
+    # The log says what AWS refused, so a busy start can be told from a full quota later.
+    line = next(record.getMessage() for record in caplog.records if record.getMessage().startswith("busy: "))
+    assert line.startswith("busy: CapacityExhausted: " if field == "no_capacity" else "busy: QuotaRefused: ")
+    assert "g5.8xlarge" in line
 
 
+def test_a_full_quota_says_so_and_logs_it(deps, caplog) -> None:
+    seed_upload(deps, mp4(12))
+    deps.aws.instances = busy_instances()
+    with caplog.at_level("WARNING"):
+        refusal = refused(deps)
+    assert (refusal.kind, refusal.message) == ("busy", website_start.FULL)
+    assert any(record.getMessage().startswith("busy: QuotaFull: The GPU quota is 32 vCPUs")
+               for record in caplog.records)
+
+
+def test_a_busy_start_leaves_the_upload_ready_for_the_next_press(deps) -> None:
+    """AWS had no machine, so nothing ran: the same Upload starts the Job on the next press, with
+    nothing uploaded again (the page keeps the Upload's id, app.js)."""
+    seed_upload(deps, mp4(12))
+    deps.aws.no_capacity.update({(t, "us-east-1a") for t in FAST_TYPES})
+    assert refused(deps).kind == "busy"
+    upload = deps.aws.items[("account#judges", f"upload#{UPLOAD}")]
+    assert upload["state"] == "complete" and "used_by" not in upload
+    assert deps.aws.objects[f"uploads/{UPLOAD}"] == mp4(12)          # the video is still there
+    deps.aws.no_capacity.clear()
+    started = website_start.start(deps, SESSION, UPLOAD, "fast", deps.clock())
+    assert started.outcome == "launched"
+    assert deps.aws.items[("account#judges", f"upload#{UPLOAD}")]["used_by"] == started.job_id
+    assert "s3_start_upload" not in ops(deps)                       # no second upload began
+    assert total(deps) == 515                                       # one Reservation held
+    states = sorted(item["state"] for (pk, sk), item in deps.aws.items.items() if sk.startswith("job#"))
+    assert states == ["held", "released"]
+
+
+def test_an_upload_that_cant_start_a_job_is_told_from_one_that_already_did(deps) -> None:
+    seed_upload(deps, mp4(12), state="open")
+    assert (refused(deps).kind, refused(deps).message) == ("bad_request", website_start.UNUSABLE_UPLOAD)
+    assert refused(deps, upload="f" * 32).message == website_start.UNUSABLE_UPLOAD
+    seed_upload(deps, mp4(12))
+    deps.aws.items[("account#judges", f"upload#{UPLOAD}")]["used_by"] = "20261201-120000-abcdef"
+    assert refused(deps).kind == "upload_used"
+    assert "table_transact" not in ops(deps)
 def test_another_launch_error_keeps_the_reservation_and_says_unknown(deps) -> None:
     seed_upload(deps, mp4(12))
     deps.aws.launch_failures.add(("g5.8xlarge", "us-east-1a"))
