@@ -78,16 +78,20 @@ def test_without_a_sample_only_the_upload_shows() -> None:
 
 
 TIPS = [
+    "Use your phone's wide lens (0.5x) if it has one, keep that one lens for the whole video, and "
+    "hold the phone sideways.",
     "Walk through the place. Don't stand in one spot and turn: the camera has to move for depth "
     "to be worked out.",
-    "Keep objects in view, and film each thing from two or three sides.",
-    "Avoid close-ups and frames that are all bare wall, floor or ceiling, but tilt up now and "
-    "then, so the ceiling isn't missing.",
-    "Move slowly and steadily at chest height, and turn gently.",
-    "One or two minutes per room is enough. End where you started.",
-    "Keep the lights on, use one lens for the whole video, and hold the phone sideways.",
-    "Keep people out of the frame, and cover screens and logos you don't want in the scene.",
+    "Keep a few objects in every frame: furniture, a door, a window or a corner of the room. "
+    "Never fill the frame with a blank wall, floor or ceiling, even for a second.",
+    "Film each thing from two or three sides, and avoid close-ups.",
+    "To show the ceiling, tilt up a little while the top of the walls stays in view.",
+    "Move slowly and steadily at chest height, turn gently, and end where you started. One or two "
+    "minutes per room is enough.",
+    "Keep the lights on and people out of the frame, and cover screens and logos you don't want "
+    "in the scene.",
 ]
+RULES_LINE = "Wide lens (0.5x). Walk, don't spin. Keep objects in every frame, never a blank wall."
 
 
 def test_how_to_film_has_the_seven_tips_in_order() -> None:
@@ -95,39 +99,69 @@ def test_how_to_film_has_the_seven_tips_in_order() -> None:
     assert "<h2>How to film</h2>" in html and "How to film a home" not in html
     listed = re.findall(r"<li>(.*?)</li>", html[html.index('<ol class="tip-list">'):])
     assert [pages.html.unescape(tip) for tip in listed] == TIPS
+    # No tip sends anyone to film a bare ceiling: "tilt up now and then" is gone.
+    assert "now and then" not in words(html)
 
 
 def test_the_tips_agree_with_the_pipelines_own_words() -> None:
     """Each tip against what the steps do and say (Req 1.5)."""
     source = {name: (REPO_ROOT / "splatpipe" / name).read_text(encoding="utf-8")
               for name in ("train/scene.py", "frames/__init__.py", "cameras/solve.py", "errors.py")}
-    # 1. A camera that never moved can't be trained.
-    assert "The camera didn't move" in source["train/scene.py"]
-    # 2. The clean step drops what fewer than two frames see.
-    assert "fewer than `min_seen_frames` (2) training frames see" in PIPELINE_DOC
-    # 3. The camera solve asks for texture, and warns when a video never looks up.
-    assert "film surfaces with more texture" in source["cameras/solve.py"]
-    assert "The video never looked up, so the ceiling and the top of the walls will be missing" in PIPELINE_DOC
-    assert "tilt up now and then" in TIPS[2]
-    # 4. The frames step asks for slow, steady movement.
-    assert "moves slowly and steadily through the place" in source["frames/__init__.py"]
-    # 6. Good light, and one lens that every pick shares.
-    assert "in good light" in source["frames/__init__.py"]
+    # 1. Every pick shares one lens, and the showcase room's video was filmed on the 0.5x one.
     assert "the one lens that every pick shares" in PIPELINE_DOC
+    assert "Its video was filmed on the phone's 0.5x wide lens" in DEVLOG
+    # 2. A camera that never moved can't be trained.
+    assert "The camera didn't move" in source["train/scene.py"]
+    # 3. The camera solve asks for texture, which a blank wall, floor or ceiling doesn't have.
+    assert "film surfaces with more texture" in source["cameras/solve.py"]
+    # 4. The clean step drops what fewer than two frames see.
+    assert "fewer than `min_seen_frames` (2) training frames see" in PIPELINE_DOC
+    # 5. The camera solve warns when a video never looks up, and the tip keeps the top of the
+    #    walls in view, so nobody films a blank ceiling to follow it.
+    assert "The video never looked up, so the ceiling and the top of the walls will be missing" in PIPELINE_DOC
+    assert TIPS[4] == "To show the ceiling, tilt up a little while the top of the walls stays in view."
+    # 6. The frames step asks for slow, steady movement.
+    assert "moves slowly and steadily through the place" in source["frames/__init__.py"]
+    # 7. And for good light.
+    assert "in good light" in source["frames/__init__.py"]
+
+
+def test_the_three_rules_sit_in_one_accent_line_directly_above_the_choices() -> None:
+    assert pages.FILM_RULES == RULES_LINE
+    line = f'<p class="film-rules">{pages.esc(RULES_LINE)}</p>'
+    for sample in (True, False):
+        html = start(sample=sample)
+        assert html.count('class="film-rules"') == 1, sample
+        assert f'<form id="start-form" class="start-form panel">{line}<div class="sources' in html, sample
+    assert ".film-rules { color: var(--signal); font-size: var(--t-3); font-weight: 700; }" in STYLE
+    # Each rule is one of the first three tips, said short.
+    assert "wide lens (0.5x)" in TIPS[0] and "Don't stand in one spot and turn" in TIPS[1]
+    assert "Keep a few objects in every frame" in TIPS[2] and "blank wall" in TIPS[2]
+    # With jobs stopped there's no form, so no rules line either.
+    stopped = pages.start_page(PRESETS, "fast", csrf="c", stop_line="Stopped for today.", part_retries=3)
+    assert "film-rules" not in stopped
+    # The intro runs the page's width in the smaller size and the head is tight, which keeps the
+    # choices, the quality options and Start on screen at 1366x768.
+    assert ".page-start .lede { max-width: none; font-size: var(--t-3); }" in STYLE
+    assert ".page-start .page-head { padding: var(--s-5) 0 var(--s-4); }" in STYLE
 
 
 def test_the_intro_and_the_faq_say_the_same_as_the_tips() -> None:
-    lede = words(start())
-    for phrase in ("walk through the place", "slowly and steadily", "one or two minutes per room is enough"):
-        assert phrase in lede.lower(), phrase
-    assert "No video? Use our sample." in lede and "No video?" not in words(start(sample=False)).split("How to film")[0]
+    line = pages.FILMING_LINE
+    # Two sentences, starting with the wide lens and the objects-in-every-frame rule.
+    assert line.startswith("Use your phone's wide lens (0.5x) if it has one, and keep a few objects in "
+                           "every frame, never a blank wall, floor or ceiling.")
+    assert len(re.findall(r"[.!?](?:\s|$)", line)) == 2
+    for phrase in ("slowly and steadily", "one or two minutes per room", "don't stand in one spot and turn"):
+        assert phrase in line, phrase
+    for sample in (True, False):
+        intro = re.search(r'<p class="lede">(.*?)</p>', start(sample=sample)).group(1)
+        assert pages.html.unescape(intro).startswith(line), sample
+        assert ("No video? Use our sample." in intro) is sample
     landing = pages.landing_page([])
     answer = landing[landing.index("What should I film?"):]
-    assert pages.esc(pages.FILMING_LINE) in answer[:answer.index("</details>")]
-    for phrase in ("slowly and steadily", "two or three sides", "don't stand in one spot and turn",
-                   "one lens", "phone sideways", "One or two minutes per room is enough"):
-        assert phrase in pages.FILMING_LINE, phrase
-    for old in ("Two to four minutes", "doors open"):
+    assert f"<p>{pages.esc(line)}</p>" in answer[:answer.index("</details>")]
+    for old in ("Two to four minutes", "doors open", "now and then", "Film a video while you walk"):
         assert old not in start() and old not in answer[:answer.index("</details>")]
 
 
@@ -242,10 +276,19 @@ def test_the_setting_for_the_old_sites_address_is_gone() -> None:
 def test_the_readme_gives_splattr_as_the_live_address() -> None:
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "**[Open Splattr →](https://splattr.voxelis.in)**" in readme
-    assert "The live site is Splattr, at https://splattr.voxelis.in." in readme
+    assert "The live site is at https://splattr.voxelis.in." in readme
     assert f"](https://{OLD_HOST}" not in readme
 
 
+def test_the_readme_names_the_project_splattr_by_voxelis() -> None:
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    lines = [line for line in readme.splitlines() if line.strip()]
+    assert lines[0] == "# Splattr"
+    assert lines[1] == "By [Voxelis](https://voxelis.in/), built for Kiroween 2026."
+    assert "Splattr turns a phone walkthrough into a 3D Gaussian splat" in readme
+    assert "Splattr is released under the [MIT License](LICENSE)." in readme
+    for old in ("# Voxelis", "Voxelis turns", "Voxelis is released"):
+        assert old not in readme, old
 def test_the_old_site_itself_is_left_as_it_is() -> None:
     """site/ and deploy/cloudflare/ still send their buttons to the app's featured room."""
     index = (REPO_ROOT / "site" / "index.html").read_text(encoding="utf-8")

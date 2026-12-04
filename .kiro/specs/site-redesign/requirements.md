@@ -25,8 +25,9 @@ L5. Nothing is deployed, no paid job starts, and nothing under `data/` is commit
 1.2 Both choices, the quality options and the Start button are visible without scrolling at 1366x768.
 1.3 One Start button serves both choices. With the sample chosen it starts the job from the sample through `POST /api/jobs/sample`; otherwise it uploads the chosen file as before.
 1.4 The sample's words are "Our sample: a 2-minute walk round one room, filmed on a phone", with a "Download it" link to `GET /start/sample`. They say nothing about sound.
-1.5 "How to film" has seven tips, in this order: walk through the place; keep objects in view from two or three sides; avoid close-ups and bare frames; move slowly and steadily; one or two minutes per room; lights, one lens, phone sideways; people, screens and logos. A tip that disagrees with the Sources is fixed to agree with them.
-1.6 The page's intro and the landing page's "What should I film?" answer say the same as the tips.
+1.5 "How to film" has seven tips, in this order: the wide lens (0.5x), one lens for the whole video and the phone sideways; walk through the place; a few objects in every frame and never a blank wall, floor or ceiling; two or three sides and no close-ups; the ceiling, with the top of the walls in view; slowly and steadily, ending where you started, one or two minutes per room; lights on, people out, screens and logos covered. A tip that disagrees with the Sources is fixed to agree with them.
+1.6 The page's intro and the landing page's "What should I film?" answer say the same as the tips in one or two sentences, starting with the wide lens and the objects-in-every-frame rule.
+1.7 One line directly above the two choices, in the accent colour, gives the three rules nobody should miss: "Wide lens (0.5x). Walk, don't spin. Keep objects in every frame, never a blank wall."
 
 ## 2. The Old_Site's address
 

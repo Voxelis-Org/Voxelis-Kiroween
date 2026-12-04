@@ -425,25 +425,31 @@ def job_list_page(views: Sequence[JobView], *, csrf: str, owner: bool = False) -
                   signed_in=True, current="/jobs", heading=False)
 
 
-# How to film, in the order a person does it. Each tip agrees with docs/pipeline.md: the train
-# step fails when the camera never moved, the clean step drops what fewer than two frames see, the
-# camera solve asks for texture and overlap and warns when a video never looks up, the frames
-# step asks for slow, steady movement in good light, and every frame shares one lens.
-_TIPS = ("Walk through the place. Don't stand in one spot and turn: the camera has to move for "
+# How to film, with the three rules nobody should miss first: the wide lens, walking, and objects
+# in every frame. Each tip agrees with docs/pipeline.md and the steps' own words: every frame
+# shares one lens, the train step fails when the camera never moved, the camera solve asks for
+# texture and warns when a video never looks up, the clean step drops what fewer than two frames
+# see, and the frames step asks for slow, steady movement in good light. The ceiling tip keeps
+# the top of the walls in view, so nobody films a blank ceiling to follow it.
+_TIPS = ("Use your phone's wide lens (0.5x) if it has one, keep that one lens for the whole "
+         "video, and hold the phone sideways.",
+         "Walk through the place. Don't stand in one spot and turn: the camera has to move for "
          "depth to be worked out.",
-         "Keep objects in view, and film each thing from two or three sides.",
-         "Avoid close-ups and frames that are all bare wall, floor or ceiling, but tilt up now "
-         "and then, so the ceiling isn't missing.",
-         "Move slowly and steadily at chest height, and turn gently.",
-         "One or two minutes per room is enough. End where you started.",
-         "Keep the lights on, use one lens for the whole video, and hold the phone sideways.",
-         "Keep people out of the frame, and cover screens and logos you don't want in the scene.")
-# The same advice in one line, for the start page's intro and the landing page's FAQ.
-FILMING_LINE = ("Walk through the place, slowly and steadily, and film each thing from two or "
-                "three sides: don't stand in one spot and turn. Keep the lights on, use one lens "
-                "and hold the phone sideways. One or two minutes per room is enough.")
-
-
+         "Keep a few objects in every frame: furniture, a door, a window or a corner of the room. "
+         "Never fill the frame with a blank wall, floor or ceiling, even for a second.",
+         "Film each thing from two or three sides, and avoid close-ups.",
+         "To show the ceiling, tilt up a little while the top of the walls stays in view.",
+         "Move slowly and steadily at chest height, turn gently, and end where you started. One "
+         "or two minutes per room is enough.",
+         "Keep the lights on and people out of the frame, and cover screens and logos you don't "
+         "want in the scene.")
+# The three rules nobody should miss, in one line above the start page's two choices.
+FILM_RULES = ("Wide lens (0.5x). Walk, don't spin. Keep objects in every frame, never a blank "
+              "wall.")
+# The same advice in two sentences, for the start page's intro and the landing page's FAQ.
+FILMING_LINE = ("Use your phone's wide lens (0.5x) if it has one, and keep a few objects in every "
+                "frame, never a blank wall, floor or ceiling. Walk through the place slowly and "
+                "steadily, one or two minutes per room, and don't stand in one spot and turn.")
 def _drop_zone() -> str:
     return ('<div class="dropzone" id="dropzone">'
             '<input id="video" name="video" type="file" '
@@ -475,8 +481,7 @@ def _sources(sample: bool) -> str:
 
 def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
                stop_line: str | None, part_retries: int, sample: bool = False) -> str:
-    lede = ("Film a video while you walk through the place, slowly and steadily: one or two "
-            "minutes per room is enough." + (" No video? Use our sample." if sample else "")
+    lede = (FILMING_LINE + (" No video? Use our sample." if sample else "")
             + " An upload goes straight to storage, never through this page.")
     head = _head("New scene", lede)
     if stop_line is not None:
@@ -489,7 +494,8 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
         f'<span class="preset-name">{esc(name)}</span>'
         f'<span class="preset-time">about {minutes:g} min</span></label>'
         for name, minutes in presets)
-    form = (f'<form id="start-form" class="start-form panel">{_sources(sample)}'
+    form = ('<form id="start-form" class="start-form panel">'
+            f'<p class="film-rules">{esc(FILM_RULES)}</p>{_sources(sample)}'
             '<fieldset class="presets"><legend>Quality</legend>'
             f'<div class="preset-grid">{choices}</div></fieldset>'
             '<div class="upload-progress" id="upload-progress" hidden>'

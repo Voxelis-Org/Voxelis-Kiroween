@@ -24,9 +24,11 @@ Built on `feat/site-redesign` from `release/judging`. The pages are `str` templa
 - The quality options, then the message, the progress bar and the one Start button, `#start`.
 - "How to film" sits in the side column from 980 px, and under the form below that.
 
-`app.js` reads the chosen source on submit: `sample` calls `startSample`, anything else the upload. Choosing a file selects `upload`. The file input is required only while `upload` is chosen, and the button's words follow the choice: "Start with your video" or "Start with our sample". The ids `start-form`, `dropzone`, `video`, `video-name`, `upload-progress`, `progress`, `progress-percent`, `message` and `start` stay. `#start-sample`, the second button, goes: one Start button serves both.
+`app.js` reads the chosen source on submit: `sample` calls `startSample`, anything else the upload. Choosing a file selects `upload`. The file input is required only while `upload` is chosen, and the button's words follow the choice: "Start" or "Start with our sample video". The ids `start-form`, `dropzone`, `video`, `video-name`, `upload-progress`, `progress`, `progress-percent`, `message` and `start` stay. `#start-sample`, the second button, goes: one Start button serves both.
 
-The tips are `pages._TIPS`. Tip 3 gains "but tilt up now and then, so the ceiling isn't missing", because the cameras step warns when a video never looks up (`docs/pipeline.md`, Step report fields). The Sources neither back nor contradict "End where you started" and "hold the phone sideways": the camera solve runs without loop detection and the frames step reads the video's rotation. Both stay as worded.
+The tips are `pages._TIPS`, starting with the wide lens. The ceiling tip is "To show the ceiling, tilt up a little while the top of the walls stays in view": the cameras step warns when a video never looks up (`docs/pipeline.md`, Step report fields), and a tip that only said to tilt up could lead someone to film a blank ceiling. The Sources neither back nor contradict "end where you started" and "hold the phone sideways": the camera solve runs without loop detection and the frames step reads the video's rotation. Both stay as worded. The showcase room's video was filmed on the 0.5x lens, which the devlog records.
+
+`pages.FILM_RULES` is the one line of three rules, a `p.film-rules` in the accent colour as the form's first child, directly above the two choices. At 1366 px it fits the form's column on one line. `pages.FILMING_LINE` is the same advice in two sentences, and both the page's intro and the FAQ's answer are that text.
 
 ## The Old_Site's address (Req 2)
 

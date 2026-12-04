@@ -344,8 +344,12 @@ legend + * { clear: both; }
 .split { display: grid; gap: var(--s-4); align-items: start; }
 .split > .panel + .panel { margin-top: 0; }
 @media (min-width: 980px) { .split { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); } }
-.page-start .page-head { padding: var(--s-6) 0 var(--s-5); }
+.page-start .page-head { padding: var(--s-5) 0 var(--s-4); }
+/* The intro runs the page's width in a smaller size, so the choices and Start stay on screen. */
+.page-start .lede { max-width: none; font-size: var(--t-3); }
 .start-form { display: flex; flex-direction: column; gap: var(--s-4); }
+/* The three rules nobody should miss, in the accent colour, right above the two choices. */
+.film-rules { color: var(--signal); font-size: var(--t-3); font-weight: 700; }
 /* The video to use: the upload and, beside it, our sample, which stands out for someone with no
    video. The picked one is tinted. */
 .sources { display: grid; gap: var(--s-4); }
