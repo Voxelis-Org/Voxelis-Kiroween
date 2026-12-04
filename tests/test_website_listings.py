@@ -27,7 +27,7 @@ FORM = {"kind": "rent", "property_type": "apartment", "furnishing": "semi", "pri
         "balconies": "1", "area_sqft": "1150", "floor": "4", "total_floors": "12",
         "locality": "Indiranagar", "city": "Bengaluru", "tenants": "family",
         "available_from": "2027-01-01", "description": "Sunny.\nNear the metro.",
-        "contact_name": "Asha", "contact_phone": "98765 43210", "whatsapp": "on",
+        "contact_name": "Asha", "contact_phone": "98765 43210",
         "amenity-lift": "on", "amenity-gym": "on"}
 
 
@@ -42,7 +42,7 @@ def test_a_full_form_gives_the_details_and_a_title_when_none_is_given() -> None:
     assert details.title == "2 BHK apartment for rent in Indiranagar"
     assert (details.price, details.deposit, details.maintenance) == (35000, 100000, 2500)
     assert (details.bedrooms, details.bathrooms, details.area_sqft) == (2, 2, 1150)
-    assert details.contact_phone == "+919876543210" and details.whatsapp and not details.show_phone
+    assert details.contact_phone == "+919876543210" and not details.show_phone
     assert details.amenities == ("lift", "gym") and details.available_from == "2027-01-01"
     assert check_details({**FORM, "title": "  Corner flat  "}, website_config()).title == "Corner flat"
     studio = check_details({**FORM, "bedrooms": "0"}, website_config())
@@ -192,7 +192,7 @@ def test_the_public_page_shows_the_tour_the_details_and_the_contact_buttons(deps
     assert page["statusCode"] == 200 and page["headers"]["X-Robots-Tag"] == "noindex, nofollow"
     assert "₹35,000 /month" in html and "Deposit ₹1,00,000" in html and "1,150" in html
     assert "Floor</dt><dd>4 of 12" in html and "Families" in html and "<li>Gym</li>" in html
-    assert 'href="https://wa.me/919876543210?text=' in html and 'href="tel:+919876543210"' in html
+    assert 'href="tel:+919876543210"' in html and "https://wa" not in html
     assert "Call +91 98765 43210" in html and 'class="phone-bar"' in html
     assert f'<script type="module" src="/l/{listing_id}/viewer/embed.js"></script>' in html
     settings_json = json.loads(re.search(r'data-settings="([^"]+)"', html).group(1)

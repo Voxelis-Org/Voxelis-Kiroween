@@ -106,9 +106,6 @@ class Details:
     contact_phone: str | None            # + and digits
     contact_email: str | None
     show_phone: bool
-    whatsapp: bool
-
-
 @dataclass(frozen=True)
 class Room:
     name: str
@@ -200,10 +197,9 @@ def check_details(fields: Mapping[str, str], wc: WebsiteConfig) -> Details:
                            needed=True),
         contact_phone=phone_number(fields.get("contact_phone", ""), "Your phone number"),
         contact_email=_email(fields.get("contact_email", ""), wc, "Your email"),
-        show_phone="show_phone" in fields, whatsapp="whatsapp" in fields)
-    if (details.show_phone or details.whatsapp) and details.contact_phone is None:
-        raise ListingError("Add your phone number to show it or to take WhatsApp messages, or "
-                           "turn those off.")
+        show_phone="show_phone" in fields)
+    if details.show_phone and details.contact_phone is None:
+        raise ListingError("Add your phone number to show it with a call button, or turn that off.")
     title = _text(fields, "title", wc.max_title_chars, "The title") or default_title(details)
     return replace(details, title=title[:wc.max_title_chars])
 
@@ -351,7 +347,6 @@ def details_from(data: Mapping[str, Any]) -> Details:
     values = {name: data.get(name) for name in Details.__dataclass_fields__}
     values["amenities"] = tuple(a for a in data.get("amenities") or () if a in AMENITIES)
     values["show_phone"] = data.get("show_phone") is True
-    values["whatsapp"] = data.get("whatsapp") is True
     for name in ("title", "description", "locality", "city", "contact_name"):
         values[name] = str(values[name] or "")
     for name in ("price", "bedrooms", "bathrooms", "area_sqft"):
@@ -529,7 +524,7 @@ def record_enquiry(deps: Deps, listing: Listing, enquiry: Enquiry, address: str,
           (hour + 1) * _HOUR_SECONDS, "You've sent a lot of messages from here. Try again in an hour.")
     _take(deps, Key(LIMIT, f"listing#{listing.listing_id}#{day}"), wc.enquiry_per_listing_day,
           seconds + _DAY_SECONDS, "This listing has had a lot of messages today. Try again tomorrow, "
-                                  "or use the call or WhatsApp button.")
+                                  "or use the call button.")
     key = enquiry_key(listing.account, enquiry.enquiry_id)
     item: dict[str, Any] = {"pk": key.pk, "sk": key.sk, "listing_id": listing.listing_id,
                             "name": enquiry.name, "message": enquiry.message,

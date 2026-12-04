@@ -68,11 +68,11 @@ A listing is a home for rent or for sale, made from one of the account's own sce
 2. On the job's page press **Make a listing**, or pick the scene on **Listings → New listing**. A scene that's still being made is fine: the listing shows the details at once and the 3D tour when it's ready.
 3. Fill in the details: rent or sale, the kind of home, the rent or price with the deposit and maintenance in rupees, bedrooms (0 for 1 RK), bathrooms, balconies, the area in square feet, the floor, furnishing, the locality, city and address, when it's free, preferred tenants, amenities, a description, and the contact name, phone and email. An empty title becomes one like "2 BHK apartment for rent in Indiranagar".
 4. On the listing's page, walk to each room in the tour, name it and press **Save this room**. Visitors get a **Jump to** button for each. **Use this view** sets where the tour starts.
-5. Copy the link, or press **Send on WhatsApp**.
+5. Copy the link, or press **Share** where the browser has a share sheet.
 
-A visitor's page shows the tour, the room buttons, the price in Indian digit grouping (₹1,50,000, and ₹1.25 Cr for a sale), the key facts, the amenities and the description, a link to the area in Google Maps, and a contact card: WhatsApp and Call buttons when the owner turned them on, and a message form with a name, a phone or email, a message and an "I'd like to visit" time. On a phone the quick buttons stay along the bottom of the screen. The page has Open Graph tags, so WhatsApp shows the title and the price with the link, and `noindex` so search engines leave it out.
+A visitor's page shows the tour, the room buttons, the price in Indian digit grouping (₹1,50,000, and ₹1.25 Cr for a sale), the key facts, the amenities and the description, a link to the area in Google Maps, and a contact card: a Call button when the owner shows their number, an Email button when they gave one, and a message form with a name, a phone or email, a message and an "I'd like to visit" time. On a phone the quick buttons stay along the bottom of the screen. The page has Open Graph tags, so a chat app shows the title and the price with the link, and `noindex` so search engines leave it out.
 
-Messages land in the owner's **Enquiries**, with Call, WhatsApp and email buttons, and can be marked as handled. The listings page shows each listing's views, enquiries and new enquiries. A listing can be paused, which makes its link say the home is no longer available, published again, or removed, which makes its link the 404.
+Messages land in the owner's **Enquiries**, with Call and email buttons, and can be marked as handled. The listings page shows each listing's views, enquiries and new enquiries. A listing can be paused, which makes its link say the home is no longer available, published again, or removed, which makes its link the 404.
 
 ### What the table holds
 
@@ -99,6 +99,6 @@ A listing ID is 10 characters from 31 letters and digits, about 8 x 10^14 IDs, s
 
 ### Not done yet
 
-- No email or WhatsApp message to the owner when an enquiry comes in: they see it in Enquiries. Sending one needs Amazon SES or a WhatsApp Business account.
+- No email to the owner when an enquiry comes in: they see it in Enquiries. Sending one needs Amazon SES.
 - No photos or floor plan beside the tour, which would need uploads to a new prefix of the job bucket.
 - No sign-up: brokers and owners use accounts the account owner makes with `app.account_command`, so every job still counts against the website's limits.

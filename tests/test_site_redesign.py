@@ -822,8 +822,7 @@ DETAILS = Details(title="2 BHK apartment for rent in Indiranagar", kind="rent", 
                   area_sqft=1150, furnishing="semi", floor=3, total_floors=5, available_from=None,
                   tenants="any", locality="Indiranagar", city="Bengaluru", address=None,
                   description="Sunny corner flat.", amenities=("lift",), contact_name="Asha",
-                  contact_phone="+919876543210", contact_email="asha@example.com", show_phone=True,
-                  whatsapp=True)
+                  contact_phone="+919876543210", contact_email="asha@example.com", show_phone=True)
 LISTING_ID = "abcdefghjk"
 
 
@@ -886,14 +885,17 @@ def test_the_public_listings_primary_is_the_first_way_to_reach_the_lister() -> N
     def bar(html: str) -> str:
         return re.search(r'<nav class="phone-bar".*?</nav>', html, flags=re.S).group(0)
 
-    whatsapp = page()
-    assert re.search(r'class="btn btn-primary btn-wide" href="https://wa\.me/', whatsapp)
-    assert '<button type="submit" class="btn btn-wide">Send message</button>' in whatsapp
-    assert bar(whatsapp).count("btn-primary") == 1 and bar(whatsapp).index("btn-primary") < bar(whatsapp).index("Call")
-    call = page(whatsapp=False)
+    call = page()
     assert '<a class="btn btn-primary btn-wide" href="tel:+919876543210">' in call
-    assert '<a class="btn btn-primary" href="tel:+919876543210">Call</a>' in bar(call)
-    message = page(whatsapp=False, show_phone=False, contact_email=None)
+    assert '<a class="btn btn-wide" href="mailto:asha@example.com">Email</a>' in call
+    assert '<button type="submit" class="btn btn-wide">Send message</button>' in call
+    assert bar(call) == ('<nav class="phone-bar" aria-label="Contact">'
+                         '<a class="btn btn-primary" href="tel:+919876543210">Call</a>'
+                         '<a class="btn" href="#contact">Message</a></nav>')
+    email = page(show_phone=False)
+    assert '<a class="btn btn-primary btn-wide" href="mailto:asha@example.com">Email</a>' in email
+    assert "tel:" not in email and "+91" not in words(email)      # a number that isn't shown stays private
+    message = page(show_phone=False, contact_email=None)
     assert '<button type="submit" class="btn btn-primary btn-wide">Send message</button>' in message
     assert bar(message) == ('<nav class="phone-bar" aria-label="Contact">'
                             '<a class="btn btn-primary" href="#contact">Message</a></nav>')
@@ -901,6 +903,31 @@ def test_the_public_listings_primary_is_the_first_way_to_reach_the_lister() -> N
     assert ("@media (max-width: 979px) {\n  .contact-card .btn-primary { border-color: var(--line-strong); "
             "background: transparent; color: var(--paper); }") in STYLE.replace("\r\n", "\n")
     assert "@media (min-width: 980px) { .phone-bar { display: none; }" in STYLE
+
+
+def test_a_listing_reaches_its_lister_by_call_email_or_the_message_form_only() -> None:
+    """No page links to a third-party chat app or names one, and the form has no option for one."""
+    name = "whats" + "app"                    # spelled in two parts, so the repo itself never holds it
+    built = {**every_page(), **listing_pages(a_listing(), [an_enquiry(), an_enquiry("done")])}
+    for page_name, html in built.items():
+        assert name not in html.lower(), page_name
+        assert not [link for link in links(html) if "wa." + "me" in link], page_name
+    form = built["listing, new"]
+    assert re.findall(r'<label class="check"><input type="checkbox" name="([a-z_]+)"', form) == ["show_phone"]
+    assert not hasattr(DETAILS, name)
+    enquiries = built["enquiries"]
+    assert 'href="tel:+919123456780"' in enquiries and 'href="mailto:p@example.com"' in enquiries
+    manage = built["listing, manage"]
+    actions = manage[manage.index('<div class="result-actions">'):manage.index("</div></div>", manage.index('<div class="result-actions">'))]
+    assert links(actions) == [f"https://splattr.example/l/{LISTING_ID}"]
+    # A listing stored before this, with the old option on, still reads.
+    from app.listings import details_from, details_text
+    import json
+    stored = {**json.loads(details_text(DETAILS)), name: True}
+    assert details_from(stored) == DETAILS
+    for path in ("app/pages.py", "app/listings.py", "app/handler.py", "README.md", "docs/splattr.md",
+                 "docs/devlog.md", ".kiro/steering/product.md"):
+        assert name not in (REPO_ROOT / path).read_text(encoding="utf-8").lower(), path
 
 
 def test_every_list_has_a_real_empty_state() -> None:
@@ -973,7 +1000,7 @@ views = st.lists(st.builds(lambda job, status: job_view(
     job_id=job, status=status, result_file="clean.sog" if status.startswith("done") else None),
     job_ids, statuses), max_size=4, unique_by=lambda view: view.job_id)
 listing_changes = st.fixed_dictionaries({
-    "kind": st.sampled_from(["rent", "sale"]), "whatsapp": st.booleans(), "show_phone": st.booleans(),
+    "kind": st.sampled_from(["rent", "sale"]), "show_phone": st.booleans(),
     "contact_phone": st.sampled_from([None, "+919876543210"]),
     "contact_email": st.sampled_from([None, "asha@example.com"]), "title": titles})
 enquiry_lists = st.lists(st.builds(an_enquiry, st.sampled_from(["new", "done"]),

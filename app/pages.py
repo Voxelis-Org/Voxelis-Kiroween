@@ -222,8 +222,8 @@ _FEATURES = (("Walk through it", "A 3D tour from your own video. Drag to look ar
                                          "amenities and when it's free, on the same page."),
              ("Enquiries in one place", "Visitors send their name, number and a visit time. "
                                         "You see every message in your enquiries."),
-             ("WhatsApp and call", "Turn on the WhatsApp and call buttons, or keep your number "
-                                   "private and take messages only."),
+             ("Call or message", "Show your number with a call button, or keep it private and "
+                                 "take messages only."),
              ("Pause any time", "Let the home, pause the link. Old links show the listing is no "
                                 "longer available."))
 _FAQ = (("How long does a scene take?",
@@ -920,13 +920,12 @@ def _fields_of(details: Details | None, values: Mapping[str, str] | None) -> dic
         return dict(values)
     if details is None:
         return {"kind": "rent", "property_type": "apartment", "furnishing": "semi",
-                "tenants": "any", "bedrooms": "2", "bathrooms": "2", "whatsapp": "on"}
+                "tenants": "any", "bedrooms": "2", "bathrooms": "2"}
     fields = {name: "" if getattr(details, name) is None else str(getattr(details, name))
               for name in Details.__dataclass_fields__ if name not in ("amenities",)}
-    for name in ("show_phone", "whatsapp"):
-        fields.pop(name)
-        if getattr(details, name):
-            fields[name] = "on"
+    fields.pop("show_phone")
+    if details.show_phone:
+        fields["show_phone"] = "on"
     fields.update({f"amenity-{key}": "on" for key in details.amenities})
     return fields
 
@@ -957,10 +956,8 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
     amenities = "".join(f'<label class="chip"><input type="checkbox" name="amenity-{key}"'
                         f'{" checked" if f"amenity-{key}" in v else ""}> {esc(label)}</label>'
                         for key, label in AMENITIES.items())
-    toggles = "".join(f'<label class="check"><input type="checkbox" name="{name}"'
-                      f'{" checked" if name in v else ""}> {esc(label)}</label>'
-                      for name, label in (("show_phone", "Show my number with a call button"),
-                                          ("whatsapp", "Take WhatsApp messages on my number")))
+    toggles = ('<label class="check"><input type="checkbox" name="show_phone"'
+               f'{" checked" if "show_phone" in v else ""}> Show my number with a call button</label>')
     return (f'<form method="post" action="{esc(action)}" class="listing-form panel">{hidden}{tour}'
             '<fieldset class="form-section"><legend>The home</legend>'
             f'<div class="seg" role="radiogroup" aria-label="Rent or sale">{kinds}</div>'
@@ -1053,13 +1050,10 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
     d = listing.details
     ident = esc(listing.listing_id)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
-    share_text = quote(f"{d.title}: {price_line(d)}. Walk through it in 3D: {link}")
     bar = ('<div class="result-bar"><div class="result-heading">'
            f'<h1>{esc(d.title)}</h1>{_state_pill(listing.state)}</div>'
            '<div class="result-actions">'
-           f'<a class="btn" href="{esc(link)}">Open the listing</a>'
-           f'<a class="btn" href="https://wa.me/?text={esc(share_text)}" rel="noopener" '
-           'target="_blank">Send on WhatsApp</a></div></div>')
+           f'<a class="btn" href="{esc(link)}">Open the listing</a></div></div>')
     copy = ('<div class="panel link-panel"><label for="listing-link">The listing\'s link</label>'
             f'<div class="copy-row"><input id="listing-link" readonly value="{esc(link)}">'
             '<button type="button" class="btn" data-copy="listing-link">Copy link</button>'
@@ -1120,10 +1114,6 @@ def _when_epoch(seconds: int) -> str:
     return f"{value.day} {value:%b %Y, %H:%M} UTC"
 
 
-def _digits(phone: str) -> str:
-    return phone.lstrip("+")
-
-
 def enquiries_page(enquiries: Sequence[Enquiry], titles: Mapping[str, str], *, csrf: str,
                    keep_days: int) -> str:
     """Every message visitors sent to the Account's listings, newest first."""
@@ -1143,8 +1133,6 @@ def enquiries_page(enquiries: Sequence[Enquiry], titles: Mapping[str, str], *, c
         if enquiry.phone:
             reach.append(f'<a class="btn btn-small" href="tel:{esc(enquiry.phone)}">Call '
                          f'{esc(shown_phone(enquiry.phone))}</a>')
-            reach.append(f'<a class="btn btn-small" href="https://wa.me/{esc(_digits(enquiry.phone))}" '
-                         'rel="noopener" target="_blank">WhatsApp</a>')
         if enquiry.email:
             reach.append(f'<a class="btn btn-small" href="mailto:{esc(enquiry.email)}">'
                          f'{esc(enquiry.email)}</a>')
@@ -1240,8 +1228,8 @@ def listing_public_page(listing: Listing, *, link: str, viewer: Viewer | None, t
             f'<dl class="facts listing-facts">{facts}</dl>{amenities}{about}'
             f'<div class="row">{map_link}</div></div>')
     page = (f'<div class="wrap listing-page">{tour}<div class="listing-grid">{main}'
-            f'{_contact_card(listing, link, sent, error, values, wc)}</div></div>'
-            + _phone_bar(listing, link))
+            f'{_contact_card(listing, sent, error, values, wc)}</div></div>'
+            + _phone_bar(listing))
     top = ('<header class="top"><div class="wrap top-row">' + _brand("/") +
            '<div class="acct"><button type="button" class="btn btn-quiet" data-share="here" '
            f'data-share-title="{esc(d.title)}" hidden>Share</button>'
@@ -1251,15 +1239,11 @@ def listing_public_page(listing: Listing, *, link: str, viewer: Viewer | None, t
                   head=_og(listing, link), scripts=["/static/public.js"], top=top)
 
 
-def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
+def _contact_card(listing: Listing, sent: bool, error: str | None,
                   values: Mapping[str, str] | None, wc: WebsiteConfig) -> str:
     d = listing.details
     v = dict(values or {})
     buttons = []
-    if d.whatsapp and d.contact_phone:
-        buttons.append(f'<a class="btn btn-wide" '
-                       f'href="{esc(_whatsapp_link(listing, link))}" rel="noopener" '
-                       'target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         buttons.append(f'<a class="btn btn-wide" href="tel:{esc(d.contact_phone)}">Call '
                        f'{esc(shown_phone(d.contact_phone))}</a>')
@@ -1300,19 +1284,10 @@ def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
             f'{done}{message(error) if error else ""}<h3>Send a message</h3>{form}{privacy}</aside>')
 
 
-def _whatsapp_link(listing: Listing, link: str) -> str:
-    d = listing.details
-    hello = quote(f"Hi, I saw your listing \"{d.title}\" on {BRAND}: {link}")
-    return f"https://wa.me/{_digits(d.contact_phone or '')}?text={hello}"
-
-
-def _phone_bar(listing: Listing, link: str) -> str:
+def _phone_bar(listing: Listing) -> str:
     """The bar along the bottom of a phone's screen: the quickest ways to get in touch."""
     d = listing.details
     parts = []
-    if d.whatsapp and d.contact_phone:
-        parts.append(f'<a class="btn" href="{esc(_whatsapp_link(listing, link))}" '
-                     'rel="noopener" target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         parts.append(f'<a class="btn" href="tel:{esc(d.contact_phone)}">Call</a>')
     parts.append('<a class="btn" href="#contact">Message</a>')
