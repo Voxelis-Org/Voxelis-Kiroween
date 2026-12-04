@@ -57,8 +57,8 @@ def test_the_owner_makes_a_link_that_shows_the_result_and_viewer_without_signing
     shared = call(deps, "GET", f"/shared/{token}")
     html = body(shared)
     assert shared["statusCode"] == 200 and JOB_ID in html
-    assert "<title>Room tour · Splattr</title>" in html
-    assert '<h1>Room tour</h1>' in html
+    assert "<title>3D scene · Splattr</title>" in html
+    assert '<h1>3D scene</h1>' in html
     assert 'data-splat-url="https://voxelis-kiroween-jobs-fake.s3.us-east-1.amazonaws.com/' in html
     assert f'<script type="module" src="/shared/{token}/viewer/embed.js"></script>' in html
     # Read-only: no sign-out, no CSRF token, no Page_Script, no download, no share controls.
@@ -95,7 +95,8 @@ def test_a_turned_off_link_shows_nothing(deps) -> None:
     assert off["statusCode"] == 303 and off["headers"]["Location"] == f"/jobs/{JOB_ID}"
     assert_nothing(deps, call(deps, "GET", f"/shared/{token}"))
     assert_nothing(deps, call(deps, "GET", f"/shared/{token}/viewer/embed.js"))
-    assert "Make a share link" in body(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    owner = body(call(deps, "GET", f"/jobs/{JOB_ID}", cookies=cookies))
+    assert 'id="share-form"' in owner and "A share link is on" not in owner
 
 
 def test_a_new_link_turns_the_old_one_off(deps) -> None:

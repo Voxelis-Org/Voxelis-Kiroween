@@ -1,6 +1,7 @@
-// The Page_Script: the Start_Precheck, the part upload straight to storage, and the status
-// refresh on a Result_Page that's still starting or running, plus the small things that make the
-// pages nicer to use: the video drop zone, the upload percentage and the share link's Copy button.
+// The Page_Script: the Start_Precheck, the part upload straight to storage or a job from our
+// sample video, and the status refresh on a Result_Page that's still starting or running, plus the
+// small things that make the pages nicer to use: the start page's two choices, the video drop
+// zone, the upload percentage, the job page's Share button and the share link's Copy button.
 // On a phone the header's links scroll sideways, with no menu to open. Plain JavaScript, no build step, no inline handlers or styles. Every request
 // to the website carries the CSRF_Token in X-CSRF-Token.
 'use strict';
@@ -88,8 +89,18 @@
     return parts;
   }
 
+  // The video the Start button uses: 'sample' for our sample, else an upload.
+  function chosenSource(form) {
+    const source = form.querySelector('input[name="source"]:checked');
+    return source ? source.value : 'upload';
+  }
+
   async function start(form) {
     const button = document.getElementById('start');
+    if (chosenSource(form) === 'sample') {
+      await startSample(button);
+      return;
+    }
     const progress = document.getElementById('progress');
     const file = form.querySelector('#video').files[0];
     const chosen = form.querySelector('input[name="preset"]:checked');
@@ -125,9 +136,7 @@
       showMessage('Pick a preset first.', 'error');
       return;
     }
-    const start = document.getElementById('start');
     button.disabled = true;
-    if (start) start.disabled = true;
     try {
       showMessage('Starting a job with our sample video…');
       const job = await api('POST', '/api/jobs/sample', { preset: chosen.value });
@@ -135,8 +144,41 @@
     } catch (error) {
       showMessage(error instanceof Refusal ? error.message : 'Something went wrong. Try again.', 'error');
       button.disabled = false;
-      if (start) start.disabled = false;
     }
+  }
+
+  // The two choices at the top of the start page. A click anywhere on the sample's card picks it,
+  // choosing a file picks the upload, and the file is needed only while the upload is picked. The
+  // one Start button says which it will use.
+  function sources(form) {
+    const picks = form.querySelectorAll('input[name="source"]');
+    const video = document.getElementById('video');
+    const button = document.getElementById('start');
+    if (picks.length === 0 || !video || !button) return;
+    const pick = (value) => {
+      for (const input of picks) input.checked = input.value === value;
+      show();
+    };
+    const show = () => {
+      const sample = chosenSource(form) === 'sample';
+      video.required = !sample;
+      button.textContent = sample ? 'Start with our sample video' : 'Start';
+      for (const input of picks) {
+        const card = input.closest('.source');
+        if (card) card.classList.toggle('is-picked', input.checked);
+      }
+    };
+    for (const input of picks) input.addEventListener('change', show);
+    const card = form.querySelector('.source-sample');
+    if (card) {
+      card.addEventListener('click', (event) => {
+        if (!event.target.closest('a, input, label')) pick('sample');
+      });
+    }
+    video.addEventListener('change', () => {
+      if (video.files[0]) pick('upload');
+    });
+    show();
   }
 
   function refresh() {
@@ -159,6 +201,67 @@
         clearInterval(timer);
       }
     }, seconds * 1000);
+  }
+
+  // Copies a text that's still on its way. Handing the clipboard the promise keeps the copy
+  // inside the click that asked for it, which Safari insists on; elsewhere it's copied once it
+  // arrives. Gives whether it was copied.
+  function copyWhenReady(text) {
+    const plain = () => text.then((value) => navigator.clipboard.writeText(value)).then(() => true, () => false);
+    try {
+      if (navigator.clipboard && window.ClipboardItem && navigator.clipboard.write) {
+        const item = new ClipboardItem({
+          'text/plain': text.then((value) => new Blob([value], { type: 'text/plain' })),
+        });
+        return navigator.clipboard.write([item]).then(() => true, plain);
+      }
+      return plain();
+    } catch (error) {
+      return text.then(() => false, () => false);
+    }
+  }
+
+  // The job page's Share button. With no share link yet, one click makes the link, shows it in
+  // the panel and copies it. After that the button shows and hides the panel.
+  function shareButton() {
+    const form = document.getElementById('share-form');
+    const panel = document.getElementById('share');
+    const field = document.getElementById('share-link');
+    const status = document.getElementById('share-status');
+    const copyStatus = document.getElementById('share-copy-status');
+    if (!form || !panel || !field) return;
+    const button = form.querySelector('button');
+    let made = false;
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (made) {
+        panel.hidden = !panel.hidden;
+        return;
+      }
+      button.disabled = true;
+      if (status) status.textContent = 'Making the link…';
+      const link = api('POST', `/api/jobs/${form.dataset.job}/share`, {}).then((data) => data.link);
+      const copied = copyWhenReady(link);
+      link.then((value) => {
+        made = true;
+        field.value = value;
+        panel.hidden = false;
+        if (status) status.textContent = '';
+        return copied;
+      }).then((ok) => {
+        if (copyStatus) copyStatus.textContent = ok ? 'Link copied.' : 'Copy the link from the field.';
+        if (!ok) {
+          field.focus();
+          field.select();
+        }
+      }).catch((error) => {
+        if (status) {
+          status.textContent = error instanceof Refusal ? error.message : 'The link couldn\'t be made. Try again.';
+        }
+      }).finally(() => {
+        button.disabled = false;
+      });
+    });
   }
 
   function megabytes(bytes) {
@@ -188,15 +291,13 @@
   dropZone();
   const form = document.getElementById('start-form');
   if (form) {
+    sources(form);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       start(form);
     });
   }
-  const sampleButton = document.getElementById('start-sample');
-  if (sampleButton) {
-    sampleButton.addEventListener('click', () => startSample(sampleButton));
-  }
+  shareButton();
   const shareLink = document.getElementById('share-link');
   const copyShareLink = document.getElementById('copy-share-link');
   if (shareLink && copyShareLink) {

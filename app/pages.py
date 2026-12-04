@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 _SECONDS_PER_MINUTE = 60
 _ID_TIME = "%Y%m%d-%H%M%S"           # a Job ID starts with its UTC start time
 BRAND = "Splattr"
-_NAV = (("/listings", "Listings"), ("/jobs", "Tours"), ("/start", "New tour"),
+_NAV = (("/listings", "Listings"), ("/jobs", "Scenes"), ("/start", "New scene"),
         ("/enquiries", "Enquiries"), ("/showcase", "Showcase"))
 # The brand mark: a cube of three faces with a splat on top, coloured by the stylesheet.
 MARK = ('<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">'
@@ -128,11 +128,11 @@ def _header(csrf: str | None, current: str | None, *, public: bool = False) -> s
     elif public:
         mark = ' aria-current="page"'
         links = "".join(f'<a href="{href}"{mark if href == current else ""}>{label}</a>'
-                        for href, label in (("/#how", "How it works"), ("/#homes", "For homes"),
-                                            ("/showcase", "Showcase")))
+                        for href, label in (("/#how", "How it works"), ("/#uses", "What it's for"),
+                                            ("/#homes", "For homes"), ("/showcase", "Showcase")))
         nav = f'<nav class="nav" aria-label="Main">{links}</nav>'
         acct = ('<div class="acct"><a class="signin" href="/signin">Sign in</a>'
-                '<a class="btn btn-primary" href="/signin">Get started</a></div>')
+                '<a class="btn" href="/signin">Get started</a></div>')
     else:
         nav, acct = "", ""
     return (f'<header class="top"><div class="wrap top-row">{_brand()}{nav}{acct}</div>'
@@ -143,9 +143,8 @@ def _footer() -> str:
     return ('<footer class="foot"><div class="wrap foot-row">'
             f'<span>© 2026 Voxelis. {BRAND} is a Voxelis product.</span>'
             '<nav class="foot-links" aria-label="More">'
-            '<a href="https://voxelis.in/">Voxelis</a><a href="/showcase">Showcase</a>'
-            '<a href="https://kiroween.voxelis.in/">Kiroween demo</a></nav>'
-            '<span>Tours are generated estimates of a place, not measurements.</span>'
+            '<a href="https://voxelis.in/">Voxelis</a><a href="/showcase">Showcase</a></nav>'
+            '<span>Scenes are generated estimates of a place, not measurements.</span>'
             '</div></footer>\n')
 
 
@@ -169,14 +168,54 @@ def _head(title: str, lede: str | None = None, actions: str = "") -> str:
 
 # The landing page and sign-in
 
-_STEPS = (("Film", "Walk slowly through the home with your phone. Every room, doors open, about "
-                   "two to four minutes."),
-          ("Upload", "Drop the video in. Splattr builds a 3D Gaussian splat of the home on a cloud "
-                     "GPU while you fill in the rent and the details."),
-          ("Share", "Send one link. Anyone can walk through the home, see the details and message "
-                    "you, with no app and no sign-in."))
-_FEATURES = (("Walk through it", "A real 3D tour from your own video. Drag to look, tap to move, "
-                                 "or press Tour and it walks the path you filmed."),
+REPO = "https://github.com/Voxelis-Org/Voxelis-Kiroween"
+
+
+@dataclass(frozen=True)
+class RoomFacts:
+    """One scene's own numbers, as its job recorded them."""
+
+    job_id: str
+    video_minutes: int       # the video's length, to the nearest minute
+    frames: int              # the frames the camera solve placed
+    splats: int              # the splats in the clean splat
+    minutes: int             # the job's whole run, on one GPU machine
+
+
+# The showcase room, the IMG_0653 room. Its numbers are in docs/devlog.md's entries of 3 December
+# 2026 for this job and in the job's own record and reports. tests/test_site_redesign.py checks
+# every number on the landing page against docs/devlog.md and docs/pipeline.md.
+SHOWCASE_ROOM = RoomFacts(job_id="20261203-050448-1f2fc7", video_minutes=2, frames=207,
+                          splats=937_848, minutes=31)
+
+_STEPS = (("Film", "Walk through the place with your phone, slowly and steadily. One or two "
+                   "minutes per room is enough."),
+          ("Upload", "Splattr builds a 3D scene from the video on one cloud GPU."),
+          ("Share", "Send one link. Anyone can walk through the scene, with no app and no "
+                    "sign-in."))
+# What a scene is for today: a name, one line about what works, and where its link goes.
+_USES = (("Show a home", "A listing is one link with the 3D tour, named rooms, the rent and "
+                         "details, and a form for enquiries.", "#homes", "For homes"),
+         ("Look over a place from anywhere", "Walk every corner at your own pace before a visit, "
+                                             "or send the link to someone who can't come. A scene "
+                                             "is an estimate of a place, not a measurement.",
+          "explore", "Open a real room"),
+         ("Play inside it", "The game builds its walls and floor from the scan, so you walk with "
+                            "gravity, bump into furniture, and throws arc and land. Pumpkin smash "
+                            "runs in the showcase room.", "play", "Play Pumpkin smash"))
+# The pipeline's five steps, one plain line each. The numbers are the showcase room's own and the
+# default settings', from docs/devlog.md and docs/pipeline.md.
+_PIPELINE = (("Frames", "Picks the sharpest frame for every 0.6 s of video."),
+             ("Cameras", "Places every frame with COLMAP, solving twice so a wrong first guess of "
+                         "the lens can't split the room. The showcase room: 207 of 207 frames in "
+                         "one piece."),
+             ("Depth", "MoGe-2 estimates each frame's depth, fitted to the camera solve's points. "
+                       "The showcase room: 195 of 207 frames fitted."),
+             ("Training", "gsplat trains 1,000,000 splats in 15,000 steps on one GPU."),
+             ("Cleanup", "Removes faint, isolated and unseen splats, and writes a 6.6 MB file for "
+                         "the browser."))
+_FEATURES = (("Walk through it", "A 3D tour from your own video. Drag to look around, or press "
+                                 "Tour and it walks from room to room."),
              ("Named rooms", "Stand in the kitchen, call it Kitchen. Visitors jump straight to "
                              "every room you name."),
              ("The details that matter", "Rent, deposit, BHK, square feet, floor, furnishing, "
@@ -187,84 +226,111 @@ _FEATURES = (("Walk through it", "A real 3D tour from your own video. Drag to lo
                                    "private and take messages only."),
              ("Pause any time", "Let the home, pause the link. Old links show the listing is no "
                                 "longer available."))
-_FAQ = (("How long does a tour take?",
-         "About 30 to 95 minutes after the upload, depending on the quality you pick. You can fill "
-         "in the listing while it runs, and the link shows the tour once it's ready."),
-        ("What should I film?",
-         "Walk slowly through every room in one take, with the lights on and the doors open. Keep "
-         "the phone at chest height and turn gently. Two to four minutes covers most flats."),
-        ("Who can see a listing?",
-         "Only people who have its link. Listing pages aren't in search engines, and you can "
-         "pause a listing at any time."),
+_FAQ = (("How long does a scene take?",
+         "The showcase room took 31 minutes on one GPU, from a 2-minute video. The page you "
+         "start a scene from gives the time for each quality."),
+        ("What should I film?", None),      # the filming advice, FILMING_LINE, as the start page gives it
+        ("Who can see a scene?",
+         "Only you, until you make its share link or a listing of it. Listing pages aren't in "
+         "search engines, and you can pause a listing or turn a share link off at any time."),
         ("What happens to enquiries?",
-         "They go only to the account that made the listing, and they're deleted after 90 days."))
+         "They go only to the account that made the listing. Each listing's message form says "
+         "how long they're kept."))
+
+
+def _hero(featured: tuple[str, str] | None, poster: str | None) -> str:
+    """The hero: what Splattr makes, for any place, and the featured room to prove it. The poster
+    is a frame of that room's own scene and opens its tour."""
+    if featured is None:
+        ctas = ('<a class="btn btn-primary" href="/showcase">See the showcase</a>'
+                '<a class="btn" href="/signin">Scan your own place</a>')
+    else:
+        ctas = ('<a class="btn btn-primary" href="/showcase/featured?mode=tour">Walk through a '
+                'real room</a><a class="btn" href="/showcase/featured?mode=play">Play in it</a>'
+                '<a class="btn btn-quiet" href="/signin">Scan your own place</a>')
+    art = ""
+    if featured is not None and poster:
+        title = featured[1]
+        art = ('<a class="hero-poster" href="/showcase/featured?mode=tour" '
+               f'aria-label="Walk through {esc(title)} in 3D">'
+               f'<img src="{esc(poster)}" width="1200" height="900" '
+               f'alt="{esc(title)}: a real room, filmed on a phone and shown in 3D">'
+               '<span class="hero-play" aria-hidden="true"></span>'
+               f'<span class="hero-cap"><strong>{esc(title)}</strong>'
+               '<span>Filmed on a phone. Open its tour.</span></span></a>')
+    return (f'<section class="hero"><div class="wrap hero-row{" has-art" if art else ""}">'
+            '<div class="hero-copy">' + _eyebrow("3D scenes from one phone video") +
+            '<h1><span class="line">Any place,</span><span class="line">in 3D.</span></h1>'
+            '<p class="sub">Splattr turns one phone video into a 3D scene. Walk through it, share '
+            'it with a link, or play a game inside it.</p>'
+            f'<div class="hero-ctas">{ctas}</div></div>{art}</div></section>')
+
+
+def _use_href(where: str, featured: tuple[str, str] | None) -> str:
+    """Where a use's link goes: a section of this page, or the featured room in a mode, or the
+    showcase when nothing is featured."""
+    if where.startswith("#"):
+        return where
+    return f"/showcase/featured?mode={where}" if featured is not None else "/showcase"
+
+
+def _room_line(featured: tuple[str, str] | None) -> str:
+    """The showcase room's own numbers, under the hero, while that room is the featured one."""
+    room = SHOWCASE_ROOM
+    if featured is None or featured[0] != room.job_id:
+        return ""
+    return ('<section class="room-line" aria-label="This room in numbers"><div class="wrap"><p>'
+            f'This room: a <b>{room.video_minutes}-minute</b> phone video, <b>{room.frames}</b> '
+            f'frames placed, <b>{room.splats:,}</b> splats, <b>{room.minutes} minutes</b> on one '
+            'GPU.</p></div></section>')
 
 
 def landing_page(entries: Sequence[tuple[str, str]],
-                 featured: tuple[str, str] | None = None) -> str:
-    """The signed-out home page: what Splattr does, for homes, a few real tours, and the featured
-    one's tour and game."""
-    hero = ('<section class="hero"><div class="wrap hero-row"><div class="hero-copy">'
-            + _eyebrow("Home tours from one phone video") +
-            '<h1><span class="line">Every home,</span><span class="line">in 3D.</span></h1>'
-            '<p class="sub">Film a flat on your phone. Splattr turns it into a 3D walk-through '
-            'and one link with the rent, the size and a way to reach you.</p>'
-            '<div class="hero-ctas"><a class="btn btn-primary" href="/signin">Make a listing</a>'
-            '<a class="btn" href="/showcase/featured">See a real tour</a>'
-            '<a class="btn btn-quiet" href="#how">How it works</a></div></div>'
-            + _hero_art() + '</div></section>')
-    steps = "".join(f'<article class="step-tile"><span class="step-number">{n:02d}</span>'
-                    f'<h3>{esc(name)}</h3><p>{esc(text)}</p></article>'
-                    for n, (name, text) in enumerate(_STEPS, start=1))
+                 featured: tuple[str, str] | None = None, poster: str | None = None) -> str:
+    """The signed-out home page: what the pipeline makes, with the featured room as the proof,
+    what a scene is for, how the pipeline works, listings for homes, a few real rooms and the
+    questions. `poster` is the address of the featured room's poster, when the app has one."""
+    uses = "".join(
+        f'<article class="use"><h3>{esc(name)}</h3><p>{esc(line)}</p>'
+        f'<a class="use-link" href="{esc(_use_href(where, featured))}">'
+        f'{esc(label)}</a></article>'
+        for name, line, where, label in _USES)
+    for_ = ('<section id="uses" class="band"><div class="wrap"><div class="sec-head">'
+            '<h2>What it\'s for.</h2><p>One scene, three uses that work today.</p></div>'
+            f'<div class="uses">{uses}</div></div></section>')
+    steps = "".join(f'<li class="step-tile"><span class="step-number">{n:02d}</span>'
+                    f'<h3>{esc(name)}</h3><p>{esc(line)}</p></li>'
+                    for n, (name, line) in enumerate(_PIPELINE, start=1))
     how = ('<section id="how" class="band"><div class="wrap"><div class="sec-head">'
-           '<h2>Three steps.</h2><p>No camera rig, no app, no 3D skills. The phone you already '
-           f'have.</p></div><div class="steps-grid">{steps}</div></div></section>')
-    features = "".join(f'<article class="feature"><h3>{esc(name)}</h3><p>{esc(text)}</p></article>'
-                       for name, text in _FEATURES)
+           '<h2>How the pipeline works.</h2><p>Five steps turn the video into the scene, on one '
+           f'cloud GPU.</p></div><ol class="steps-grid five">{steps}</ol>'
+           f'<p class="pipe-links"><a href="{REPO}">The code on GitHub</a>'
+           f'<a href="{REPO}/blob/main/docs/pipeline.md">Every step in docs/pipeline.md</a></p>'
+           '</div></section>')
+    features = "".join(f'<article class="feature"><h3>{esc(name)}</h3><p>{esc(line)}</p></article>'
+                       for name, line in _FEATURES)
     homes = ('<section id="homes" class="band"><div class="wrap"><div class="sec-head">'
              '<h2>Made for rentals.</h2><p>For owners and brokers: list a flat once, send one link '
              'and let people walk through it before they visit.</p></div>'
-             f'<div class="features">{features}</div></div></section>')
+             f'<div class="features">{features}</div>'
+             '<p class="band-cta"><a class="btn" href="/signin">Make a listing</a></p>'
+             '</div></section>')
     real = ""
     if entries:
         tiles = "".join(_showcase_tile(job_id, title, None) for job_id, title in entries)
         real = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Real rooms.</h2>'
                 '<a class="pill-link" href="/showcase"><span class="dot" aria-hidden="true"></span>'
-                f'See the showcase</a></div>{_featured_card(featured)}'
-                f'<ul class="tiles">{tiles}</ul></div></section>')
-    faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a)}</p></details>'
+                f'See the showcase</a></div><ul class="tiles">{tiles}</ul></div></section>')
+    faq = "".join(f'<details><summary>{esc(q)}</summary><p>{esc(a or FILMING_LINE)}</p></details>'
                   for q, a in _FAQ)
     questions = ('<section class="band"><div class="wrap"><div class="sec-head"><h2>Questions.</h2>'
                  f'<p>The short answers.</p></div><div class="faq">{faq}</div></div></section>')
-    return layout("Every home, in 3D", hero + how + homes + real + questions, csrf=None,
-                  signed_in=False, page="landing", heading=False, public=True,
-                  head=['<meta name="description" content="Film a home on your phone and send '
-                        'one link with its 3D tour, its details and a way to reach you.">'])
-
-
-def _featured_card(featured: tuple[str, str] | None) -> str:
-    """The featured room, with its tour and its game as two separate ways in."""
-    if featured is None:
-        return ""
-    job_id, title = featured
-    base = f"/showcase/{esc(job_id)}"
-    return ('<div class="featured-room panel"><div><p class="eyebrow">Featured room</p>'
-            f'<h3>{esc(title)}</h3><p class="muted">Filmed on a phone, in 3D. Take a walk through it, '
-            'stop by stop, or play Pumpkin smash in it.</p></div><div class="featured-actions">'
-            f'<a class="btn btn-primary" href="{base}?mode=tour">Take the tour</a>'
-            f'<a class="btn" href="{base}?mode=play">Play Pumpkin smash</a></div></div>')
-
-
-def _hero_art() -> str:
-    """A drawn listing: a room of splats and the card a visitor sees. Decoration only."""
-    dots = "".join(f'<span class="splat s{n}"></span>' for n in range(1, 13))
-    return ('<div class="hero-art" aria-hidden="true"><div class="room"><div class="floor"></div>'
-            f'{dots}</div><div class="mock-card"><span class="mock-pill">For rent</span>'
-            '<p class="mock-price"><b>₹42,000</b> /month</p><p class="mock-title">2 BHK apartment, '
-            'Indiranagar</p><div class="mock-facts"><span>2 BHK</span><span>1,180 sq ft</span>'
-            '<span>Semi-furnished</span></div><div class="mock-rooms"><span>Living room</span>'
-            '<span>Kitchen</span><span>Bedroom 1</span></div>'
-            '<span class="mock-button">Message the owner</span></div></div>')
+    body = _hero(featured, poster) + _room_line(featured) + for_ + how + homes + real + questions
+    return layout("Any place, in 3D", body, csrf=None, signed_in=False, page="landing",
+                  heading=False, public=True,
+                  head=['<meta name="description" content="Splattr turns one phone video into a '
+                        '3D scene you can walk through, share with a link, or play a game '
+                        'inside.">'])
 
 
 def signin_page(token: str, error: str | None = None) -> str:
@@ -272,8 +338,8 @@ def signin_page(token: str, error: str | None = None) -> str:
                     f'<span><strong>{name}</strong> {text}</span></li>'
                     for n, (name, text) in enumerate(_STEPS, start=1))
     story = ('<section class="auth-hero" aria-label="About Splattr">'
-             + _eyebrow("Home tours from one phone video") +
-             '<p class="auth-tagline">Film a home on your phone. Send one link with its 3D tour.'
+             + _eyebrow("3D scenes from one phone video") +
+             '<p class="auth-tagline">Film a place on your phone. Send one link to its 3D scene.'
              f'</p><ol class="auth-steps">{steps}</ol></section>')
     card = ('<section class="auth-card"><h1>Sign in</h1>'
             '<p class="muted">Use the account name and password you were given.</p>'
@@ -291,7 +357,8 @@ def signin_page(token: str, error: str | None = None) -> str:
                   signed_in=False, page="signin", heading=False, public=True)
 
 
-# Tours: the job list, the start page and the result page
+# Scenes: the job list, the start page and the result page. A job's result is a scene. "Tour"
+# is only the viewer's Tour mode and what a listing shows.
 
 def when(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M UTC") if value else "not yet"
@@ -320,66 +387,106 @@ def _pill(status: str, text: str, *, element_id: str | None = None) -> str:
     return f'<span{ident} class="pill status-{esc(status)}">{esc(text)}</span>'
 
 
-def _card(job_id: str, title: str, date_text: str, pill: str, extra: str, action: str,
-          *, primary: bool = True) -> str:
-    kind = "btn btn-primary card-action" if primary else "btn card-action"
+def _empty(words: str, actions: str = "") -> str:
+    """A list with nothing in it yet: what's missing, in markup of our own, and what to do next."""
+    buttons = f'<div class="empty-actions">{actions}</div>' if actions else ""
+    return ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
+            f'<p>{words}</p>{buttons}</div>')
+
+
+def _card(job_id: str, title: str, date_text: str, pill: str, extra: str, action: str) -> str:
     return ('<li class="card"><div class="card-thumb" aria-hidden="true">'
             '<span class="card-cube"></span></div><div class="card-body">'
             f'<div class="card-top">{pill}</div>'
             f'<h2 class="card-title">{esc(title)}</h2>'
             f'<p class="card-date">{esc(date_text) if date_text else "&nbsp;"}</p>{extra}'
-            f'<a class="{kind}" href="/jobs/{esc(job_id)}">{action}</a></div></li>')
+            f'<a class="btn card-action" href="/jobs/{esc(job_id)}">{action}</a></div></li>')
 
 
 def job_list_page(views: Sequence[JobView], *, csrf: str, owner: bool = False) -> str:
     if not views:
-        body = ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
-                '<p>No tours yet. Film a home and turn it into a 3D tour.</p>'
-                '<a class="btn btn-primary" href="/start">Start one</a></div>')
+        body = _empty("<strong>No scenes yet.</strong> Film a place and turn it into a 3D scene.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>')
     else:
         cards = "".join(
             _card(v.job_id, v.job_id, job_date(v.job_id, v.started_at),
                   _pill(v.status, status_text(v)),
                   f'<p class="card-meta">{esc(v.preset)} preset</p>' if v.preset else "",
-                  "Open tour" if v.status in DONE else "View job", primary=v.status in DONE)
+                  "Open scene" if v.status in DONE else "View job")
             for v in views)
         body = f'<ul class="cards jobs">{cards}</ul>'
     manage = ('<a class="btn" href="/owner/showcase">Manage the showcase</a>' if owner else "")
-    actions = f'{manage}<a class="btn btn-primary" href="/start">New tour</a>'
-    head = _head("Your tours", "Every job you have started, newest first. Open a finished one "
-                 "to walk through it, share it or make a listing of it.", actions)
-    return layout("Your tours", f'<div class="wrap">{head}{body}</div>', csrf=csrf,
+    # The page's one primary button: New scene, or the empty state's own when there's no job.
+    start = '<a class="btn btn-primary" href="/start">New scene</a>' if views else ""
+    actions = f'{manage}{start}'
+    head = _head("Your scenes", "Every job you have started, newest first. Open a finished one "
+                 "to walk through its scene, share it or make a listing of it.", actions)
+    return layout("Your scenes", f'<div class="wrap">{head}{body}</div>', csrf=csrf,
                   signed_in=True, current="/jobs", heading=False)
 
 
-_TIPS = ("Light every room and open the doors between them.",
-         "Walk slowly, at chest height, and turn gently: no quick pans.",
-         "Go through each room once, then on to the next, in one take.",
-         "Film the corners and the ceiling a little, not only straight ahead.",
-         "Two to four minutes covers most flats. MP4 or MOV, straight from the phone.")
+# How to film, with the three rules nobody should miss first: the wide lens, walking, and objects
+# in every frame. Each tip agrees with docs/pipeline.md and the steps' own words: every frame
+# shares one lens, the train step fails when the camera never moved, the camera solve asks for
+# texture and warns when a video never looks up, the clean step drops what fewer than two frames
+# see, and the frames step asks for slow, steady movement in good light. The ceiling tip keeps
+# the top of the walls in view, so nobody films a blank ceiling to follow it.
+_TIPS = ("Use your phone's wide lens (0.5x) if it has one, keep that one lens for the whole "
+         "video, and hold the phone sideways.",
+         "Walk through the place. Don't stand in one spot and turn: the camera has to move for "
+         "depth to be worked out.",
+         "Keep a few objects in every frame: furniture, a door, a window or a corner of the room. "
+         "Never fill the frame with a blank wall, floor or ceiling, even for a second.",
+         "Film each thing from two or three sides, and avoid close-ups.",
+         "To show the ceiling, tilt up a little while the top of the walls stays in view.",
+         "Move slowly and steadily at chest height, turn gently, and end where you started. One "
+         "or two minutes per room is enough.",
+         "Keep the lights on and people out of the frame, and cover screens and logos you don't "
+         "want in the scene.")
+# The three rules nobody should miss, in one line above the start page's two choices.
+FILM_RULES = ("Wide lens (0.5x). Walk, don't spin. Keep objects in every frame, never a blank "
+              "wall.")
+# The same advice in two sentences, for the start page's intro and the landing page's FAQ.
+FILMING_LINE = ("Use your phone's wide lens (0.5x) if it has one, and keep a few objects in every "
+                "frame, never a blank wall, floor or ceiling. Walk through the place slowly and "
+                "steadily, one or two minutes per room, and don't stand in one spot and turn.")
+def _drop_zone() -> str:
+    return ('<div class="dropzone" id="dropzone">'
+            '<input id="video" name="video" type="file" '
+            'accept=".mp4,.mov,video/mp4,video/quicktime" required>'
+            '<span class="dropzone-icon" aria-hidden="true"></span>'
+            '<label for="video" class="dropzone-title">Drop your video here</label>'
+            '<span class="dropzone-hint">or tap to choose a file. MP4 or MOV.</span>'
+            '<span class="dropzone-file" id="video-name" aria-live="polite"></span></div>')
 
 
-def _sample_panel() -> str:
-    """Our sample video, for a judge with no video of their own: its download, and a job from it
-    that the website copies inside storage, with the quality picked above."""
-    return ('<section class="sample panel" id="sample" aria-labelledby="sample-title">'
-            '<h2 id="sample-title">No video to hand?</h2>'
-            '<p>Try ours: a slow walk round one room, filmed on a phone, with no sound.</p>'
-            '<div class="sample-actions">'
-            '<a class="btn" id="download-sample" href="/start/sample">Download our sample video</a>'
-            '<button type="button" id="start-sample" class="btn btn-primary">'
-            'Start a job with our sample video</button></div>'
-            '<p class="muted small">The job uses the quality picked above, and nothing is uploaded '
-            'from this device.</p></section>')
+def _sources(sample: bool) -> str:
+    """The video to use: an upload, and beside it our sample for someone with no video of their
+    own. The website copies the sample inside storage, so nothing uploads from the device."""
+    if not sample:
+        return ('<div class="sources"><div class="source source-upload">'
+                f'<p class="source-title">Upload your video</p>{_drop_zone()}</div></div>')
+    return ('<div class="sources two" role="radiogroup" aria-label="The video to use">'
+            '<div class="source source-upload"><label class="source-pick">'
+            '<input type="radio" name="source" value="upload" checked>'
+            f'<span class="source-title">Upload your video</span></label>{_drop_zone()}</div>'
+            '<div class="source source-sample" id="sample">'
+            '<span class="source-badge">No video? Start here</span>'
+            '<label class="source-pick"><input type="radio" name="source" value="sample">'
+            '<span class="source-title">Use our sample video</span></label>'
+            '<p class="source-words">Our sample: a 2-minute walk round one room, filmed on a '
+            'phone.</p><a class="source-link" id="download-sample" href="/start/sample">'
+            'Download it</a></div></div>')
 
 
 def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
                stop_line: str | None, part_retries: int, sample: bool = False) -> str:
-    head = _head("New tour", "Pick a video of the home, filmed slowly while you walk through it, "
-                 "then press Start. The video goes straight to storage, never through this page.")
+    lede = (FILMING_LINE + (" No video? Use our sample." if sample else "")
+            + " An upload goes straight to storage, never through this page.")
+    head = _head("New scene", lede)
     if stop_line is not None:
         body = f'<p class="stopped notice">{esc(stop_line)}</p>'
-        return layout("New tour", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
+        return layout("New scene", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
                       signed_in=True, current="/start", heading=False)
     choices = "".join(
         f'<label class="preset-card"><input type="radio" name="preset" value="{esc(name)}"'
@@ -388,13 +495,7 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
         f'<span class="preset-time">about {minutes:g} min</span></label>'
         for name, minutes in presets)
     form = ('<form id="start-form" class="start-form panel">'
-            '<div class="dropzone" id="dropzone">'
-            '<input id="video" name="video" type="file" '
-            'accept=".mp4,.mov,video/mp4,video/quicktime" required>'
-            '<span class="dropzone-icon" aria-hidden="true"></span>'
-            '<label for="video" class="dropzone-title">Drop your video here</label>'
-            '<span class="dropzone-hint">or tap to choose a file. MP4 or MOV.</span>'
-            '<span class="dropzone-file" id="video-name" aria-live="polite"></span></div>'
+            f'<p class="film-rules">{esc(FILM_RULES)}</p>{_sources(sample)}'
             '<fieldset class="presets"><legend>Quality</legend>'
             f'<div class="preset-grid">{choices}</div></fieldset>'
             '<div class="upload-progress" id="upload-progress" hidden>'
@@ -404,12 +505,11 @@ def start_page(presets: Sequence[tuple[str, float]], default: str, *, csrf: str,
             f'{message(None)}'
             '<button id="start" type="submit" class="btn btn-primary btn-wide">Start</button></form>')
     tips = "".join(f"<li>{esc(tip)}</li>" for tip in _TIPS)
-    aside = ('<aside class="tips panel"><h2>How to film a home</h2>'
+    aside = ('<aside class="tips panel"><h2>How to film</h2>'
              f'<ol class="tip-list">{tips}</ol><p class="muted small">Once it starts, make a '
-             'listing from the tour\'s page and fill in the details while it runs.</p></aside>')
-    left = f'<div class="start-main">{form}{_sample_panel()}</div>' if sample else form
-    body = f'<div class="wrap">{head}<div class="split">{left}{aside}</div></div>'
-    return layout("New tour", body, csrf=csrf, signed_in=True, page="start",
+             "listing from the job's page and fill in the details while it runs.</p></aside>")
+    body = f'<div class="wrap">{head}<div class="split">{form}{aside}</div></div>'
+    return layout("New scene", body, csrf=csrf, signed_in=True, page="start",
                   data={"part-retries": part_retries}, current="/start", heading=False)
 
 
@@ -419,28 +519,32 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
                 listing: bool = False) -> str:
     viewer_base = viewer.base if viewer else None
     if shared:
-        body = ('<div class="wrap"><div class="shared-label"><h1>Room tour</h1>'
+        body = ('<div class="wrap"><div class="shared-label"><h1>3D scene</h1>'
                 f'<p class="made-with">{MARK}Made with {BRAND}</p></div>'
                 f'{_viewer_slot(viewer)}</div>')
-        return layout("Room tour", body, csrf=None, signed_in=False, viewer_base=viewer_base,
+        return layout("3D scene", body, csrf=None, signed_in=False, viewer_base=viewer_base,
                       page="shared", heading=False, header=False)
     heading = title or f"Job {view.job_id}"
     actions = []
     if listing:
-        actions.append(f'<a class="btn btn-primary" href="/listings/new?job={esc(view.job_id)}">'
+        actions.append(f'<a class="btn" href="/listings/new?job={esc(view.job_id)}">'
                        "Make a listing</a>")
-    if share is not None:
-        actions.append(_share_controls(view.job_id, share, csrf or ""))
     if download and view.result_file:
         actions.append(f'<a class="btn" href="/jobs/{esc(view.job_id)}/download" '
                        f'title="{esc(view.result_file)}">Download</a>')
+    # The one Share button sits beside the title, the first thing after it.
+    sharing = _share_controls(view.job_id, share, csrf or "") if share is not None else ""
     bar = ['<div class="result-bar"><div class="result-heading">'
            f'<h1>{esc(heading)}</h1>{_pill(view.status, status_text(view), element_id="status")}'
-           '</div>']
+           f'{sharing}</div>']
     if actions:
         bar.append(f'<div class="result-actions">{"".join(actions)}</div>')
     bar.append("</div>")
     notes = []
+    if share is not None:
+        notes.append('<p class="private-note">The address in your browser\'s bar is private: it '
+                     'opens only for you, signed in. To show this scene to someone else, send the '
+                     'share link.</p>')
     if showcase_line:
         notes.append(f'<p class="credit">{esc(showcase_line)}</p>')
     if view.readable_error:
@@ -464,7 +568,15 @@ def result_page(view: JobView, *, csrf: str | None, poll_seconds: int, viewer: V
                        for t in view.step_times)
         steps = f'<h2>Steps</h2><ul class="steps">{rows}</ul>'
     details = f'<details class="details"><summary>Details</summary>{facts}{steps}</details>'
-    parts = ["".join(bar), *notes, _viewer_slot(viewer), details]
+    slot = _viewer_slot(viewer)
+    if viewer is None and view.status not in FINAL:
+        # Nothing to show yet: say where the scene will be, and that the page looks after itself.
+        slot = ('<section id="viewer-slot" aria-labelledby="viewer-label" class="tour-wait">'
+                '<h2 id="viewer-label">3D viewer</h2>'
+                '<span class="card-cube" aria-hidden="true"></span>'
+                '<p>The scene shows here when the job is done. This page checks on it by itself, '
+                'so you can leave it open or come back later.</p></section>')
+    parts = ["".join(bar), *notes, slot, details]
     data: dict[str, object] = {}
     if view.status not in FINAL:
         data = {"job-id": view.job_id, "poll-seconds": poll_seconds}
@@ -486,50 +598,59 @@ def _viewer_slot(viewer: Viewer | None, label: str = "3D viewer") -> str:
 
 
 def _share_controls(job_id: str, share: ShareState, csrf: str) -> str:
+    """The Share button and its panel. With no link yet, the button is a form: one click makes
+    the link, and the page's script shows it in the panel and copies it. With a link on, the
+    button opens the panel. A link is kept only as a hash, so one that's already on can't be
+    shown again: the panel then offers a new link, which turns the old one off."""
+    job = esc(job_id)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    field = ('<label for="share-link">Share link</label><div class="share-link-row">'
+             f'<input id="share-link" readonly value="{esc(share.new_link or "")}">'
+             '<button id="copy-share-link" type="button" class="btn">Copy link</button></div>'
+             '<p id="share-copy-status" role="status"></p>')
+    off = (f'<form method="post" action="/jobs/{job}/share/off">{hidden}'
+           '<button type="submit" class="btn btn-wide">Turn the link off</button></form>')
+    again = (f'<form method="post" action="/jobs/{job}/share">{hidden}'
+             '<button type="submit" class="btn btn-wide">Make a new link</button></form>')
+    if not share.on and not share.new_link:
+        return (f'<div class="share-menu"><form method="post" action="/jobs/{job}/share" '
+                f'id="share-form" data-job="{job}">{hidden}'
+                '<button id="share-button" type="submit" class="btn btn-primary">Share</button>'
+                '</form><p id="share-status" role="status"></p>'
+                '<section id="share" hidden><h2>Share</h2>'
+                '<p>Anyone with this link can open this scene without signing in. Copy it now: '
+                f'it\'s shown only once.</p>{field}'
+                '<p>Making a new link turns this one off.</p>'
+                f'{off}</section></div>')
     opened = " open" if share.new_link else ""
-    parts = [f'<details class="share-menu"{opened}><summary class="btn">Share</summary>'
-             '<section id="share"><h2>Share</h2>']
+    parts = [f'<details class="share-menu"{opened}><summary class="btn btn-primary" '
+             'id="share-button">Share</summary><section id="share"><h2>Share</h2>']
     if share.new_link:
-        parts.append('<p>Anyone with this link can open the room tour without signing in. '
-                     'Copy it now: it\'s shown only once. Making a new link turns this one off.</p>'
-                     '<label for="share-link">Room tour link</label><div class="share-link-row">'
-                     f'<input id="share-link" readonly value="{esc(share.new_link)}">'
-                     '<button id="copy-share-link" type="button" class="btn">Copy link</button></div>'
-                     '<p id="share-copy-status" role="status"></p>')
-    elif share.on:
-        parts.append("<p>A share link is on. Anyone with it sees this job's result and 3D viewer.</p>")
+        parts.append('<p>Anyone with this link can open this scene without signing in. Copy it '
+                     f'now: it\'s shown only once.</p>{field}'
+                     '<p>Making a new link turns this one off.</p>')
     else:
-        parts.append("<p>Make a secret link that shows this job's result and 3D viewer to anyone "
-                     "who has it, without signing in.</p>")
-    label = "Make a new share link" if share.on else "Make a share link"
-    parts.append(f'<form method="post" action="/jobs/{esc(job_id)}/share">{hidden}'
-                 f'<button type="submit" class="btn btn-primary btn-wide">{label}</button></form>')
-    if share.on:
-        parts.append(f'<form method="post" action="/jobs/{esc(job_id)}/share/off">{hidden}'
-                     '<button type="submit" class="btn btn-wide">Turn the link off</button>'
-                     '</form>')
-    parts.append("</section></details>")
+        parts.append('<p>A share link is on. It was shown once, when it was made, and can\'t be '
+                     'shown again. Making a new link turns the old one off.</p>')
+    parts.append(f"{again}{off}</section></details>")
     return "".join(parts)
 
 
 # The showcase
 
-def public_showcase_page(entries: Sequence[tuple[str, str, str | None]], *, site: str) -> str:
-    """The public showcase: rooms made from phone videos, or, with none shown yet, where to go
-    meanwhile."""
+def public_showcase_page(entries: Sequence[tuple[str, str, str | None]]) -> str:
+    """The public showcase: rooms made from phone videos, or, with none shown yet, a line that
+    says so and the way back to the homepage."""
     intro = ('<div class="showcase-hero">'
              f'<span class="wisp-mascot" aria-hidden="true">{WISP_SVG}</span>'
              '<div>' + _eyebrow("Showcase") + '<h1 class="page-title">Real rooms, filmed on a '
              'phone.</h1><p class="lede">Every scene here started as a phone video and came back '
              'as a 3D Gaussian splat. Open one and walk around.</p></div></div>')
     if not entries:
-        body = ('<div class="empty showcase-empty"><p><strong>The first real rooms are on their '
-                'way.</strong> Until they land, explore the Lantern Room, our procedural demo, '
-                'and play Pumpkin smash in it.</p><div class="empty-actions">'
-                f'<a class="btn btn-primary" href="{esc(site)}/#explore">Explore the Lantern Room</a>'
-                f'<a class="btn" href="{esc(site)}/#play">Play Pumpkin smash</a>'
-                '</div></div>')
+        body = ('<div class="empty showcase-empty"><span class="empty-mark" aria-hidden="true">'
+                '</span><p><strong>No rooms are shown yet.</strong> A room appears here once its '
+                'owner shows it.</p><div class="empty-actions">'
+                f'<a class="btn btn-primary" href="/">{BRAND}\'s homepage</a></div></div>')
     else:
         tiles = "".join(_showcase_tile(job_id, title, line) for job_id, title, line in entries)
         body = f'<ul class="tiles showcase">{tiles}</ul>'
@@ -548,12 +669,12 @@ def _showcase_tile(job_id: str, title: str, line: str | None) -> str:
 
 
 def stage_page(*, title: str, credit: str | None, base: str, splat_url: str,
-               cameras_url: str | None, settings_url: str, site: str,
-               note: str | None = None) -> str:
+               cameras_url: str | None, settings_url: str, note: str | None = None) -> str:
     """A public showcase entry's page, which is only the viewer, filling the window. `note` is a
-    line about the splat, shown under the title, like what was edited by hand."""
+    line about the splat, shown under the title, like what was edited by hand. Its logo goes home,
+    to the website's own front page."""
     data = {"splat-url": splat_url, "cameras-url": cameras_url, "settings-url": settings_url,
-            "title": title, "credit": credit, "note": note, "home": site, "logo": "/voxelis.svg"}
+            "title": title, "credit": credit, "note": note, "home": "/", "logo": "/voxelis.svg"}
     attributes = "".join(f' data-{name}="{esc(value)}"' for name, value in data.items() if value)
     head = ['<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1, '
@@ -584,16 +705,16 @@ def owner_showcase_page(entries: Sequence[tuple[ShowcaseEntry, Mapping[str, obje
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     add = ('<section class="owner-add panel"><h2>Add a finished job</h2>'
            '<p class="muted">It starts hidden. Show it below once its page looks right.</p>'
-           f'<form method="post" action="/owner/showcase" class="stack">{hidden}'
-           '<label for="add-job">Job ID</label><input id="add-job" name="job_id" required '
-           'autocapitalize="none" placeholder="20261201-120000-abcdef">'
+           f'<form method="post" action="/owner/showcase" class="owner-form">{hidden}'
+           '<div class="form-grid"><div class="field field-wide"><label for="add-job">Job ID'
+           '</label><input id="add-job" name="job_id" required autocapitalize="none" '
+           'placeholder="20261201-120000-abcdef"></div>'
            + _entry_words("add", "", "own", "", licences) +
-           '<button type="submit" class="btn btn-primary">Add to the showcase</button></form>'
-           '</section>')
+           '</div><button type="submit" class="btn btn-primary">Add to the showcase</button>'
+           '</form></section>')
     if not entries:
-        listed = ('<div class="empty"><p>Nothing in the showcase yet. Add a finished job above. '
-                  'Until something is shown, the public showcase sends people to the Lantern '
-                  'Room.</p></div>')
+        listed = _empty("<strong>Nothing in the showcase yet.</strong> Add a finished job above. "
+                        "Until one is shown, the public showcase says no rooms are shown yet.")
     else:
         listed = "".join(_owner_entry(entry, settings, splat, hidden, licences, wc)
                          for entry, settings, splat in entries)
@@ -607,12 +728,13 @@ def _entry_words(prefix: str, title: str, licence: str, credit: str,
                  licences: Mapping[str, str]) -> str:
     options = "".join(f'<option value="{esc(key)}"{" selected" if key == licence else ""}>'
                       f'{esc(name)}</option>' for key, name in licences.items())
-    return (f'<label for="{prefix}-title">Title</label>'
-            f'<input id="{prefix}-title" name="title" required value="{esc(title)}">'
-            f'<label for="{prefix}-licence">Footage licence</label>'
-            f'<select id="{prefix}-licence" name="licence">{options}</select>'
-            f'<label for="{prefix}-credit">Credit (needed for CC BY and CC BY-SA)</label>'
-            f'<input id="{prefix}-credit" name="credit" value="{esc(credit)}">')
+    return (f'<div class="field"><label for="{prefix}-title">Title</label>'
+            f'<input id="{prefix}-title" name="title" required value="{esc(title)}"></div>'
+            f'<div class="field"><label for="{prefix}-licence">Footage licence</label>'
+            f'<select id="{prefix}-licence" name="licence">{options}</select></div>'
+            f'<div class="field field-wide"><label for="{prefix}-credit">Credit</label>'
+            f'<input id="{prefix}-credit" name="credit" value="{esc(credit)}">'
+            '<span class="hint">Needed for CC BY and CC BY-SA footage.</span></div>')
 
 
 def _check(name: str, label: str, on: object, ident: str) -> str:
@@ -646,21 +768,26 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             'Preview it and set the start view</a> · '
             f'<a href="/showcase/{esc(entry.job_id)}">Its public page</a></p>'
             f'<p class="entry-splat" id="{ident}-splat">{esc(splat_line(splat, wc))}</p>'
-            f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}" class="stack">{hidden}'
+            f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}" class="owner-form">'
+            f'{hidden}<div class="form-grid">'
             + _entry_words(ident, entry.title, entry.licence, entry.credit or "", licences) +
-            '<div class="checks">'
+            '</div><div class="checks">'
             + _check("shown", "Shown in the public showcase", entry.shown, ident)
             + _check("featured", "Featured", entry.featured, ident) + '</div>'
-            f'<label for="{ident}-order">Place in the order (0 comes first)</label>'
+            '<div class="form-grid three">'
+            f'<div class="field"><label for="{ident}-order">Place in the order</label>'
             f'<input id="{ident}-order" name="order" type="number" min="0" '
             f'max="{wc.showcase_max_order}" value="{entry.order}">'
-            f'<label for="{ident}-fov">Field of view, horizontal degrees</label>'
+            '<span class="hint">0 comes first.</span></div>'
+            f'<div class="field"><label for="{ident}-fov">Field of view</label>'
             f'<input id="{ident}-fov" name="fov" type="number" min="{wc.showcase_fov_min}" '
             f'max="{wc.showcase_fov_max}" value="{esc(settings.get("fov"))}">'
-            f'<label for="{ident}-speed">Move speed, percent</label>'
+            '<span class="hint">Horizontal, in degrees.</span></div>'
+            f'<div class="field"><label for="{ident}-speed">Move speed</label>'
             f'<input id="{ident}-speed" name="move_speed" type="number" '
             f'min="{wc.showcase_speed_min_percent}" max="{wc.showcase_speed_max_percent}" '
             f'value="{esc(settings.get("move_speed"))}">'
+            '<span class="hint">In percent.</span></div></div>'
             '<div class="checks">'
             + _check("fullscreen", "Open in full screen", settings.get("fullscreen"), ident)
             + _check("tour", "Tour", settings.get("tour"), ident)
@@ -668,11 +795,11 @@ def _owner_entry(entry: ShowcaseEntry, settings: Mapping[str, object], splat: st
             + _check("smash", "Pumpkin smash", settings.get("smash"), ident)
             + _check("clear_view", "Clear the start view", False, ident) + '</div>'
             f'<p class="muted">{view}</p>'
-            f'<label for="{ident}-layout">Game layout (JSON, see docs/pumpkin-smash.md; empty '
-            'places pumpkins near the camera path)</label>'
+            f'<div class="field"><label for="{ident}-layout">Game layout</label>'
             f'<textarea id="{ident}-layout" name="layout" rows="6" spellcheck="false">'
-            f'{esc(layout_text)}</textarea>'
-            '<button type="submit" class="btn btn-primary">Save</button></form>'
+            f'{esc(layout_text)}</textarea><span class="hint">JSON, as docs/pumpkin-smash.md '
+            'describes. Left empty, the game places pumpkins near the camera path.</span></div>'
+            '<button type="submit" class="btn">Save</button></form>'
             + _stops_panel(entry, hidden) +
             f'<form method="post" action="/owner/showcase/{esc(entry.job_id)}/remove">{hidden}'
             '<button type="submit" class="btn">Remove from the showcase</button></form>'
@@ -719,15 +846,14 @@ def facts_line(details: Details) -> str:
 def listings_page(listings: Sequence[tuple[Listing, str, int]], *, csrf: str,
                   made: str | None = None) -> str:
     """The Account's listings, each with its link, its state, its counts and its new enquiries."""
-    actions = '<a class="btn btn-primary" href="/listings/new">New listing</a>'
+    actions = '<a class="btn btn-primary" href="/listings/new">New listing</a>' if listings else ""
     head = _head("Your listings", "Each listing is one link with a home's 3D tour, its details and "
                  "a way to reach you. Send it to anyone.", actions)
     if not listings:
-        body = ('<div class="empty"><span class="empty-mark" aria-hidden="true"></span>'
-                '<p><strong>No listings yet.</strong> Film the home, start a tour, then make a '
-                'listing of it. You can fill in the details while the tour is being made.</p>'
-                '<div class="empty-actions"><a class="btn btn-primary" href="/start">Film a new '
-                'tour</a><a class="btn" href="/listings/new">Use a tour you have</a></div></div>')
+        body = _empty("<strong>No listings yet.</strong> Film the home, start its scene, then make "
+                      "a listing of it. You can fill in the details while the scene is being made.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>'
+                      '<a class="btn" href="/listings/new">Use a scene you have</a>')
     else:
         cards = "".join(_listing_card(listing, link, new, made) for listing, link, new in listings)
         body = f'<ul class="listing-cards">{cards}</ul>'
@@ -763,7 +889,7 @@ def _listing_card(listing: Listing, link: str, new: int, made: str | None) -> st
             'aria-label="Listing link">'
             f'<button type="button" class="btn btn-small" data-copy="link-{ident}">Copy</button>'
             '</div><div class="card-actions">'
-            f'<a class="btn btn-primary btn-small" href="/listings/{ident}">Manage</a>'
+            f'<a class="btn btn-small" href="/listings/{ident}">Manage</a>'
             f'<a class="btn btn-small" href="{esc(link)}">Open</a></div></li>')
 
 
@@ -809,7 +935,7 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
                  values: Mapping[str, str] | None = None,
                  jobs: Sequence[JobView] | None = None, job_id: str | None = None,
                  submit: str = "Save") -> str:
-    """The listing's details form, for a new listing (with the tour to use) or an edit."""
+    """The listing's details form, for a new listing (with the scene to use) or an edit."""
     v = _fields_of(details, values)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     tour = ""
@@ -819,10 +945,10 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
                           f'{esc(job_date(job.job_id, job.started_at) or job.job_id)} · '
                           f'{esc(status_text(job))}</option>' for job in jobs)
         tour = ('<fieldset class="form-section"><legend>The 3D tour</legend>'
-                '<div class="field field-wide"><label for="f-job_id">Tour</label>'
+                '<div class="field field-wide"><label for="f-job_id">Scene</label>'
                 f'<select id="f-job_id" name="job_id" required>{options}</select>'
-                '<span class="hint">A tour that\'s still running is fine: the link shows it once '
-                'it\'s ready.</span></div></fieldset>')
+                '<span class="hint">A scene that\'s still being made is fine: the link shows the '
+                'tour once it\'s ready.</span></div></fieldset>')
     kinds = "".join(f'<label class="seg-option"><input type="radio" name="kind" value="{key}"'
                     f'{" checked" if v.get("kind") == key else ""}> {esc(label)}</label>'
                     for key, label in KINDS.items())
@@ -904,11 +1030,11 @@ def listing_form(*, action: str, csrf: str, wc: WebsiteConfig, details: Details 
 def listing_new_page(jobs: Sequence[JobView], *, csrf: str, wc: WebsiteConfig,
                      job_id: str | None, values: Mapping[str, str] | None = None,
                      error: str | None = None) -> str:
-    head = _head("New listing", "Pick the home's tour and fill in what a visitor needs to know.")
+    head = _head("New listing", "Pick the home's scene and fill in what a visitor needs to know.")
     if not jobs:
-        body = ('<div class="empty"><p>A listing needs a tour of the home first. Film it and '
-                'start a tour, then come back.</p>'
-                '<a class="btn btn-primary" href="/start">Film a new tour</a></div>')
+        body = _empty("<strong>A listing needs a scene of the home first.</strong> Film it and "
+                      "start its scene, then come back.",
+                      '<a class="btn btn-primary" href="/start">New scene</a>')
     else:
         body = message(error) + listing_form(action="/listings", csrf=csrf, wc=wc, details=None,
                                               values=values, jobs=jobs, job_id=job_id,
@@ -931,7 +1057,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
     bar = ('<div class="result-bar"><div class="result-heading">'
            f'<h1>{esc(d.title)}</h1>{_state_pill(listing.state)}</div>'
            '<div class="result-actions">'
-           f'<a class="btn btn-primary" href="{esc(link)}">Open the listing</a>'
+           f'<a class="btn" href="{esc(link)}">Open the listing</a>'
            f'<a class="btn" href="https://wa.me/?text={esc(share_text)}" rel="noopener" '
            'target="_blank">Send on WhatsApp</a></div></div>')
     copy = ('<div class="panel link-panel"><label for="listing-link">The listing\'s link</label>'
@@ -950,7 +1076,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
         notes.append('<p class="warning notice">This listing is paused. Its link says it\'s no '
                      'longer available until you publish it again.</p>')
     if view.status not in DONE or view.result_file is None:
-        notes.append(f'<p class="notice">The tour is {esc(status_text(view).lower())}. The listing '
+        notes.append(f'<p class="notice">The scene is {esc(status_text(view).lower())}. The listing '
                      'shows the details now and the 3D tour once it\'s ready.</p>')
     rooms = "".join(f'<li><span>{esc(room.name)}</span>'
                     f'<form method="post" action="/listings/{ident}/rooms/remove">{hidden}'
@@ -972,7 +1098,7 @@ def listing_manage_page(listing: Listing, *, csrf: str, wc: WebsiteConfig, link:
     if listing.state == "live":
         states.append(("paused", "Pause the listing", "btn"))
     else:
-        states.append(("live", "Publish the listing", "btn btn-primary"))
+        states.append(("live", "Publish the listing", "btn"))
     states.append(("removed", "Remove the listing", "btn btn-danger"))
     state_forms = "".join(f'<form method="post" action="/listings/{ident}/state">{hidden}'
                           f'<input type="hidden" name="state" value="{state}">'
@@ -1004,9 +1130,9 @@ def enquiries_page(enquiries: Sequence[Enquiry], titles: Mapping[str, str], *, c
     head = _head("Enquiries", f"Messages from your listings, newest first. Each is deleted "
                  f"{keep_days} days after it came in.")
     if not enquiries:
-        body = ('<div class="empty"><p>No enquiries yet. Send your listing\'s link to people '
-                'looking for a home, and their messages land here.</p>'
-                '<a class="btn btn-primary" href="/listings">Your listings</a></div>')
+        body = _empty("<strong>No enquiries yet.</strong> Send your listing's link to people "
+                      "looking for a home, and their messages land here.",
+                      '<a class="btn btn-primary" href="/listings">Your listings</a>')
         return layout("Enquiries", f'<div class="wrap narrow">{head}{body}</div>', csrf=csrf,
                       signed_in=True, current="/enquiries", heading=False)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -1131,15 +1257,17 @@ def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
     v = dict(values or {})
     buttons = []
     if d.whatsapp and d.contact_phone:
-        buttons.append(f'<a class="btn btn-primary btn-wide" '
+        buttons.append(f'<a class="btn btn-wide" '
                        f'href="{esc(_whatsapp_link(listing, link))}" rel="noopener" '
                        'target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         buttons.append(f'<a class="btn btn-wide" href="tel:{esc(d.contact_phone)}">Call '
                        f'{esc(shown_phone(d.contact_phone))}</a>')
     if d.contact_email:
-        buttons.append(f'<a class="btn btn-wide btn-quiet" href="mailto:{esc(d.contact_email)}">'
+        buttons.append(f'<a class="btn btn-wide" href="mailto:{esc(d.contact_email)}">'
                        'Email</a>')
+    if buttons:      # the first way to reach them is the card's one primary button
+        buttons[0] = buttons[0].replace('class="btn btn-wide"', 'class="btn btn-primary btn-wide"', 1)
     done = ('<p class="success notice" role="status">Sent. They have your message and will get '
             'back to you.</p>' if sent else "")
     wanted = v.get("message") or "Hi, I'm interested in this home. Is it still available?"
@@ -1163,7 +1291,8 @@ def _contact_card(listing: Listing, link: str, sent: bool, error: str | None,
             '<label for="e-visit">When suits you (optional)</label>'
             f'<input id="e-visit" name="visit_time" maxlength="{wc.listing_max_text_chars}" '
             f'value="{esc(v.get("visit_time", ""))}" placeholder="Saturday morning">'
-            '<button type="submit" class="btn btn-primary btn-wide">Send message</button></form>')
+            f'<button type="submit" class="btn{"" if buttons else " btn-primary"} btn-wide">'
+            'Send message</button></form>')
     privacy = (f'<p class="muted small">Your name and number go only to whoever listed this home, '
                f'and are deleted after {wc.enquiry_keep_days} days.</p>')
     return (f'<aside class="contact-card panel" id="contact"><p class="muted small">Listed by</p>'
@@ -1182,11 +1311,12 @@ def _phone_bar(listing: Listing, link: str) -> str:
     d = listing.details
     parts = []
     if d.whatsapp and d.contact_phone:
-        parts.append(f'<a class="btn btn-primary" href="{esc(_whatsapp_link(listing, link))}" '
+        parts.append(f'<a class="btn" href="{esc(_whatsapp_link(listing, link))}" '
                      'rel="noopener" target="_blank">WhatsApp</a>')
     if d.show_phone and d.contact_phone:
         parts.append(f'<a class="btn" href="tel:{esc(d.contact_phone)}">Call</a>')
     parts.append('<a class="btn" href="#contact">Message</a>')
+    parts[0] = parts[0].replace('class="btn"', 'class="btn btn-primary"', 1)
     return f'<nav class="phone-bar" aria-label="Contact">{"".join(parts)}</nav>'
 
 

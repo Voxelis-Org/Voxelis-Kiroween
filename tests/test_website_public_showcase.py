@@ -19,7 +19,6 @@ from app.showcase import changed_stops, check_layout, check_settings, check_stop
 from cloud.errors import CloudError
 from tests.website_helpers import JOB_ID, event, json_body, seed_job, sign_in_as, website, website_config
 
-SITE = "https://kiroween.voxelis.in"
 OTHER = "20261202-120000-fedcba"
 
 
@@ -62,12 +61,14 @@ SCENE_PATHS = ["", "/clean.sog", "/cameras.json", "/settings.json", "/viewer/vie
 
 # What a visitor sees
 
-def test_an_empty_showcase_sends_visitors_to_the_lantern_room(deps) -> None:
+def test_an_empty_showcase_says_so_and_featured_goes_to_the_showcase(deps) -> None:
     answer = call(deps, "GET", "/showcase")
-    assert answer["statusCode"] == 200 and "The first real rooms are on their way." in text(answer)
-    assert f"{SITE}/#explore" in text(answer) and f"{SITE}/#play" in text(answer)
-    featured = call(deps, "GET", "/showcase/featured")
-    assert featured["statusCode"] == 302 and featured["headers"]["Location"] == f"{SITE}/#explore"
+    assert answer["statusCode"] == 200 and "No rooms are shown yet." in text(answer)
+    assert 'href="/">Splattr\'s homepage</a>' in text(answer)
+    assert "voxelis.in/#" not in text(answer) and "Lantern Room" not in text(answer)
+    for query in ("", "mode=tour", "mode=play", "mode=x"):
+        featured = call(deps, "GET", "/showcase/featured", query=query)
+        assert featured["statusCode"] == 302 and featured["headers"]["Location"] == "/showcase"
 
 
 def test_an_entry_from_before_this_change_starts_hidden(deps) -> None:
@@ -240,22 +241,50 @@ def test_featured_opens_the_featured_shown_entry(deps) -> None:
         assert moved["headers"]["Location"] == f"/showcase/{JOB_ID}?mode={mode}"
     for odd in ("mode=evil", "mode=play%26x%3D1", "mode=https://example.org", "play"):
         assert call(deps, "GET", "/showcase/featured", query=odd)["headers"]["Location"] == f"/showcase/{JOB_ID}"
+    # A featured entry that's hidden isn't public: the showcase itself, whatever the mode.
     put_entry(deps, shown=False, featured=True)
-    assert call(deps, "GET", "/showcase/featured")["headers"]["Location"] == f"{SITE}/#explore"
-    assert call(deps, "GET", "/showcase/featured", query="mode=play")["headers"]["Location"] == f"{SITE}/#play"
-    assert call(deps, "GET", "/showcase/featured", query="mode=x")["headers"]["Location"] == f"{SITE}/#explore"
+    for query in ("", "mode=play", "mode=x"):
+        assert call(deps, "GET", "/showcase/featured", query=query)["headers"]["Location"] == "/showcase"
 
 
-def test_the_landing_page_has_the_featured_rooms_tour_and_game_as_two_buttons(deps) -> None:
+def test_the_landing_pages_hero_opens_the_featured_rooms_tour_and_game(deps) -> None:
+    tour = 'href="/showcase/featured?mode=tour">Walk through a real room</a>'
     landing = text(call(deps, "GET", "/"))
-    assert "Take the tour" not in landing                   # nothing shown yet
+    assert tour not in landing and 'href="/showcase">See the showcase</a>' in landing   # nothing shown
     put_entry(deps, shown=True)
     landing = text(call(deps, "GET", "/"))
-    assert "Real rooms." in landing and "Take the tour" not in landing   # shown, not featured
+    assert "Real rooms." in landing and tour not in landing              # shown, not featured
     put_entry(deps, shown=True, featured=True)
     landing = text(call(deps, "GET", "/"))
-    assert f'href="/showcase/{JOB_ID}?mode=tour">Take the tour</a>' in landing
-    assert f'href="/showcase/{JOB_ID}?mode=play">Play Pumpkin smash</a>' in landing
+    assert tour in landing
+    assert 'href="/showcase/featured?mode=play">Play in it</a>' in landing
+    assert 'href="/signin">Scan your own place</a>' in landing
+    # This job has no poster among the viewer's files, so the hero has no picture.
+    assert "hero-poster" not in landing and "<img" not in landing
+
+
+def test_the_showcase_rooms_poster_is_served_beside_its_public_page(deps) -> None:
+    from app.handler import load_static
+    from app.pages import SHOWCASE_ROOM
+    from tests.website_helpers import REPO_ROOT
+    room = SHOWCASE_ROOM.job_id
+    poster = f"/showcase/{room}/viewer/posters/{room}.webp"
+    deps.static[f"/viewer/posters/{room}.webp"] = load_static(REPO_ROOT)[f"/viewer/posters/{room}.webp"]
+    seed_job(deps, room, account="judges")
+    assert_404(call(deps, "GET", poster))                    # no entry: no poster
+    put_entry(deps, room, shown=True, featured=True, title="Showcase Room")
+    answer = call(deps, "GET", poster)
+    assert answer["statusCode"] == 200 and answer["headers"]["Content-Type"] == "image/webp"
+    assert answer["headers"]["Cache-Control"] == "public, max-age=3600"
+    landing = text(call(deps, "GET", "/"))
+    assert (f'<a class="hero-poster" href="/showcase/featured?mode=tour" '
+            'aria-label="Walk through Showcase Room in 3D">'
+            f'<img src="{poster}" width="1200" height="900"') in landing
+    assert "This room: a <b>2-minute</b> phone video" in landing
+    assert "img-src 'self'" in call(deps, "GET", "/")["headers"]["Content-Security-Policy"]
+    put_entry(deps, room, shown=False, featured=True, title="Showcase Room")
+    assert_404(call(deps, "GET", poster))                    # hidden: no poster
+    assert "hero-poster" not in text(call(deps, "GET", "/"))
 
 
 def test_shown_entries_are_listed_in_their_order(deps) -> None:

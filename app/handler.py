@@ -63,8 +63,6 @@ FOUND = 302
 OK = 200
 UNAUTHORIZED = 401
 OWNERS_ONLY = "Only the showcase's owners can change it."
-# Where a public page sends people when the showcase has nothing to show yet.
-LANTERN_ROOM = "/#explore"
 # The stage's modes, which /showcase/featured passes on in ?mode= (app/viewer/modes.js).
 MODES = ("explore", "tour", "play")
 _GZIP_FLOOR = 1024
@@ -74,7 +72,8 @@ _MINUTE = 60
 # The files the website serves, by URL path, with their Content-Type.
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                 ".mjs": "text/javascript; charset=utf-8", ".txt": "text/plain; charset=utf-8",
-                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav"}
+                ".ico": "image/x-icon", ".svg": "image/svg+xml", ".json": JSON, ".wav": "audio/wav",
+                ".webp": "image/webp"}
 OPEN_STATIC = {
     "/static/style.css": "style.css",
     "/static/public.js": "public.js",
@@ -90,7 +89,7 @@ VIEWER_FILES = ("viewer.css", "embed.js", "viewer.js", "params.js", "cameras.js"
                 "audio/laser-3.wav", "audio/explode-3.wav", "audio/collect-3.wav", "audio/SFX-LICENSE.txt",
                 "stage-page.js", "stage.js", "stage-controls.js", "stage.css", "settings.js", "motion.js",
                 "modes.js", "stops.js",
-                "wisp.svg",
+                "wisp.svg", "posters/20261203-050448-1f2fc7.webp",
                 "vendor/playcanvas.min.mjs",
                 "vendor/camera-controls.mjs", "vendor/PLAYCANVAS-LICENSE.txt")
 _TEXT_PREFIXES = ("text/", "application/json")
@@ -368,7 +367,8 @@ def signout(ctx: Ctx) -> Response:
 # The pages
 
 def home(ctx: Ctx) -> Response:
-    """The job list for a signed-in Account, else the landing page with a few showcase rooms."""
+    """The job list for a signed-in Account, else the landing page with the featured room, its
+    poster when the viewer's files hold one for its job, and a few showcase rooms."""
     if sessions.current(ctx.request, ctx.deps, ctx.now) is not None:
         return sessions.redirect("/jobs")
     try:
@@ -377,7 +377,15 @@ def home(ctx: Ctx) -> Response:
         shown = []
     entries = [(entry.job_id, entry.title) for entry in shown][:3]
     featured = next(((entry.job_id, entry.title) for entry in shown if entry.featured), None)
-    return html_response(pages.landing_page(entries, featured=featured))
+    return html_response(pages.landing_page(entries, featured=featured, poster=_poster(featured)))
+
+
+def _poster(featured: tuple[str, str] | None) -> str | None:
+    """The address of the featured room's poster, served beside its public page, or None when
+    the viewer's files hold no poster for that job."""
+    if featured is None or not viewer_file(f"posters/{featured[0]}.webp"):
+        return None
+    return f"/showcase/{featured[0]}/viewer/posters/{featured[0]}.webp"
 
 
 def jobs_page(ctx: Ctx) -> Response:
@@ -507,13 +515,21 @@ def _owned_finished(ctx: Ctx) -> tuple[str, Mapping[str, Any]]:
     return job_id, held
 
 
-def share_make(ctx: Ctx) -> Response:
+def _new_share_link(ctx: Ctx) -> str:
+    """A new share link for the Account's own finished Job. It turns any older link off."""
     job_id, held = _owned_finished(ctx)
     token = shares.make_link(ctx.deps, _session(ctx), job_id, held, ctx.now)
-    link = f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
-    return result(ctx, pages.ShareState(on=True, new_link=link))
+    return f"{proxy.own_origin(ctx.request, ctx.deps.website)}/shared/{token}"
 
 
+def share_make(ctx: Ctx) -> Response:
+    return result(ctx, pages.ShareState(on=True, new_link=_new_share_link(ctx)))
+
+
+def api_share(ctx: Ctx) -> Response:
+    """The Share button's one click: the new link as JSON, so the page's script can show it
+    and copy it."""
+    return json_response(OK, {"link": _new_share_link(ctx)})
 def share_off(ctx: Ctx) -> Response:
     job_id, held = _owned_finished(ctx)
     shares.turn_off(ctx.deps, _session(ctx), job_id, held)
@@ -689,19 +705,17 @@ def _found(location: str, cache: str) -> Response:
 def showcase_list(ctx: Ctx) -> Response:
     entries = [(entry.job_id, entry.title, licence_line(entry))
                for entry in shown_entries(ctx.deps.aws)]
-    return html_response(pages.public_showcase_page(entries, site=ctx.deps.website.public_site))
+    return html_response(pages.public_showcase_page(entries))
 
 
 def showcase_featured(ctx: Ctx) -> Response:
-    """The featured entry's page, or the Lantern Room when there's none, in the mode ?mode= asks
-    for. Any other ?mode= value is left out."""
+    """The featured entry's page, in the mode ?mode= asks for; any other ?mode= value is left
+    out. With nothing featured, the showcase, which lists what's shown or says nothing is yet."""
     entry = featured_entry(ctx.deps.aws)
-    mode = ctx.request.query.get("mode")
-    mode = mode if mode in MODES else None
     if entry is None:
-        target = ctx.deps.website.public_site + (f"/#{mode}" if mode else LANTERN_ROOM)
-    else:
-        target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode else "")
+        return _found("/showcase", "no-store")
+    mode = ctx.request.query.get("mode")
+    target = f"/showcase/{entry.job_id}" + (f"?mode={mode}" if mode in MODES else "")
     return _found(target, "no-store")
 
 
@@ -714,7 +728,7 @@ def showcase_entry(ctx: Ctx) -> Response:
     page = pages.stage_page(title=entry.title, credit=licence_line(entry), base=f"{base}/viewer",
                             splat_url=f"{base}/clean.sog",
                             cameras_url=f"{base}/cameras.json" if view.has_cameras else None,
-                            settings_url=f"{base}/settings.json", site=wc.public_site,
+                            settings_url=f"{base}/settings.json",
                             note=wc.showcase_sog_note if splat == wc.showcase_sog else None)
     return html_response(page)
 
@@ -802,7 +816,7 @@ def listing_create(ctx: Ctx) -> Response:
     except PipelineError:
         held = None
     if held is None:
-        return _new_form(ctx, fields, "Pick one of your own tours.", BAD_REQUEST)
+        return _new_form(ctx, fields, "Pick one of your own scenes.", BAD_REQUEST)
     try:
         details = listings.check_details(fields, deps.website)
     except listings.ListingError as error:
@@ -1128,6 +1142,7 @@ ROUTES: tuple[Route, ...] = (
     _route("POST", r"/api/jobs", "script", api_start),
     _route("POST", r"/api/jobs/sample", "script", api_start_sample),
     _route("GET", rf"/api/jobs/{_JOB}/status", "script", api_status),
+    _route("POST", rf"/api/jobs/{_JOB}/share", "script", api_share),
     _route("POST", rf"/api/showcase/{_JOB}/view", "script", api_use_view),
     _route("POST", rf"/api/showcase/{_JOB}/stops", "script", api_add_stop),
     _route("POST", rf"/api/listings/{_LISTING}/rooms", "script", api_listing_room),

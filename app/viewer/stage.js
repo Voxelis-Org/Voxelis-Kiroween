@@ -61,7 +61,7 @@ export function openStage(root, options) {
     logo.height = 28;
     brand.append(logo);
     const words = element('div', 'stage-words');
-    words.append(element('p', 'stage-title', options.title ?? 'Room tour'));
+    words.append(element('p', 'stage-title', options.title ?? '3D scene'));
     if (options.credit) {
         words.append(element('p', 'stage-credit', options.credit));
     }

@@ -57,12 +57,12 @@ _WHOLE_FLOORS: dict[str, int] = {
     "sample_link_seconds": 1,
 }
 _DOLLAR_KEYS = ("daily_cost_usd", "total_cost_usd")
-_TEXT_KEYS = ("stop_starting_at", "deploy_folder", "public_site", "site_origin",
+_TEXT_KEYS = ("stop_starting_at", "deploy_folder", "site_origin",
               "proxy_secret_sha256", "showcase_sog", "showcase_sog_note", "sample_video_key")
 _LIST_KEYS = ("cloudshell_modules", "showcase_owners")
 # The widest field of view a viewer may ask for, in degrees: a camera can't see half the world.
 _FOV_LIMIT = 180
-# The public site's address: https, a host, and no path, query or trailing slash.
+# A site's address: https, a host, and no path, query or trailing slash.
 _SITE = re.compile(r"https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 # A SHA-256 in lowercase hex.
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -122,7 +122,6 @@ class WebsiteConfig:
     deploy_folder: PurePosixPath
     max_bundle_bytes: int
     showcase_owners: tuple[str, ...]
-    public_site: str
     showcase_link_seconds: int
     showcase_cache_seconds: int
     showcase_fov_min: int
@@ -178,7 +177,7 @@ class WebsiteConfig:
         return cls(stop_starting_at=_stop_time(data), daily_cost_cents=_dollars(data, "daily_cost_usd"),
                    total_cost_cents=_dollars(data, "total_cost_usd"), scrypt=scrypt,
                    cloudshell_modules=_modules(data), deploy_folder=_deploy_folder(data),
-                   showcase_owners=_owners(data), public_site=_public_site(data),
+                   showcase_owners=_owners(data),
                    showcase_sog=_showcase_sog(data),
                    showcase_sog_note=_note(data, "showcase_sog_note", whole["max_credit_chars"]),
                    sample_video_key=_sample_key(data),
@@ -276,10 +275,6 @@ def _owners(data: Mapping[str, Any]) -> tuple[str, ...]:
         raise PipelineError("[website] showcase_owners in config.toml must be a list of account "
                             'names, like ["samarth"], or [] for no owners.')
     return tuple(value)
-
-
-def _public_site(data: Mapping[str, Any]) -> str:
-    return _site(data, "public_site", "https://kiroween.voxelis.in")
 
 
 def _site(data: Mapping[str, Any], key: str, example: str) -> str:

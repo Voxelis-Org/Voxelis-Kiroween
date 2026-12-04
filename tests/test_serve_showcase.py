@@ -27,7 +27,7 @@ def entry(tmp_path: Path) -> object:
 
 
 def test_the_page_is_the_showcase_stage_with_the_entrys_addresses(tmp_path: Path) -> None:
-    page = serve.answer(entry(tmp_path), "/showcase/local?mode=play", "http://127.0.0.1:8765")
+    page = serve.answer(entry(tmp_path), "/showcase/local?mode=play")
     html = page.body.decode()
     assert page.status == 200 and page.content_type.startswith("text/html")
     assert 'data-splat-url="/showcase/local/clean.sog"' in html
@@ -37,20 +37,20 @@ def test_the_page_is_the_showcase_stage_with_the_entrys_addresses(tmp_path: Path
 
 def test_the_settings_carry_the_layout_and_a_view_from_the_address(tmp_path: Path) -> None:
     item = entry(tmp_path)
-    plain = json.loads(serve.answer(item, "/showcase/local/settings.json", "x").body)
+    plain = json.loads(serve.answer(item, "/showcase/local/settings.json").body)
     assert plain["layout"]["scene"] == "img0653-room" and plain["start_view"] is None
     assert plain["tour_stops"] == [] and plain["fov"] == 100
-    page = serve.answer(item, "/showcase/local?view=1,2,3,45,-10", "x").body.decode()
+    page = serve.answer(item, "/showcase/local?view=1,2,3,45,-10").body.decode()
     assert 'data-settings-url="/showcase/local/settings.json?view=1%2C2%2C3%2C45%2C-10"' in page
-    viewed = json.loads(serve.answer(item, "/showcase/local/settings.json?view=1,2,3,45,-10", "x").body)
+    viewed = json.loads(serve.answer(item, "/showcase/local/settings.json?view=1,2,3,45,-10").body)
     assert viewed["start_view"] == {"position": [1.0, 2.0, 3.0], "yaw": 45.0, "pitch": -10.0}
     assert serve.view_from("1,2,3") is None and serve.view_from("1,2,3,4,200")["pitch"] == 90
 
 
 def test_it_serves_the_entrys_files_and_nothing_outside_the_viewer(tmp_path: Path) -> None:
     item = entry(tmp_path)
-    assert serve.answer(item, "/showcase/local/clean.sog", "x").body == b"sog bytes"
-    assert serve.answer(item, "/showcase/local/viewer/stage.js", "x").status == 200
+    assert serve.answer(item, "/showcase/local/clean.sog").body == b"sog bytes"
+    assert serve.answer(item, "/showcase/local/viewer/stage.js").status == 200
     for path in ("/showcase/local/viewer/../../handler.py", "/showcase/local/viewer/../README.md",
                  "/etc/passwd", "/showcase/other/clean.sog"):
-        assert serve.answer(item, path, "x").status == 404, path
+        assert serve.answer(item, path).status == 404, path

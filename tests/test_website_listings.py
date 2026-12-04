@@ -176,7 +176,7 @@ def test_a_listing_needs_ones_own_tour_and_a_bad_form_keeps_what_was_typed(deps)
     for job in ("20261201-130000-aaaaaa", "not-a-job"):
         body = urlencode({"csrf": csrf, "job_id": job, **FORM})
         answer = call(deps, "POST", "/listings", cookies=cookies, body=body, headers=SAME)
-        assert answer["statusCode"] == 400 and "Pick one of your own tours." in answer["body"]
+        assert answer["statusCode"] == 400 and "Pick one of your own scenes." in answer["body"]
     body = urlencode({"csrf": csrf, "job_id": JOB_ID, **FORM, "price": "", "locality": "Koramangala"})
     answer = call(deps, "POST", "/listings", cookies=cookies, body=body, headers=SAME)
     assert answer["statusCode"] == 400 and "The rent in rupees is missing." in answer["body"]
@@ -379,7 +379,7 @@ def test_a_malformed_listing_id_is_the_404_with_no_table_read(deps) -> None:
 
 def test_the_landing_page_is_for_signed_out_visitors(deps) -> None:
     landing = call(deps, "GET", "/")
-    assert landing["statusCode"] == 200 and "Every home," in landing["body"]
+    assert landing["statusCode"] == 200 and "Any place," in landing["body"]
     assert 'href="/signin"' in landing["body"] and "csrf" not in landing["body"]
     cookies, _ = sign_in_as(deps, "judges")
     signed = call(deps, "GET", "/", cookies=cookies)

@@ -65,7 +65,7 @@ def test_signing_in_through_the_handler(deps) -> None:
     assert signed["statusCode"] == 303 and signed["headers"]["Location"] == "/jobs"
     session = next(c for c in signed["cookies"] if c.startswith(SESSION_COOKIE))
     jobs = call(deps, "GET", "/jobs", cookies={SESSION_COOKIE: session.split(";")[0].split("=", 1)[1]})
-    assert jobs["statusCode"] == 200 and "Your tours" in text(jobs)
+    assert jobs["statusCode"] == 200 and "Your scenes" in text(jobs)
     assert_safe_headers(jobs)
     assert jobs["headers"]["Cache-Control"] == "no-store"
     assert ORIGIN in jobs["headers"]["Content-Security-Policy"]
@@ -261,14 +261,15 @@ def test_the_start_page_offers_our_sample_video(deps) -> None:
     from dataclasses import replace
     cookies, _ = sign_in_as(deps, "judges")
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert "start-sample" not in html                          # not in the bucket yet
+    assert 'value="sample"' not in html                        # not in the bucket yet
     deps.aws.objects[SAMPLE] = b"\x00" * 64
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert 'href="/start/sample">Download our sample video</a>' in html
-    assert 'id="start-sample"' in html and "Start a job with our sample video" in html
+    assert 'id="download-sample" href="/start/sample">Download it</a>' in html
+    assert '<input type="radio" name="source" value="sample">' in html
+    assert "Use our sample video" in html and html.count('id="start"') == 1
     deps.website = replace(deps.website, sample_video_key="")
     html = text(handle(event("GET", "/start", cookies=cookies), deps, deps.clock()))
-    assert "/start/sample" not in html and "start-sample" not in html
+    assert "/start/sample" not in html and 'value="sample"' not in html
 
 
 def test_the_sample_download_is_a_presigned_link_for_five_minutes(deps) -> None:
@@ -324,7 +325,7 @@ KNOWN_PATHS = ["/", "/jobs", "/start", f"/jobs/{JOB_ID}", f"/jobs/{JOB_ID}/downl
                "/viewer/embed.js", "/viewer/vendor/playcanvas.min.mjs", "/signout", "/voxelis.svg",
                "/api/precheck", "/api/uploads", f"/api/uploads/{UPLOAD}/parts/1",
                f"/api/uploads/{UPLOAD}/complete", f"/api/uploads/{UPLOAD}/abort", "/api/jobs",
-               f"/api/jobs/{JOB_ID}/status", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js",
+               f"/api/jobs/{JOB_ID}/status", f"/api/jobs/{JOB_ID}/share", "/api/nothing", "/shared/", "/shared/x/viewer/embed.js",
                "/showcase/featured", f"/showcase/{JOB_ID}", f"/showcase/{JOB_ID}/clean.sog",
                f"/showcase/{JOB_ID}/cameras.json", f"/showcase/{JOB_ID}/settings.json",
                f"/showcase/{JOB_ID}/viewer/embed.js", f"/showcase/{JOB_ID}/clean.ply",
@@ -445,13 +446,13 @@ def test_property_2_a_signed_out_request_gets_nothing(request_parts) -> None:
         return
     if route is not None and route.kind == "public":
         # The world's Job is in the showcase but hidden, so nothing about it is public: the list
-        # is empty, featured goes to the Lantern Room, and every page or file of it is the 404.
+        # is empty, featured goes to that list, and every page or file of it is the 404.
         assert set(ops) <= {"table_get", "table_query"} and len(ops) <= 1
         if path == "/showcase":
             assert answer["statusCode"] == 200 and JOB_ID not in text(answer)
         elif path == "/showcase/featured":
             assert answer["statusCode"] == 302
-            assert answer["headers"]["Location"] == "https://kiroween.voxelis.in/#explore"
+            assert answer["headers"]["Location"] == "/showcase"
         else:
             assert answer["statusCode"] == 404 and text(answer) == pages.not_found_page()
         return

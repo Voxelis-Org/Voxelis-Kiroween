@@ -44,16 +44,16 @@ Sessions are per domain, so someone signed in on the function URL signs in again
 
 ## The look
 
-The pages follow voxelis.in's design: the dark ink background, one sticky header with the cube mark, big tight headings, bordered tiles with 16-pixel corners, pill labels and the one blue signal colour (`app/static/style.css`). The font is the system's Helvetica Neue or Arial: voxelis.in's Archivo is under the SIL Open Font License, which isn't on our licence list, so it isn't shipped. On a phone the header's links scroll sideways, so there's no menu script.
+The pages follow voxelis.in's design: the dark ink background, one sticky header with the cube mark, big tight headings, bordered tiles with 16-pixel corners, pill labels and the one blue signal colour (`app/static/style.css`). The font is the system's Helvetica Neue or Arial: voxelis.in's Archivo is under the SIL Open Font License, which isn't on our licence list, so it isn't shipped. On a phone the header's links scroll sideways, so there's no menu script. Every size in the stylesheet comes from one type scale and one spacing scale in its `:root`, and each page has at most one primary button.
 
 Every page is still a plain `str` template in `app/pages.py` with every value through `html.escape`, no inline script or style, and the same Content-Security-Policy. The pages:
 
 | Page | Who sees it | What's new |
 |---|---|---|
-| `/` | Everyone signed out; a signed-in account goes on to `/jobs` | The landing page: what Splattr does, the three steps, the listing features, up to three showcase rooms and short answers. |
+| `/` | Everyone signed out; a signed-in account goes on to `/jobs` | The landing page: what the pipeline makes, with the featured room's poster and its own numbers, what a scene is for, the pipeline's five steps, the listing features, up to three showcase rooms and short answers. |
 | `/signin` | Everyone | The same form, beside the three steps. |
-| `/jobs`, `/start`, `/jobs/<job id>` | Signed in | Tours, New tour and the tour's page in the new look. A finished or running tour's owner gets **Make a listing**. Filming tips sit beside the upload. |
-| `/shared/<token>` | Anyone with the link | The viewer under a small "Made with Splattr" label. |
+| `/jobs`, `/start`, `/jobs/<job id>` | Signed in | Scenes, New scene and the job's page in the new look. A job's result is a scene: "tour" is only the viewer's Tour mode and what a listing shows. New scene has the upload and our sample video side by side, with one Start button and the filming tips beside them. A finished job's page has one **Share** button beside the title: one click makes the share link, shows it and copies it. The owner of a finished or running job gets **Make a listing**. |
+| `/shared/<token>` | Anyone with the link | The scene's viewer under a small "Made with Splattr" label. The job's own address, `/jobs/<job id>`, stays private. |
 | `/showcase`, `/showcase/<job id>` | Everyone | Tiles in the new look; the full-window stage is unchanged. |
 | `/listings`, `/listings/new`, `/listings/<id>`, `/enquiries` | Signed in, each account its own | New: the listings, below. |
 | `/l/<listing id>` | Anyone with the link | New: a listing's public page. |
@@ -62,10 +62,10 @@ The viewer is the same, with Tour, walk mode, the help, haunted mode and Pumpkin
 
 ## Listings
 
-A listing is a home for rent or for sale, made from one of the account's own tours. It's one link, `/l/<listing id>`, that a broker or an owner sends to anyone: the 3D tour with its named rooms, the price and the details, and the ways to get in touch.
+A listing is a home for rent or for sale, made from one of the account's own scenes. It's one link, `/l/<listing id>`, that a broker or an owner sends to anyone: the 3D tour with its named rooms, the price and the details, and the ways to get in touch.
 
-1. Film the home and start a tour on **New tour**, as before.
-2. On the tour's page press **Make a listing**, or pick the tour on **Listings → New listing**. A tour that's still running is fine: the listing shows the details at once and the 3D tour when it's ready.
+1. Film the home and start its scene on **New scene**, as before.
+2. On the job's page press **Make a listing**, or pick the scene on **Listings → New listing**. A scene that's still being made is fine: the listing shows the details at once and the 3D tour when it's ready.
 3. Fill in the details: rent or sale, the kind of home, the rent or price with the deposit and maintenance in rupees, bedrooms (0 for 1 RK), bathrooms, balconies, the area in square feet, the floor, furnishing, the locality, city and address, when it's free, preferred tenants, amenities, a description, and the contact name, phone and email. An empty title becomes one like "2 BHK apartment for rent in Indiranagar".
 4. On the listing's page, walk to each room in the tour, name it and press **Save this room**. Visitors get a **Jump to** button for each. **Use this view** sets where the tour starts.
 5. Copy the link, or press **Send on WhatsApp**.
@@ -90,8 +90,8 @@ A listing ID is 10 characters from 31 letters and digits, about 8 x 10^14 IDs, s
 - The public routes are `GET /l/<id>`, `GET /l/<id>/viewer/<file>` and `POST /l/<id>/enquire`. A malformed ID gets the 404 with no table read; an unknown or removed one gets the same 404. The enquiry form takes no session, so it has the origin check but no CSRF token, and every page shows only one listing.
 - An enquiry needs a name and a phone number or an email. A hidden field that only robots fill makes the form answer as sent and keep nothing. Each address may send `enquiry_per_address_hour` enquiries an hour and each listing takes `enquiry_per_listing_day` a UTC day, so nobody can fill an owner's inbox or the table. The address is kept only as a SHA-256 in the counter's key.
 - A visitor's name and number go only to the listing's owner, the form says so, and they're deleted after `enquiry_keep_days` (90).
-- Only the owner's account can see or change a listing's owner pages; anyone else gets the 404. A listing can only use a tour its own account started.
-- Nothing about listings costs money: they're table items and the tour that already ran. Starting the tour is the same job, with the same limits.
+- Only the owner's account can see or change a listing's owner pages; anyone else gets the 404. A listing can only use a scene its own account started.
+- Nothing about listings costs money: they're table items and the job that already ran. Starting a scene is the same job, with the same limits.
 
 ### Its settings
 
@@ -101,4 +101,4 @@ A listing ID is 10 characters from 31 letters and digits, about 8 x 10^14 IDs, s
 
 - No email or WhatsApp message to the owner when an enquiry comes in: they see it in Enquiries. Sending one needs Amazon SES or a WhatsApp Business account.
 - No photos or floor plan beside the tour, which would need uploads to a new prefix of the job bucket.
-- No sign-up: brokers and owners use accounts the account owner makes with `app.account_command`, so every tour still counts against the website's limits.
+- No sign-up: brokers and owners use accounts the account owner makes with `app.account_command`, so every job still counts against the website's limits.
